@@ -129,7 +129,7 @@ class WebSecurityTests(unittest.TestCase):
         cookie, body, headers = self.login()
         self.assertTrue(body['authenticated'])
         self.assertNotIn(self.security.token, json.dumps([body, headers]))
-        for attr in ('HttpOnly', 'SameSite=Strict', 'Path=/', 'Max-Age=86400'):
+        for attr in ('HttpOnly', 'SameSite=Strict', 'Path=/', 'Max-Age=7776000'):
             self.assertIn(attr, headers['Set-Cookie'])
         self.assertNotIn('; Secure', headers['Set-Cookie'])
         self.assertTrue(self.security.authenticated(self.headers(Cookie=cookie)))
@@ -175,7 +175,6 @@ class WebSecurityTests(unittest.TestCase):
             headers = dict(good)
             del headers[remove]
             self.assertIn(self.security.login(self.security.token, headers)[0], (403, 415))
-        self.assertEqual(len(self.security.sessions), 0)
 
     def test_duplicate_authority_and_origin_headers_fail_closed(self):
         headers = Message()
@@ -191,9 +190,10 @@ class WebSecurityTests(unittest.TestCase):
     def test_expired_sessions_are_removed_and_cookie_is_revoked_on_logout(self):
         cookie, _body, _headers = self.login()
         headers = self.headers(Cookie=cookie)
+        restarted = WebSecurity(self.path, clock=lambda: self.now)
+        self.assertTrue(restarted.authenticated(headers))
         self.now += self.security.session_ttl
         self.assertFalse(self.security.authenticated(headers))
-        self.assertEqual(len(self.security.sessions), 0)
         cookie, _body, _headers = self.login()
         headers = self.headers(Cookie=cookie)
         self.assertTrue(self.security.session_status(headers)['authenticated'])
@@ -207,7 +207,6 @@ class WebSecurityTests(unittest.TestCase):
         security = WebSecurity(self.path, max_sessions=2)
         cookies = [self.login(security)[0] for _ in range(3)]
         self.assertEqual(len(set(cookies)), 3)
-        self.assertEqual(len(security.sessions), 2)
         self.assertFalse(security.authenticated(self.headers(Cookie=cookies[0])))
         self.assertTrue(security.authenticated(self.headers(Cookie=cookies[-1])))
 

@@ -21,7 +21,9 @@
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@450;500&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.5/dist/purify.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js"></script>
   <style>
+    .md .katex:has(> math[display="block"]) { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: .2em 0; }
     :root {
       --font-scale: 1;
       --bg: #f4f5f7;
@@ -4706,12 +4708,35 @@
       }
     }
 
+    function markdownMath(level) {
+      const block = level === 'block';
+      const name = block ? 'displayMath' : 'inlineMath';
+      const startPattern = block ? /(?:^|\n)(?:\$\$|\\\[)/ : /\$|\\[([]/;
+      return {
+        name, level,
+        start(src) { return src.search(startPattern); },
+        tokenizer(src) {
+          const display = src.match(/^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\])/);
+          if (block && (!display || !/^(?:[ \t]*\n|[ \t]*$)/.test(src.slice(display[0].length)))) return;
+          const match = display || src.match(/^(?:\\\(([\s\S]+?)\\\)|\$(?![\s$])((?:\\.|[^$\n\\])+?)(?<!\s)\$(?!\d))/);
+          if (match) return { type: name, raw: match[0], tex: match[1] ?? match[2], display: !!display };
+        },
+        renderer(token) {
+          if (typeof katex === 'undefined') return escapeHtml(token.raw);
+          try {
+            return katex.renderToString(token.tex, { displayMode: token.display, output: 'mathml', trust: false });
+          } catch (_) { return escapeHtml(token.raw); }
+        },
+      };
+    }
+
     function renderMarkdown(text, fileContext = null) {
       const raw = String(text ?? '');
       if (!raw) return '';
       try {
         if (typeof marked !== 'undefined' && typeof DOMPurify !== 'undefined') {
           if (!renderMarkdown._ready) {
+            if (marked.use) marked.use({ extensions: [markdownMath('block'), markdownMath('inline')] });
             marked.setOptions({ gfm: true, breaks: true });
             DOMPurify.addHook('afterSanitizeAttributes', openLinkInNewWindow);
             renderMarkdown._ready = true;
@@ -4728,7 +4753,7 @@
             if (url) token.href = url + fragment;
           } });
           return DOMPurify.sanitize(html, {
-            USE_PROFILES: { html: true },
+            USE_PROFILES: { html: true, mathMl: true },
             ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
           });
         }

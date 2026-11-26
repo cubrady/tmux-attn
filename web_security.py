@@ -5,7 +5,7 @@ instance; peer requests use its owner token as an Authorization bearer token.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
+from contextlib import closing
 import hashlib
 import hmac
 from http.cookies import SimpleCookie, CookieError
@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
-import threading
+import sqlite3
 import time
 from urllib.parse import urlsplit
 
@@ -103,15 +103,14 @@ def _header(headers, name):
 
 class WebSecurity:
     def __init__(self, key_path, bind='127.0.0.1', port=7788, allowed_origins=(),
-                 session_ttl=86400, max_sessions=128, clock=time.monotonic):
+                 session_ttl=90 * 86400, max_sessions=128, clock=time.time):
         if session_ttl <= 0 or max_sessions < 1:
             raise ValueError('Invalid session limits')
         self.token = load_owner_token(key_path)
         self.bind, self.port = bind, int(port)
         self.allowed_origins = frozenset(_origin(value) for value in allowed_origins)
         self.session_ttl, self.max_sessions, self.clock = session_ttl, max_sessions, clock
-        self.sessions = OrderedDict()
-        self.lock = threading.Lock()
+        self.session_db = Path(str(Path(key_path).expanduser()) + '.sessions.sqlite3')
 
     @classmethod
     def from_environment(cls, bind='127.0.0.1', port=7788):
@@ -176,10 +175,20 @@ class WebSecurity:
             return None
         return hashlib.sha256(value.encode()).digest() if _COOKIE_RE.fullmatch(value) else None
 
-    def _prune_sessions(self, now):
-        for key, expires in list(self.sessions.items()):
-            if expires <= now:
-                del self.sessions[key]
+    def _session_store(self):
+        fd = os.open(self.session_db, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError('Session database must be a private, owner-owned regular file')
+        finally:
+            os.close(fd)
+        db = sqlite3.connect(self.session_db)
+        db.execute('CREATE TABLE IF NOT EXISTS sessions (digest BLOB UNIQUE, expires REAL NOT NULL)')
+        return db
+
+    def _digest(self, key):
+        return hmac.digest(self.token.encode(), key, 'sha256')
 
     def authenticated(self, headers):
         if self._bearer(headers):
@@ -187,9 +196,9 @@ class WebSecurity:
         key = self._session_key(headers)
         if key is None:
             return False
-        with self.lock:
-            self._prune_sessions(self.clock())
-            return key in self.sessions
+        with closing(self._session_store()) as db:
+            return db.execute('SELECT 1 FROM sessions WHERE digest = ? AND expires > ?',
+                              (self._digest(key), self.clock())).fetchone() is not None
 
     def authorize(self, method, path, headers, server_port=None):
         """Return None to allow, otherwise (HTTP status, JSON-safe error body)."""
@@ -222,11 +231,13 @@ class WebSecurity:
         if origin is None:
             return 403, {'ok': False, 'error': 'Origin is required'}, {}
         value = secrets.token_urlsafe(32)
-        with self.lock:
-            self._prune_sessions(self.clock())
-            while len(self.sessions) >= self.max_sessions:
-                self.sessions.popitem(last=False)
-            self.sessions[hashlib.sha256(value.encode()).digest()] = self.clock() + self.session_ttl
+        now = self.clock()
+        with closing(self._session_store()) as db, db:
+            db.execute('DELETE FROM sessions WHERE expires <= ?', (now,))
+            db.execute('INSERT INTO sessions VALUES (?, ?)',
+                       (self._digest(hashlib.sha256(value.encode()).digest()), now + self.session_ttl))
+            db.execute('DELETE FROM sessions WHERE rowid IN '
+                       '(SELECT rowid FROM sessions ORDER BY rowid DESC LIMIT -1 OFFSET ?)', (self.max_sessions,))
         secure = '; Secure' if origin[0] == 'https' else ''
         return 200, {'ok': True, 'authenticated': True}, {
             'Set-Cookie': f'{COOKIE_NAME}={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age={int(self.session_ttl)}{secure}',
@@ -234,8 +245,9 @@ class WebSecurity:
 
     def logout(self, headers):
         key = self._session_key(headers)
-        with self.lock:
-            self.sessions.pop(key, None)
+        if key is not None:
+            with closing(self._session_store()) as db, db:
+                db.execute('DELETE FROM sessions WHERE digest = ?', (self._digest(key),))
         return 200, {'ok': True, 'authenticated': False}, {
             'Set-Cookie': f'{COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
         }
