@@ -2600,6 +2600,7 @@
       min-height: 0;
       overflow: auto;
       -webkit-overflow-scrolling: touch;
+      touch-action: pan-y pinch-zoom;
       padding: 18px 16px;
       overscroll-behavior: contain;
       outline: none;
@@ -3643,8 +3644,8 @@
     let laterExpanded = false;
     const laterBusy = new Set();
     let sheetOpen = false;
-    let sheetHist = false;
-    let sheetHistIgnorePop = false;
+    let overlayBackPending = false;
+    let afterOverlayBack = null;
     let sheetPreviewKey = '';
     let sheetPreviewFull = false;
     let sheetPreviewUpdated = 0;
@@ -3658,7 +3659,6 @@
     let sheetPreviewData = { users: [], agent: '' };
     let readerOpen = false;
     let readerHash = '';
-    let readerPushed = false;
     let readerToken = 0;
     let readerText = '';
     let readerComposeExpanded = false;
@@ -3755,9 +3755,13 @@
       const normalized = normalizeDraft(draft);
       const empty = !normalized.text && !normalized.attachments.length;
       if (empty) {
-        replyDrafts.delete(key);
-        try { localStorage.removeItem(DRAFT_STORE_PREFIX + key); }
-        catch (_) { /* Keep drafts in memory when browser storage is unavailable. */ }
+        try {
+          localStorage.removeItem(DRAFT_STORE_PREFIX + key);
+          replyDrafts.delete(key);
+        } catch (_) {
+          // The cleared draft must still take precedence over the old browser copy.
+          replyDrafts.set(key, normalized);
+        }
         return;
       }
       replyDrafts.set(key, normalized);
@@ -5297,33 +5301,43 @@
         announceKill(`關閉失敗：${e.message}`);
       }
     }
-    function pushSheetHistory() {
-      // Mobile browsers own the left-edge Back swipe; a history entry lets that gesture close the sheet.
-      if (sheetHist) return;
+    function recordSheetHistory(key) {
+      // Mobile system Back traverses this entry. Reconciliation never writes a new entry.
       try {
-        const url = window.location.pathname + window.location.search + (window.location.hash || '');
-        window.history.pushState({ attnSheet: 1 }, '', url);
-        sheetHist = true;
-      } catch (_) { /* ignore: sandboxed or missing history API in tests */ }
+        const { pathname, search, hash } = window.location;
+        const url = pathname + search + (hash || '');
+        const entry = { attnSheet: 1, key };
+        if (window.history.state?.attnSheet && window.history.state.key) window.history.replaceState(entry, '', url);
+        else window.history.pushState(entry, '', url);
+      } catch (_) { /* History can be unavailable in an embedded page. */ }
     }
-    function closeSheet({ fromPopstate = false } = {}) {
+    function deferUntilOverlayBack(action) {
+      if (!overlayBackPending) return false;
+      afterOverlayBack = action;
+      return true;
+    }
+    function goBackFromOverlay(steps) {
+      overlayBackPending = true;
+      try { window.history.go(-steps); }
+      catch (_) {
+        overlayBackPending = false;
+        clearRoute();
+      }
+    }
+    function closeSheet() {
+      if (deferUntilOverlayBack(closeSheet) || !sheetOpen) return;
+      const entry = window.history.state;
+      const ownEntry = entry?.key === selectedKey;
+      const steps = !ownEntry ? 0 : entry.attnReader ? 2 : entry.attnSheet ? 1 : 0;
+      if (!steps && readerOpen) clearRoute();
+      hideSheet();
+      if (steps) goBackFromOverlay(steps);
+    }
+    function hideSheet() {
       const openedFrom = selectedKey;
-      const wasOpen = sheetOpen;
-      const hadHist = sheetHist;
-      const readerWasPushed = readerOpen && readerPushed;
       saveCurrentReplyDraft();
       sheetDraftToken += 1;
-      sheetHist = false;
-      if (readerOpen) {
-        if (fromPopstate || hadHist) {
-          // Drop the reader without an extra history.back(); sheet history handles depth.
-          readerPushed = false;
-          hideReader();
-          if (fromPopstate) clearRoute();
-        } else {
-          closeReader();
-        }
-      }
+      if (readerOpen) hideReader();
       clearAttachments();
       sheetOpen = false;
       setPageInert(false);
@@ -5352,12 +5366,6 @@
       // The page behind was inert, so focus fell to <body>; give it back to the card that opened the sheet.
       const card = openedFrom && document.querySelector(`.card[data-key="${CSS.escape(openedFrom)}"] .card-open`);
       if (card) card.focus();
-      if (wasOpen && hadHist && !fromPopstate) {
-        sheetHistIgnorePop = true;
-        try { window.history.go(-(readerWasPushed ? 2 : 1)); }
-        catch (_) { /* history unavailable */ }
-        Promise.resolve().then(() => { sheetHistIgnorePop = false; });
-      }
     }
     function setSheetStatus(message, kind = '') {
       const status = document.getElementById('sheet-status');
@@ -5532,7 +5540,6 @@
     function hideReader() {
       readerOpen = false;
       readerHash = '';
-      readerPushed = false;
       readerText = '';
       readerComposeExpanded = false;
       readerToken += 1;
@@ -5552,13 +5559,13 @@
       document.getElementById('reader-status').textContent = '';
     }
     function closeReader() {
-      if (!readerOpen) return;
-      if (readerPushed) {
-        window.history.back();
-      } else {
-        clearRoute();
-      }
+      if (!readerOpen || overlayBackPending) return;
+      const entry = window.history.state;
+      const owned = entry?.attnReader && entry.key === selectedKey;
       hideReader();
+      document.getElementById('sheet-preview').focus({ preventScroll: true });
+      if (owned) goBackFromOverlay(1);
+      else clearRoute();
     }
     function friendlyError(error) {
       return error === PEER_OUTDATED
@@ -5673,32 +5680,46 @@
       requestAnimationFrame(() => document.getElementById('reader-body').focus());
     }
     function applyRoute() {
-      const hash = window.location.hash;
+      const hash = window.location.hash || '';
       const route = parseReaderHash(hash);
-      if (!route) {
-        if (String(hash).startsWith(READER_PREFIX)) clearRoute();
-        hideReader();
-        return;
-      }
-      const agent = latestAgents.find(a => a.tracked && (a.host || '') === route.host
-        && a.pane === route.pane && String(a.pid) === route.pid);
+      const entry = window.history.state;
+      const sheetKey = entry?.attnSheet && entry.key;
+      const agent = route
+        ? latestAgents.find(a => a.tracked && (a.host || '') === route.host
+          && a.pane === route.pane && String(a.pid) === route.pid)
+        : sheetKey && latestAgents.find(a => a.tracked && agentKey(a) === sheetKey);
       if (!agent) {
-        clearRoute();
-        hideReader();
-        return;
+        if ((route || sheetKey) && latestHosts.some(host => host.pending)) return false;
+        if (hash.startsWith(READER_PREFIX) || sheetKey) clearRoute();
+        if (sheetOpen) hideSheet();
+        else if (!document.getElementById('reader-root').hidden) hideReader();
+        return true;
       }
-      if (readerOpen && readerHash === hash) return;
-      if (!sheetOpen || selectedKey !== agentKey(agent)) openSheet(agent);
-      showReader(agent, route);
+      if (readerOpen && (!route || selectedKey !== agentKey(agent))) {
+        hideReader();
+        document.getElementById('sheet-preview').focus({ preventScroll: true });
+      }
+      if (!sheetOpen || selectedKey !== agentKey(agent)) openSheet(agent, { fromRoute: true });
+      if (route && (!readerOpen || readerHash !== hash)) showReader(agent, route);
+      return true;
     }
     function openReaderFromSheet(role, index) {
+      if (deferUntilOverlayBack(() => openReaderFromSheet(role, index))) return;
       const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
       const text = role === 'agent' ? sheetPreviewData.agent : sheetPreviewData.users[index];
       if (!sheetOpen || !agent || !text) return;
       const hash = readerHashFor(agent, role, index);
       rememberReaderSig(hash, Array.from(text).slice(0, READER_SIG_CHARS).join(''));
-      readerPushed = true;
-      window.location.hash = hash;
+      const entry = window.history.state;
+      const readerEntry = { attnReader: 1, key: selectedKey };
+      if (entry?.attnReader && entry.key === selectedKey) {
+        window.history.replaceState(readerEntry, '', hash);
+      } else {
+        // After dismissing an external message link, make the visible sheet the reader's parent.
+        if (!entry?.attnSheet || entry.key !== selectedKey) recordSheetHistory(selectedKey);
+        window.history.pushState(readerEntry, '', hash);
+      }
+      applyRoute();
     }
     function legacyCopy(text) {
       const box = document.createElement('textarea');
@@ -5804,7 +5825,7 @@
       return dx >= 96 || (dx >= 40 && dx / Math.max(ms, 1) > 0.5) ? 'dismiss' : 'back';
     }
     function readerSwipeOrigin(event, root) {
-      if (event.target.closest('button, a, input, textarea, select, label')) return '';
+      if (event.target.closest('button, a, input, textarea, select, label, pre, table, .katex')) return '';
       if (event.target.closest('.reader-top')) return 'top';
       const rect = root.getBoundingClientRect ? root.getBoundingClientRect() : { left: 0 };
       return (event.clientX - rect.left) <= 28 ? 'edge' : '';
@@ -5931,7 +5952,17 @@
       fillSheetMeta(agent);
       if (refreshPreview) loadSheetPreview(agent);
     }
-    async function openSheet(agent) {
+    async function openSheet(agent, { fromRoute = false } = {}) {
+      if (!fromRoute) {
+        const reopen = () => openSheet(agent);
+        if (deferUntilOverlayBack(reopen)) return;
+        if (readerOpen) {
+          closeReader();
+          if (deferUntilOverlayBack(reopen)) return;
+        }
+        if (window.location.hash?.startsWith(READER_PREFIX)) clearRoute();
+        recordSheetHistory(agentKey(agent));
+      }
       saveCurrentReplyDraft();
       const key = agentKey(agent);
       const local = readReplyDraft(key);
@@ -5954,7 +5985,6 @@
       document.getElementById('sheet-root').hidden = false;
       markClippedPreviews(); // the first render happened while hidden, when nothing can be measured
       document.body.classList.add('sheet-open');
-      pushSheetHistory();
       setPageInert(true);
       applyViewport();
       document.querySelectorAll('.card.selected').forEach(el => el.classList.remove('selected'));
@@ -6208,10 +6238,7 @@
         if (!mergedAgents.some(a => agentKey(a) === k)) expandedShellKeys.delete(k);
       }
       if (killState.busy && !mergedAgents.some(a => agentKey(a) === killState.key)) killState = KILL_IDLE;
-      if (!routeSettled) {
-        routeSettled = true;
-        applyRoute();
-      }
+      if (!routeSettled) routeSettled = applyRoute();
       const known = new Set(hosts.map(h => h.name));
       for (const name of [...hostFilters]) {
         if (!known.has(name)) hostFilters.delete(name);
@@ -6474,20 +6501,14 @@
       else if (readerOpen) closeReader();
       else if (sheetOpen) closeSheet();
     });
-    window.addEventListener('popstate', (event) => {
-      if (sheetHistIgnorePop) return;
-      if (!sheetOpen) {
-        sheetHist = false;
-        return;
-      }
-      // Back from the reader lands on the sheet entry; keep the sheet open.
-      if (event.state && event.state.attnSheet) {
-        sheetHist = true;
-        return;
-      }
-      closeSheet({ fromPopstate: true });
+    window.addEventListener('popstate', () => {
+      const action = afterOverlayBack;
+      overlayBackPending = false;
+      afterOverlayBack = null;
+      routeSettled = applyRoute();
+      if (action) action();
     });
-    window.addEventListener('hashchange', applyRoute);
+    window.addEventListener('hashchange', () => { routeSettled = applyRoute(); });
     // Line wraps change when the web font arrives or the window resizes, so the clipped marks must follow.
     window.addEventListener('resize', markClippedPreviews);
     if (document.fonts) document.fonts.addEventListener('loadingdone', markClippedPreviews);
@@ -6526,8 +6547,12 @@
       if (outcome === 'dismiss') closeSheet();
     }
     dragZone.addEventListener('pointerup', endDrag);
-    dragZone.addEventListener('pointercancel', resetDrag);
-    dragZone.addEventListener('lostpointercapture', resetDrag);
+    dragZone.addEventListener('pointercancel', (event) => {
+      if (event.pointerId === drag?.id) resetDrag();
+    });
+    dragZone.addEventListener('lostpointercapture', (event) => {
+      if (event.target === dragZone && event.pointerId === drag?.id) resetDrag();
+    });
     // Card sheet: swipe right from the left edge to dismiss (claims the browser back-gesture zone).
     let sheetSwipe = null;
     function resetSheetSwipe() {
@@ -6586,9 +6611,13 @@
     sheetEdge.addEventListener('pointerdown', onSheetSwipeDown);
     sheetPanel.addEventListener('pointermove', onSheetSwipeMove);
     sheetPanel.addEventListener('pointerup', endSheetSwipe);
-    sheetPanel.addEventListener('pointercancel', resetSheetSwipe);
-    sheetPanel.addEventListener('lostpointercapture', () => {
-      if (sheetSwipe) sheetSwipe.captured = false;
+    sheetPanel.addEventListener('pointercancel', (event) => {
+      if (event.pointerId === sheetSwipe?.id) resetSheetSwipe();
+    });
+    sheetPanel.addEventListener('lostpointercapture', (event) => {
+      // Moving capture from the touch target to the panel emits a bubbling loss on the child.
+      if (event.target !== sheetPanel || !sheetSwipe || event.pointerId !== sheetSwipe.id) return;
+      sheetSwipe.captured = false;
       resetSheetSwipe();
     });
     // Non-passive touchmove so a locked edge-swipe can cancel the browser's back gesture.
@@ -6647,9 +6676,12 @@
       if (outcome === 'dismiss') closeReader();
     }
     readerRoot.addEventListener('pointerup', endReaderSwipe);
-    readerRoot.addEventListener('pointercancel', resetReaderSwipe);
-    readerRoot.addEventListener('lostpointercapture', () => {
-      if (readerSwipe) readerSwipe.captured = false;
+    readerRoot.addEventListener('pointercancel', (event) => {
+      if (event.pointerId === readerSwipe?.id) resetReaderSwipe();
+    });
+    readerRoot.addEventListener('lostpointercapture', (event) => {
+      if (event.target !== readerRoot || !readerSwipe || event.pointerId !== readerSwipe.id) return;
+      readerSwipe.captured = false;
       resetReaderSwipe();
     });
     if (window.visualViewport) {
@@ -6814,6 +6846,7 @@
       }
       const images = attachments.filter(item => item.kind === 'image').map(item => item.uploadId);
       const files = attachments.filter(item => item.kind === 'file').map(item => item.uploadId);
+      const submittedDraft = readReplyDraft(targetKey);
       button.disabled = true;
       document.getElementById('sheet-attach').disabled = true;
       status.className = 'sheet-feedback';
@@ -6827,13 +6860,14 @@
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
-        saveReplyDraft(targetKey, emptyDraft());
+        if (draftEqual(readReplyDraft(targetKey), submittedDraft)) saveReplyDraft(targetKey, emptyDraft());
         if (!sheetOpen || selectedKey !== targetKey) return;
         status.className = 'sheet-feedback ok';
         status.textContent = '已貼上';
         const input = document.getElementById('sheet-text');
         if (input.value === text) input.value = '';
         clearAttachments();
+        if (input.value) saveCurrentReplyDraft();
         sentAt.set(agentKey(agent), Date.now());
         refresh();
         setTimeout(refresh, 1500);

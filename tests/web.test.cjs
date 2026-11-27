@@ -1428,15 +1428,24 @@ test('a sheet closed while an image is still being prepared never uploads it', a
 
 // ---- full-message reader -------------------------------------------------
 
-function fakeBrowser() {
+function fakeBrowser(startHash = '') {
   const listeners = {};
-  const state = { hash: '', stack: [''], hist: [null], selection: '' };
-  const fireHash = () => Promise.resolve().then(() => listeners.hashchange && listeners.hashchange());
-  const firePop = () => Promise.resolve().then(() => listeners.popstate && listeners.popstate({
-    state: state.hist[state.hist.length - 1],
-  }));
-  const applyTop = () => {
-    state.hash = state.stack[state.stack.length - 1];
+  const entries = [{ hash: startHash, state: null }];
+  let index = 0;
+  const state = {
+    get hash() { return entries[index].hash; },
+    get stack() { return entries.slice(0, index + 1).map(entry => entry.hash); },
+    get hist() { return entries.slice(0, index + 1).map(entry => entry.state); },
+    selection: '',
+  };
+  const hashFor = url => new URL(url, 'https://dashboard.test/' + state.hash).hash;
+  const push = (hash, entryState) => {
+    entries.splice(++index, entries.length, { hash, state: entryState });
+  };
+  const fireNavigation = previousHash => {
+    const hashChanged = previousHash !== state.hash;
+    listeners.popstate?.({ state: entries[index].state });
+    if (hashChanged) setTimeout(() => listeners.hashchange?.(), 0);
   };
   return {
     state,
@@ -1448,43 +1457,31 @@ function fakeBrowser() {
         pathname: '/', search: '',
         get hash() { return state.hash; },
         set hash(value) {
-          state.hash = value;
-          state.stack.push(value);
-          state.hist.push(null);
-          fireHash();
+          const previousHash = state.hash;
+          if (value === previousHash) return;
+          push(value, null);
+          fireNavigation(previousHash);
         },
       },
       history: {
-        get state() { return state.hist[state.hist.length - 1]; },
+        get state() { return entries[index].state; },
+        get length() { return entries.length; },
         pushState(histState, _title, url) {
-          const next = String(url || '').includes('#') ? '#' + String(url).split('#')[1] : (state.hash || '');
-          state.hash = next;
-          state.stack.push(next);
-          state.hist.push(histState);
+          push(hashFor(url), histState);
         },
         replaceState(histState, _title, url) {
-          state.hash = String(url).includes('#') ? '#' + String(url).split('#')[1] : '';
-          state.stack[state.stack.length - 1] = state.hash;
-          state.hist[state.hist.length - 1] = histState;
+          entries[index] = { hash: hashFor(url), state: histState };
         },
-        back() {
-          if (state.stack.length <= 1) return;
-          state.stack.pop();
-          state.hist.pop();
-          applyTop();
-          firePop();
-          fireHash();
-        },
+        back() { this.go(-1); },
+        forward() { this.go(1); },
         go(delta) {
-          const steps = Number(delta) || 0;
-          if (steps >= 0) return;
-          for (let i = 0; i < -steps && state.stack.length > 1; i += 1) {
-            state.stack.pop();
-            state.hist.pop();
-          }
-          applyTop();
-          firePop();
-          fireHash();
+          setTimeout(() => {
+            const destination = index + delta;
+            if (destination === index || destination < 0 || destination >= entries.length) return;
+            const previousHash = state.hash;
+            index = destination;
+            fireNavigation(previousHash);
+          }, 0);
         },
       },
     },
@@ -1497,9 +1494,7 @@ const PREVIEW = { ok: true, revision: 3, viewable: false,
 
 function readerSetup({ message, preview = PREVIEW, send, upload, globals = {}, startHash = '', clipboard, storage } = {}) {
   const calls = [];
-  const browser = fakeBrowser();
-  browser.state.hash = startHash;
-  browser.state.stack = [startHash];
+  const browser = fakeBrowser(startHash);
   const ui = dashboard({
     window: browser.window,
     globals: { ...globals, ...(storage ? { sessionStorage: storage } : {}) },
@@ -1553,6 +1548,7 @@ test('tapping a message opens the reader on a history entry and loads its full t
   await t.settle();
   assert.equal(t.browser.state.hash, '#/m/lab/%251/123/agent/0');
   assert.equal(t.browser.state.stack.length, 3);
+  assert.equal(t.browser.window.history.state.attnReader, 1);
   assert.equal(t.el('reader-root').hidden, false);
   assert.equal(t.el('reader-title').textContent, 'Agent 回覆');
   assert.match(t.el('reader-sub').textContent, /demo/);
@@ -1564,6 +1560,7 @@ test('tapping a message opens the reader on a history entry and loads its full t
   });
   await t.tap('user', 1);
   await t.settle();
+  assert.equal(t.browser.state.stack.length, 3, 'switching messages keeps one reader entry');
   assert.equal(t.messages()[1].body.sig, 'second prompt');
   assert.equal(t.el('reader-title').textContent, '你的訊息');
 });
@@ -1578,6 +1575,65 @@ test('the browser back button closes the reader but keeps the sheet', async () =
   assert.equal(t.el('reader-root').hidden, true);
   assert.equal(t.el('sheet-root').hidden, false);
   assert.equal(t.browser.state.hash, '');
+});
+
+test('Back and Forward restore one layer at a time and keep it tied to the current card', async () => {
+  const t = readerSetup();
+  const other = { ...t.current, pane: '%2', project: 'other' };
+  const history = t.browser.window.history;
+  t.ui.render({ agents: [t.current, other] });
+  t.ui.open(t.current);
+  await t.settle();
+  await t.tap('agent', 0);
+  await t.el('reader-back').listeners.click();
+  await t.settle();
+  t.ui.close();
+  t.ui.open(other);
+  await t.settle();
+  assert.match(t.el('sheet-title').textContent, /other/);
+  await t.tap('agent', 0);
+  assert.match(t.browser.state.hash, /%252/);
+  assert.equal(history.length, 3, 'the new card replaces the old Forward branch');
+  history.back();
+  await t.settle();
+  assert.equal(t.el('reader-root').hidden, true);
+  assert.equal(t.el('sheet-root').hidden, false);
+  assert.match(t.el('sheet-title').textContent, /other/);
+  history.back();
+  await t.settle();
+  assert.equal(t.el('sheet-root').hidden, true);
+  assert.equal(t.browser.state.hash, '');
+  history.forward();
+  await t.settle();
+  assert.equal(t.el('sheet-root').hidden, false);
+  assert.equal(t.el('reader-root').hidden, true);
+  assert.match(t.el('sheet-title').textContent, /other/);
+  history.forward();
+  await t.settle();
+  assert.equal(t.el('reader-root').hidden, false);
+  assert.match(t.browser.state.hash, /%252/);
+  assert.equal(history.length, 3, 'history traversal never adds an entry');
+});
+
+test('a direct reader link waits for the fleet and closing its layers cannot reopen it', async () => {
+  const hash = '#/m/lab/%251/123/agent/0';
+  const t = readerSetup({ startHash: hash });
+  t.ui.render({ agents: [], hosts: [{ name: 'lab', ok: true, pending: true }] });
+  assert.equal(t.browser.state.hash, hash);
+  t.ui.render({ agents: [t.current], hosts: [{ name: 'lab', ok: true }] });
+  await t.settle();
+  assert.equal(t.el('reader-root').hidden, false);
+  assert.equal(t.browser.window.history.length, 1);
+  t.el('reader-back').listeners.click();
+  await t.settle();
+  assert.equal(t.el('reader-root').hidden, true);
+  assert.equal(t.el('sheet-root').hidden, false);
+  assert.equal(t.browser.state.hash, '');
+  t.ui.close();
+  await t.settle();
+  assert.equal(t.el('sheet-root').hidden, true);
+  assert.equal(t.el('reader-root').hidden, true);
+  assert.equal(t.browser.window.history.length, 1);
 });
 
 async function assertCloseGestureRestoresSheet(gesture) {
@@ -2233,6 +2289,7 @@ test('a late send clears only its submitted draft after closing or switching ses
     const other = { ...t.current, pane: '%2' };
     t.ui.render({ agents: [t.current, other] });
     t.ui.open(other);
+    await t.settle();
     typeDraft(t, 'other session draft');
     release();
     await sending;
@@ -2267,10 +2324,12 @@ test('drafts remain available when storage writes fail but reads still work', as
   typeDraft(t, 'newer memory draft');
   t.ui.close();
   t.ui.open(t.current);
+  await t.settle();
   assert.equal(t.el('sheet-text').value, 'newer memory draft');
   typeDraft(t, '');
   t.ui.close();
   t.ui.open(t.current);
+  await t.settle();
   assert.equal(t.el('sheet-text').value, '');
 });
 
@@ -3070,11 +3129,15 @@ test('drag handling ignores the mouse, a second finger and anything after the po
   assert.equal(log.transform.includes('translateY(50px)'), false, 'another pointer cannot move the sheet');
   drag.listeners.pointerup(ev(300, { pointerId: 2 }));
   assert.equal(ui.elements.get('sheet-root').hidden, false, 'another pointer cannot move or finish this drag');
-  drag.listeners.lostpointercapture();
+  drag.listeners.pointermove(ev(50));
+  drag.listeners.pointercancel(ev(50, { pointerId: 2 }));
+  drag.listeners.lostpointercapture(ev(50, { target: drag, pointerId: 2 }));
+  assert.equal(log.transform.at(-1), 'translateY(50px)', 'another pointer cannot cancel this drag');
+  drag.listeners.lostpointercapture(ev(50, { target: drag }));
   drag.listeners.pointermove(ev(300));
   assert.equal(log.transform.at(-1), '', 'after the capture is lost nothing follows the pointer');
   drag.listeners.pointerdown(ev(0));
-  drag.listeners.pointercancel();
+  drag.listeners.pointercancel(ev(0));
   drag.listeners.pointerup(ev(300));
   assert.equal(ui.elements.get('sheet-root').hidden, false);
 });
@@ -3145,11 +3208,24 @@ test('swiping the sheet right from the left edge closes it and ignores the mouse
   assert.equal(released, 1);
 
   edge.listeners.pointerdown(at(8, 120));
-  ui.setNow(1000); panel.listeners.pointermove(at(180, 128));
+  ui.setNow(1000); panel.listeners.pointermove(at(40, 120));
+  panel.listeners.lostpointercapture(at(40, 120, { target: edge, currentTarget: panel }));
+  panel.listeners.lostpointercapture(at(40, 120, { target: panel, currentTarget: panel, pointerId: 2 }));
+  panel.listeners.pointercancel(at(40, 120, { pointerId: 2 }));
+  assert.equal(style.transform, 'translateX(32px)', 'the swipe survives transferring capture or another pointer ending');
+  panel.listeners.pointermove(at(180, 128));
+  assert.equal(style.transform, 'translateX(172px)');
   ui.setNow(1100); panel.listeners.pointerup(at(180, 128));
   assert.equal(ui.elements.get('sheet-root').hidden, true);
 
   ui.open(a);
+  edge.listeners.pointerdown(at(8, 120));
+  panel.listeners.pointermove(at(180, 128));
+  panel.listeners.lostpointercapture(at(180, 128, { target: panel, currentTarget: panel }));
+  panel.listeners.pointerup(at(180, 128));
+  assert.equal(style.transform, '', 'the swipe resets when the panel loses capture');
+  assert.equal(ui.elements.get('sheet-root').hidden, false);
+
   edge.listeners.pointerdown(at(8, 120, { pointerType: 'mouse' }));
   panel.listeners.pointermove(at(200, 120, { pointerType: 'mouse' }));
   panel.listeners.pointerup(at(200, 120, { pointerType: 'mouse' }));
@@ -3171,6 +3247,9 @@ test('swiping the reader right from the header or left edge closes it', async ()
   assert.equal(readerSwipeOrigin({
     clientX: 120, target: { closest: s => (s === 'button' ? {} : null) },
   }, { getBoundingClientRect: () => ({ left: 0 }) }), '');
+  assert.equal(readerSwipeOrigin({
+    clientX: 18, target: { closest: s => (s.includes('pre') ? {} : null) },
+  }, { getBoundingClientRect: () => ({ left: 0 }) }), '', 'code stays horizontally scrollable at the left edge');
 
   const t = readerSetup();
   const style = {};
@@ -3208,7 +3287,13 @@ test('swiping the reader right from the header or left edge closes it', async ()
   assert.equal(released, 1);
 
   root.listeners.pointerdown(at(40, 20));
-  t.ui.setNow(1000); root.listeners.pointermove(at(200, 28));
+  t.ui.setNow(1000); root.listeners.pointermove(at(72, 20));
+  root.listeners.lostpointercapture(at(72, 20, { target: t.el('reader-title') }));
+  root.listeners.lostpointercapture(at(72, 20, { target: root, pointerId: 2 }));
+  root.listeners.pointercancel(at(72, 20, { pointerId: 2 }));
+  assert.equal(style.transform, 'translateX(32px)', 'the swipe survives transferring capture or another pointer ending');
+  root.listeners.pointermove(at(200, 28));
+  assert.equal(style.transform, 'translateX(160px)');
   t.ui.setNow(1100); root.listeners.pointerup(at(200, 28));
   assert.equal(root.hidden, true);
   assert.equal(t.el('sheet-root').hidden, false);
@@ -3252,6 +3337,11 @@ test('reader swipe ignores the mouse, buttons, vertical scrolls and a second fin
   root.listeners.pointermove(ev(180, 44, { pointerId: 2 }));
   root.listeners.pointerup(ev(220, 40, { pointerId: 2 }));
   assert.equal(root.hidden, false, 'another pointer cannot finish this swipe');
+  root.listeners.pointermove(ev(180, 44));
+  root.listeners.pointercancel(ev(180, 44));
+  root.listeners.pointerup(ev(220, 40));
+  assert.equal(style.transform, '', 'the swipe resets when the browser cancels its active pointer');
+  assert.equal(root.hidden, false);
 });
 
 test('the reader makes the sheet beneath it inert and gives it back when it closes', async () => {
