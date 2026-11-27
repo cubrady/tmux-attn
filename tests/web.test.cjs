@@ -1550,8 +1550,8 @@ test('tapping a message opens the reader on a history entry and loads its full t
   assert.equal(t.browser.state.stack.length, 3);
   assert.equal(t.browser.window.history.state.attnReader, 1);
   assert.equal(t.el('reader-root').hidden, false);
-  assert.equal(t.el('reader-title').textContent, 'Agent 回覆');
-  assert.match(t.el('reader-sub').textContent, /demo/);
+  assert.equal(t.el('reader-title').textContent, 'demo');
+  assert.match(t.el('reader-sub').textContent, /Agent 回覆/);
   assert.match(t.el('reader-sub').textContent, /14 字/);
   assert.match(t.el('reader-body').innerHTML, /FULL agent 0/);
   assert.deepEqual(t.messages()[0].body, {
@@ -1562,7 +1562,8 @@ test('tapping a message opens the reader on a history entry and loads its full t
   await t.settle();
   assert.equal(t.browser.state.stack.length, 3, 'switching messages keeps one reader entry');
   assert.equal(t.messages()[1].body.sig, 'second prompt');
-  assert.equal(t.el('reader-title').textContent, '你的訊息');
+  assert.equal(t.el('reader-title').textContent, 'demo');
+  assert.match(t.el('reader-sub').textContent, /你的訊息/);
 });
 
 test('the browser back button closes the reader but keeps the sheet', async () => {
@@ -1761,8 +1762,7 @@ test('the reader contains the same composer and preserves the draft on back navi
   assert.equal(form.parentNode, t.el('reader-compose'));
   assert.equal(form.hidden, true, 'reader opens in reading mode with the composer collapsed');
   assert.equal(t.el('reader-reply-trigger').hidden, false);
-  assert.equal(t.el('reader-reply-trigger-label').textContent, '繼續回覆');
-  assert.equal(t.el('reader-reply-trigger-hint').hidden, false);
+  assert.equal(t.el('reader-reply-trigger').textContent, '繼續回覆');
   assert.equal(t.el('sheet-text').value, 'draft reply');
   assert.equal(t.ui.elements.has('reader-reply'), false);
   assert.equal(focused, 0, 'opening a message does not bring up the keyboard');
@@ -1783,7 +1783,7 @@ test('reader reply trigger expands the shared composer and Escape collapses it f
   await t.tap('agent', 0);
   await t.settle();
   assert.equal(t.el('sheet-form').hidden, true);
-  assert.equal(t.el('reader-reply-trigger-label').textContent, '回覆');
+  assert.equal(t.el('reader-reply-trigger').textContent, '回覆');
   focused.length = 0;
   await t.el('reader-reply-trigger').listeners.click();
   await flush();
@@ -2050,7 +2050,8 @@ test('forward navigation to a reader link reopens the sheet and message from a c
   t.el('sheet-text').value = 'draft meant for the other session';
   t.browser.window.location.hash = '#/m/lab/%251/123/agent/0';
   await t.settle();
-  assert.equal(t.el('reader-title').textContent, 'Agent 回覆');
+  assert.equal(t.el('reader-title').textContent, 'demo');
+  assert.match(t.el('reader-sub').textContent, /Agent 回覆/);
   assert.equal(t.el('sheet-text').value, '');
 });
 
@@ -4052,16 +4053,16 @@ test('sheet and reader show the same card title identity', () => {
   assert.doesNotMatch(cards, /class="branch"|class="dirty"/);
   assert.doesNotMatch(cards, /sample-agent-project/);
   ui.context.showReader(a, { role: 'agent', host: 'alpha', pane: '%1', pid: '9', index: 0 });
-  assert.equal(ui.elements.get('reader-title').textContent, 'Agent 回覆');
-  assert.equal(ui.elements.get('reader-sub').textContent, 'sample · Sample 專案列表與內頁模組 · main · dirty');
+  assert.equal(ui.elements.get('reader-title').textContent, 'sample');
+  assert.equal(ui.elements.get('reader-sub').textContent, 'Agent 回覆 · main · dirty · Sample 專案列表與內頁模組');
 });
 
-test('reader sub appends branch, dirty and character count', () => {
+test('reader metadata includes branch, dirty, message role and character count', () => {
   const ui = dashboard();
   const a = { project: 'tmux', branch: 'feature/long-name-that-should-clip-somewhere-past-limit', dirty: true };
-  assert.equal(ui.context.readerSubLine(a), `tmux · ${ui.context.clipBranch(a.branch)} · dirty`);
-  assert.equal(ui.context.readerSubLine(a, 14), `tmux · ${ui.context.clipBranch(a.branch)} · dirty · 14 字`);
-  assert.equal(ui.context.readerSubLine({ project: 'tmux' }, 3), 'tmux · 3 字');
+  assert.equal(ui.context.readerSubLine(a, 'agent'), `Agent 回覆 · ${ui.context.clipBranch(a.branch)} · dirty`);
+  assert.equal(ui.context.readerSubLine(a, 'user', 14), `你的訊息 · ${ui.context.clipBranch(a.branch)} · dirty · 14 字`);
+  assert.equal(ui.context.readerSubLine({ project: 'tmux' }, 'agent', 3), 'Agent 回覆 · 3 字');
 });
 
 test('session titles bound and escape task hints and titles while keeping project', () => {
@@ -4991,10 +4992,15 @@ test('Markdown and structured text preview routes retain raw download endpoints'
   const current = agent('peer', 'IDLE');
   const text = '[報告](/home/dev/report.md)';
   assert.ok(ui.context.renderMarkdown(text, { agent: current, text }).includes('/api/output-preview?'));
-  for (const suffix of ['md', 'markdown', 'json', 'csv', 'py', 'txt']) {
-    const html = ui.context.outputFilesHtml('`/home/dev/file.' + suffix + '`', current, ['/home/dev/file.' + suffix]);
+  for (const suffix of ['md', 'markdown', 'json', 'csv', 'py', 'txt', 'cjs', 'mjs']) {
+    const filename = `file.${suffix}`;
+    const path = `/home/dev/${filename}`;
+    const html = ui.context.readerBodyHtml(`\`${path}\``, { output_files: [path] }, { ...current, role: 'agent' });
     assert.ok(html.includes('/api/output-preview?'));
     assert.ok(html.includes('/api/output-file?'));
+    assert.ok(html.includes('檔案（1）'));
+    assert.match(html, /class="output-file-name" href="\/api\/output-preview\?/);
+    assert.ok(html.includes(`&amp;download=1" aria-label="下載 ${filename}"`));
   }
 });
 

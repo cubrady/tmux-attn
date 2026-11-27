@@ -2564,28 +2564,42 @@
       to { transform: translateX(0); opacity: 1; }
     }
     .reader {
+      --reader-gutter: max(clamp(16px, 3.25vw, 32px), env(safe-area-inset-left), env(safe-area-inset-right));
+      --reader-width: min(50rem, calc(100vw - 2 * var(--reader-gutter)));
       position: relative;
-      width: min(100%, 46rem);
+      width: 100%;
       height: 100%;
       display: flex;
       flex-direction: column;
+    }
+    .reader-top,
+    .reader-body > *,
+    .reader-status,
+    .reader-compose {
+      width: var(--reader-width);
+      max-width: 100%;
+      margin-inline: auto;
     }
     .reader-top {
       flex: 0 0 auto;
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+      margin-block: 0;
+      padding: calc(10px + env(safe-area-inset-top)) 0 10px;
       border-bottom: 1px solid var(--line);
-      background: var(--bg-elevated);
+      background: var(--bg);
       touch-action: none;
     }
     .reader-heading { flex: 1 1 auto; min-width: 0; }
     .reader-heading h2 {
       margin: 0;
-      font-size: 1rem;
+      font-size: 1.07rem;
       font-weight: 600;
       letter-spacing: -0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .reader-sub {
       font-family: var(--mono);
@@ -2599,16 +2613,26 @@
       flex: 1 1 auto;
       min-height: 0;
       overflow: auto;
+      scrollbar-gutter: stable both-edges;
       -webkit-overflow-scrolling: touch;
       touch-action: pan-y pinch-zoom;
-      padding: 18px 16px;
+      padding-block: clamp(16px, 3vw, 32px);
       overscroll-behavior: contain;
       outline: none;
     }
-    .reader-line { display: block; font-size: 1rem; line-height: 1.7; }
-    .reader-line .text { color: var(--fg); overflow-wrap: anywhere; }
+    .reader-line { display: block; font-size: 1rem; }
+    .reader-line .text.md {
+      color: var(--fg);
+      line-height: 1.7;
+      text-align: start;
+      overflow-wrap: anywhere;
+    }
+    .reader-line .text.md > * + * { margin-top: 0.7em; }
+    .reader-line .text.md :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-top: 1.1em; }
+    .reader-line .text.md li + li { margin-top: 0.25em; }
+    .reader-line .text.md img { max-width: 100%; height: auto; }
     .reader-loading,
-    .reader-error { margin: 0; font-size: 0.9rem; color: var(--muted); }
+    .reader-error { margin-block: 0; font-size: 0.9rem; color: var(--muted); overflow-wrap: anywhere; }
     .reader-error button {
       display: block;
       margin-top: 12px;
@@ -2625,8 +2649,20 @@
     .output-file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
     .output-file a { flex-shrink: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
     .output-files small { display: block; margin-top: 8px; color: var(--muted); font-size: 11px; }
+    .reader-body .output-files { margin-top: 20px; background: var(--bg-elevated); }
+    .reader-files-title { margin: 0 0 4px; font-size: 0.875rem; font-weight: 600; }
+    .reader-body .output-file { align-items: center; gap: 4px; margin: 0; font-size: 0.875rem; }
+    .reader-body .output-file + .output-file { border-top: 1px solid var(--line); }
+    .reader-body .output-file a {
+      display: inline-flex;
+      align-items: center;
+      min-width: 44px;
+      min-height: 44px;
+    }
+    .reader-body .output-file-name { padding-block: 8px; }
+    .reader-file-download { justify-content: center; }
     .reader-note {
-      margin: 18px 0 0;
+      margin-block: 18px 0;
       padding-top: 10px;
       border-top: 1px dashed var(--line);
       font: 0.75rem var(--mono);
@@ -2634,39 +2670,34 @@
     }
     .reader-status {
       flex: 0 0 auto;
-      padding: 0 16px 8px;
+      padding-bottom: 8px;
       font: 0.75rem var(--mono);
       color: var(--muted);
     }
     .reader-status:empty { display: none; }
     .reader-compose {
       flex: 0 0 auto;
-      padding: 0 14px calc(12px + env(safe-area-inset-bottom));
+      padding: 8px 0 calc(12px + env(safe-area-inset-bottom));
       background: var(--bg);
     }
     .reader-reply-trigger {
       display: flex;
-      width: 100%;
+      margin-inline-start: auto;
       align-items: center;
-      justify-content: space-between;
-      gap: 10px;
       min-height: 44px;
       padding: 10px 14px;
       border: 1px solid var(--line);
-      border-radius: 18px;
+      border-radius: 999px;
       background: var(--bg-elevated);
-      color: var(--muted);
-      font: 500 0.95rem/1.35 var(--font);
+      color: var(--fg);
+      font: 500 0.875rem/1.35 var(--font);
       text-align: left;
       cursor: pointer;
     }
     .reader-reply-trigger[hidden] { display: none !important; }
     .reader-reply-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .reader-reply-trigger.has-draft { color: var(--fg); }
-    .reader-reply-trigger-hint {
-      flex: 0 0 auto;
-      font: 0.72rem/1 var(--mono);
-      color: var(--accent);
+    @media (hover: hover) {
+      .reader-reply-trigger:hover { border-color: var(--muted); }
     }
     .reader-compose .sheet-compose { border-top: 0; padding-top: 0; }
     .reader-compose .composer textarea {
@@ -2691,13 +2722,13 @@
     .reader-compose-collapse svg { width: 18px; height: 18px; display: block; }
     @media (max-height: 500px) {
       .reader-top {
-        padding: calc(6px + env(safe-area-inset-top)) 12px 6px;
+        padding-block: calc(6px + env(safe-area-inset-top)) 6px;
         gap: 8px;
       }
       .reader-heading h2 { font-size: 0.92rem; }
-      .reader-sub { display: none; }
-      .reader-body { padding: 12px 12px; }
-      .reader-compose { padding: 0 12px calc(8px + env(safe-area-inset-bottom)); }
+      .reader-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .reader-body { padding-block: 12px; }
+      .reader-compose { padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
       .reader-compose .composer textarea {
         min-height: 40px;
         max-height: min(18dvh, calc(var(--vv-h, 100dvh) * 0.18));
@@ -3101,7 +3132,7 @@
   </div>
 
   <div class="reader-root" id="reader-root" hidden>
-    <section class="reader" role="dialog" aria-modal="true" aria-labelledby="reader-title">
+    <section class="reader" role="dialog" aria-modal="true" aria-labelledby="reader-title" aria-describedby="reader-sub">
       <header class="reader-top">
         <button type="button" class="icon-btn" id="reader-back" aria-label="返回" title="返回">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
@@ -3118,8 +3149,7 @@
       <span class="reader-status" id="reader-status" aria-live="polite"></span>
       <div class="reader-compose" id="reader-compose">
         <button type="button" class="reader-reply-trigger" id="reader-reply-trigger">
-          <span class="reader-reply-trigger-label" id="reader-reply-trigger-label">回覆</span>
-          <span class="reader-reply-trigger-hint" id="reader-reply-trigger-hint" hidden>有草稿</span>
+          回覆
         </button>
       </div>
     </section>
@@ -4108,8 +4138,8 @@
       if (a.dirty) bits.push('dirty');
       return bits;
     }
-    function readerSubLine(a, chars) {
-      const bits = [identityLine(a), ...gitStateBits(a)];
+    function readerSubLine(a, role, chars) {
+      const bits = [role === 'user' ? '你的訊息' : 'Agent 回覆', ...gitStateBits(a), sessionLabel(a)];
       if (chars !== undefined) bits.push(`${Number(chars) || 0} 字`);
       return bits.filter(Boolean).join(' · ');
     }
@@ -4636,12 +4666,7 @@
 
     function refreshReaderReplyTrigger() {
       const trigger = document.getElementById('reader-reply-trigger');
-      const label = document.getElementById('reader-reply-trigger-label');
-      const hint = document.getElementById('reader-reply-trigger-hint');
-      const hasDraft = readerHasDraft();
-      label.textContent = hasDraft ? '繼續回覆' : '回覆';
-      hint.hidden = !hasDraft;
-      trigger.classList.toggle('has-draft', hasDraft);
+      trigger.textContent = readerHasDraft() ? '繼續回覆' : '回覆';
     }
 
     function setReaderComposeExpanded(expanded) {
@@ -4825,17 +4850,24 @@
     }
     function outputFilePreviewUrl(path, agent, text = '') {
       const url = outputFileUrl(path, agent, text);
-      return /\.(md|markdown|txt|json|csv|log|py|js|jsx|ts|tsx|css|sh|yaml|yml|toml|xml|sql|rs|go|c|h|cpp)$/i.test(path)
+      return /\.(md|markdown|txt|json|csv|log|py|js|cjs|mjs|jsx|ts|tsx|css|sh|yaml|yml|toml|xml|sql|rs|go|c|h|cpp)$/i.test(path)
         ? url.replace('/api/output-file?', '/api/output-preview?') : url;
     }
-    function outputFilesHtml(text, agent, verifiedFiles = []) {
+    function outputFilesHtml(text, agent, verifiedFiles = [], { reader = false } = {}) {
       if (!agent || !agent.pane || !agent.pid) return '';
       const files = outputFilePaths(text).filter(path => Array.isArray(verifiedFiles) && verifiedFiles.includes(path));
       if (!files.length) return '';
-      return '<div class="output-files" aria-label="輸出檔案">' + files.map(path => {
+      const heading = reader ? `<h3 class="reader-files-title">檔案（${files.length}）</h3>` : '';
+      return '<div class="output-files" aria-label="輸出檔案">' + heading + files.map(path => {
         const url = escapeHtml(outputFileUrl(path, agent, text));
         const previewUrl = escapeHtml(outputFilePreviewUrl(path, agent, text));
-        return `<div class="output-file"><span class="output-file-name" title="${escapeHtml(path)}">${escapeHtml(path.split('/').pop())}</span>` +
+        const name = escapeHtml(path.split('/').pop());
+        const title = escapeHtml(path);
+        if (reader) {
+          return `<div class="output-file"><a class="output-file-name" href="${previewUrl}" title="${title}" target="_blank" rel="noopener noreferrer">${name}</a>` +
+            `<a class="reader-file-download" href="${url}&amp;download=1" aria-label="下載 ${name}" target="_blank" rel="noopener noreferrer">下載</a></div>`;
+        }
+        return `<div class="output-file"><span class="output-file-name" title="${title}">${name}</span>` +
           `<a href="${previewUrl}" target="_blank" rel="noopener noreferrer">預覽</a>` +
           `<a href="${url}&amp;download=1" target="_blank" rel="noopener noreferrer">下載</a></div>`;
       }).join('') + '<small>每次開啟皆讀取原檔最新內容</small></div>';
@@ -5587,7 +5619,7 @@
       else if (data.truncated) note = `<p class="reader-note">內容過長，僅顯示前 ${text.length} 字（共 ${Number(data.chars) || 0} 字）。</p>`;
       const fileContext = route?.role === 'agent' ? { agent: route, text } : null;
       return `<div class="preview-line reader-line"><div class="text md">${wrapWideMarkdownTables(renderMarkdown(text, fileContext))}</div></div>${note}`
-        + (route?.role === 'agent' ? outputFilesHtml(text, route, data.output_files) : '');
+        + (route?.role === 'agent' ? outputFilesHtml(text, route, data.output_files, { reader: true }) : '');
     }
     function readerSnapshot(route, sig) {
       if (!sheetOpen || !sheetPreviewFull || sheetPreviewKey !== agentKey(route) || !sig) return null;
@@ -5657,7 +5689,7 @@
         copy.disabled = false;
         body.setAttribute('aria-busy', 'false');
         body.innerHTML = readerBodyHtml(readerText, data, route);
-        document.getElementById('reader-sub').textContent = readerSubLine(agent, data.chars);
+        document.getElementById('reader-sub').textContent = readerSubLine(agent, route.role, data.chars);
       } catch (e) {
         failed(e && e.message);
       }
@@ -5666,8 +5698,8 @@
       readerOpen = true;
       readerHash = window.location.hash;
       closeTableViewer();
-      document.getElementById('reader-title').textContent = route.role === 'user' ? '你的訊息' : 'Agent 回覆';
-      document.getElementById('reader-sub').textContent = readerSubLine(agent);
+      document.getElementById('reader-title').textContent = projectName(agent);
+      document.getElementById('reader-sub').textContent = readerSubLine(agent, route.role);
       document.getElementById('reader-status').textContent = '';
       document.getElementById('reader-root').hidden = false;
       // Share the form itself so drafts, attachments and upload handlers stay intact across views.
