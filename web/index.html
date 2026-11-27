@@ -32,6 +32,7 @@
       --muted: #71717a;
       --line: #e4e4e7;
       --card: #ffffff;
+      --project-tint-strength: 7%;
       --accent: #0f766e;
       --accent-fg: #f8fafc;
       --wait: #c2410c;
@@ -59,6 +60,7 @@
         --muted: #a1a1aa;
         --line: #27272a;
         --card: #18181b;
+        --project-tint-strength: 10%;
         --accent: #2dd4bf;
         --accent-fg: #042f2e;
         --wait: #fb923c;
@@ -1002,10 +1004,11 @@
       white-space: nowrap;
     }
     .card {
+      --project-card-bg: color-mix(in srgb, var(--card), var(--project-tint) var(--project-tint-strength));
       position: relative;
       display: flex;
       flex-direction: column;
-      background: var(--card);
+      background: var(--project-card-bg, var(--card));
       border-radius: var(--radius);
       padding: 12px 12px 12px 14px;
       border: 1px solid var(--line);
@@ -1042,16 +1045,16 @@
     }
     .card.selected {
       border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-      background: color-mix(in srgb, var(--accent) 6%, var(--card));
+      background: var(--project-card-bg, color-mix(in srgb, var(--accent) 6%, var(--card)));
     }
     .card.wait { border-left-color: var(--wait); }
     .card.review.unread {
       border-left-color: var(--review);
-      background: color-mix(in srgb, var(--review) 7%, var(--card));
+      background: var(--project-card-bg, color-mix(in srgb, var(--review) 7%, var(--card)));
     }
     .card.review.unread.newest {
       box-shadow: 0 0 0 1px color-mix(in srgb, var(--review) 40%, transparent);
-      background: color-mix(in srgb, var(--review) 11%, var(--card));
+      background: var(--project-card-bg, color-mix(in srgb, var(--review) 11%, var(--card)));
     }
     .card.running { border-left-color: var(--running); }
     .card.idle { border-left-color: var(--idle); }
@@ -4143,11 +4146,14 @@
       if (chars !== undefined) bits.push(`${Number(chars) || 0} 字`);
       return bits.filter(Boolean).join(' · ');
     }
-    function hostTone(name) {
+    function paletteIndex(name, size) {
       const text = String(name || '');
       let hash = 0;
       for (let i = 0; i < text.length; i++) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
-      return Math.abs(hash) % 8;
+      return Math.abs(hash) % size;
+    }
+    function hostTone(name) {
+      return paletteIndex(name, 8);
     }
     function agentHostName(a) {
       return a.host || latestHosts.find(h => h.source === 'local')?.name || 'local';
@@ -5206,6 +5212,21 @@
     function canKill(a) {
       return Boolean(a && a.pane && a.pid);
     }
+    const PROJECT_TINTS = ['#5eead4', '#fbbf24', '#60a5fa', '#a78bfa', '#fda4af', '#a3e635', '#67e8f9', '#fdba74'];
+    let projectCardCounts = new Map();
+    function cardProjectKey(agent) {
+      if (!agent.tracked || agent.state === 'SHELL') return '';
+      const name = [agent.project, agent.repo].find(value => typeof value === 'string' && value.trim());
+      return name?.trim().normalize('NFC').toLowerCase() || '';
+    }
+    function countCardProjects(agents) {
+      const counts = new Map();
+      for (const agent of agents) {
+        const key = cardProjectKey(agent);
+        if (key) counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      return counts;
+    }
     function cardHtml(a, opts = {}) {
       const { cat, reason } = attentionDisplay(a);
       const errorClass = a.severity === 'error' ? ' error' : '';
@@ -5213,6 +5234,9 @@
       const reviewClass = cat === 'review' ? ' unread' : '';
       const selected = agentKey(a) === selectedKey ? ' selected' : '';
       const key = agentKey(a);
+      const project = cardProjectKey(a);
+      const tint = projectCardCounts.get(project) > 1 ? PROJECT_TINTS[paletteIndex(project, PROJECT_TINTS.length)] : '';
+      const tintStyle = tint ? ` style="--project-tint: ${tint}"` : '';
       if (cat === 'running') sentAt.delete(key); // it started: the tag has done its job and must not return later
       const sentTag = sentRecently(key) && cat !== 'running' ? '<span class="sent-tag">已送出</span>' : '';
       const label = sessionLabel(a);
@@ -5231,7 +5255,7 @@
       // Section headings + left rail already show wait/review/idle/running; only ⏳ adds new info.
       const statusMark = cat === 'running' && a.background_wait
         ? `<span class="emoji" aria-hidden="true">⏳</span>` : '';
-      return `<article class="card ${cat}${reviewClass}${newestClass}${errorClass}${selected}${killClass}${laterClass}${shellExpandable}" data-key="${escapeHtml(key)}">
+      return `<article class="card ${cat}${reviewClass}${newestClass}${errorClass}${selected}${killClass}${laterClass}${shellExpandable}" data-key="${escapeHtml(key)}"${tintStyle}>
         ${a.tracked ? `<button type="button" class="card-open" aria-label="${escapeHtml(openLabel)}"></button>` : ''}
         <div class="row1">
           <div class="title">
@@ -6266,6 +6290,7 @@
         }
       }
       latestAgents = mergedAgents;
+      projectCardCounts = countCardProjects(latestAgents);
       if (workLaunchTarget) focusStartedWork();
       for (const k of [...expandedShellKeys]) {
         if (!mergedAgents.some(a => agentKey(a) === k)) expandedShellKeys.delete(k);

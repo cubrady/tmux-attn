@@ -246,6 +246,43 @@ test('agent selection switches directly and filters status, later counts and bar
   assert.match(ui.elements.get('summary').innerHTML, /🏃 1/);
 });
 
+test('only repeated tracked projects share a tint across status, hosts and filters', () => {
+  const ui = dashboard();
+  const hosts = [{ name: 'alpha', ok: true }, { name: 'beta', ok: true }];
+  const cory = filterSession('codex', 'alpha', 'IDLE', { project: 'cory', pane: '%1' });
+  const parked = filterSession('claude', 'beta', 'IDLE', { project: 'Cory', pane: '%2', later: true });
+  const fx = filterSession('codex', 'alpha', 'RUNNING', { project: 'fx', pane: '%3' });
+  const olderFx = filterSession('claude', 'beta', 'WAIT', { project: '', repo: 'fx', pane: '%4' });
+  const single = filterSession('codex', 'alpha', 'IDLE', { project: 'solo', pane: '%5' });
+  const shell = filterSession('zsh', 'alpha', 'SHELL', { project: 'solo', pane: '%6', tracked: false });
+  const unnamed = filterSession('codex', 'alpha', 'RUNNING', { project: '', window: 'work', pane: '%7' });
+  const otherUnnamed = filterSession('claude', 'beta', 'RUNNING', { project: '', window: 'work', pane: '%8' });
+  const agents = [cory, parked, fx, olderFx, single, shell, unnamed, otherUnnamed];
+  const tintFor = a => {
+    const html = ui.elements.get('list').innerHTML;
+    const card = [...html.matchAll(/<article\b[^>]*>/g)]
+      .find(([tag]) => tag.includes(`data-key="${ui.context.agentKey(a)}"`));
+    return card?.[0].match(/--project-tint: (#[0-9a-f]+)/)?.[1];
+  };
+  ui.render({ hosts, agents });
+  assert.equal(tintFor(cory), '#a78bfa');
+  assert.equal(tintFor(parked), tintFor(cory));
+  assert.equal(tintFor(fx), '#60a5fa');
+  assert.equal(tintFor(olderFx), tintFor(fx));
+  for (const row of [single, shell, unnamed, otherUnnamed]) assert.equal(tintFor(row), undefined);
+
+  ui.elements.get('hosts').listeners.click({ target: { closest: () => ({ dataset: { host: 'alpha' } }) } });
+  pickAgent(ui, 'codex');
+  assert.equal(tintFor(cory), '#a78bfa');
+  assert.equal(tintFor(fx), '#60a5fa');
+  assert.match(ui.context.cardHtml(cory), /--project-tint: #a78bfa/);
+  assert.doesNotMatch(ui.elements.get('list').innerHTML, /data-key="beta\|/);
+
+  ui.render({ hosts, agents: agents.filter(a => a !== parked).reverse() });
+  assert.equal(tintFor(cory), undefined);
+  assert.equal(tintFor(fx), '#60a5fa');
+});
+
 test('agent chips and wait notice follow host selection, and wait navigation keeps that selection', () => {
   const ui = dashboard();
   const group = { scrollIntoView() { this.scrolled = true; } };
