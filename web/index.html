@@ -5953,18 +5953,19 @@
       if (refreshPreview) loadSheetPreview(agent);
     }
     async function openSheet(agent, { fromRoute = false } = {}) {
+      const key = agentKey(agent);
       if (!fromRoute) {
         const reopen = () => openSheet(agent);
         if (deferUntilOverlayBack(reopen)) return;
-        if (readerOpen) {
-          closeReader();
-          if (deferUntilOverlayBack(reopen)) return;
-        }
+        // A notification or launched session can open another card while a reader is up.
+        // Return to the list before pushing the new card so the old Forward branch is discarded.
+        if (sheetOpen && selectedKey !== key) closeSheet();
+        else if (readerOpen) closeReader();
+        if (deferUntilOverlayBack(reopen)) return;
         if (window.location.hash?.startsWith(READER_PREFIX)) clearRoute();
-        recordSheetHistory(agentKey(agent));
+        recordSheetHistory(key);
       }
       saveCurrentReplyDraft();
-      const key = agentKey(agent);
       const local = readReplyDraft(key);
       selectedKey = key;
       sheetOpen = true;

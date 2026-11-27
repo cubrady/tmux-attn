@@ -1636,6 +1636,25 @@ test('a direct reader link waits for the fleet and closing its layers cannot reo
   assert.equal(t.browser.window.history.length, 1);
 });
 
+test('opening a different card while reading removes the old reader from Forward history', async () => {
+  const t = readerSetup();
+  const other = { ...t.current, pane: '%2', project: 'other' };
+  t.ui.render({ agents: [t.current, other] });
+  t.ui.open(t.current);
+  await t.settle();
+  await t.tap('agent', 0);
+  t.ui.open(other);
+  await t.settle();
+  assert.equal(t.el('reader-root').hidden, true);
+  assert.match(t.el('sheet-title').textContent, /other/);
+  assert.equal(t.browser.window.history.length, 2);
+  t.browser.window.history.forward();
+  await t.settle();
+  assert.equal(t.el('reader-root').hidden, true);
+  assert.equal(t.browser.state.hash, '');
+  assert.match(t.el('sheet-title').textContent, /other/);
+});
+
 async function assertCloseGestureRestoresSheet(gesture) {
   const t = readerSetup();
   await openSheetWithPreview(t);
@@ -2227,13 +2246,17 @@ test('text drafts survive sheet close and remain isolated by host, pane and PID'
   for (const other of [{ ...t.current, host: 'other' }, { ...t.current, pane: '%2' }, { ...t.current, pid: '999' }]) {
     t.ui.render({ agents: [t.current, other] });
     t.ui.open(other);
+    await t.settle();
     assert.equal(t.el('sheet-text').value, '');
     typeDraft(t, `draft ${other.host} ${other.pane} ${other.pid}`);
     t.ui.open(t.current);
+    await t.settle();
     assert.equal(t.el('sheet-text').value, 'first session draft');
     t.ui.open(other);
+    await t.settle();
     assert.equal(t.el('sheet-text').value, `draft ${other.host} ${other.pane} ${other.pid}`);
     t.ui.open(t.current);
+    await t.settle();
   }
 });
 
@@ -2295,6 +2318,7 @@ test('a late send clears only its submitted draft after closing or switching ses
     await sending;
     assert.equal(t.el('sheet-text').value, 'other session draft');
     t.ui.open(t.current);
+    await t.settle();
     assert.equal(t.el('sheet-text').value, editWhilePending ? 'new unsent draft' : '');
   }
 });
