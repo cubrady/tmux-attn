@@ -267,20 +267,51 @@ test('only repeated tracked projects share a tint across status, hosts and filte
   ui.render({ hosts, agents });
   assert.equal(tintFor(cory), '#a78bfa');
   assert.equal(tintFor(parked), tintFor(cory));
-  assert.equal(tintFor(fx), '#60a5fa');
+  assert.equal(tintFor(fx), '#f0ae57');
   assert.equal(tintFor(olderFx), tintFor(fx));
   for (const row of [single, shell, unnamed, otherUnnamed]) assert.equal(tintFor(row), undefined);
 
   ui.elements.get('hosts').listeners.click({ target: { closest: () => ({ dataset: { host: 'alpha' } }) } });
   pickAgent(ui, 'codex');
   assert.equal(tintFor(cory), '#a78bfa');
-  assert.equal(tintFor(fx), '#60a5fa');
+  assert.equal(tintFor(fx), '#f0ae57');
   assert.match(ui.context.cardHtml(cory), /--project-tint: #a78bfa/);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /data-key="beta\|/);
 
   ui.render({ hosts, agents: agents.filter(a => a !== parked).reverse() });
   assert.equal(tintFor(cory), undefined);
-  assert.equal(tintFor(fx), '#60a5fa');
+  assert.equal(tintFor(fx), '#f0ae57');
+});
+
+test('project tints exhaust the palette before reuse and preserve existing colors where possible', () => {
+  const { context } = dashboard();
+  const assign = (projects, previous = new Map()) => context.assignProjectCardTints(
+    projects.flatMap(project => [{ project, tracked: true }, { project, tracked: true }]), previous,
+  );
+  const first = assign(['fx', 'cory', 'zulu']);
+  assert.equal(first.get('fx'), '#f0ae57');
+  assert.equal(first.get('cory'), '#a78bfa');
+  const five = ['alpha', 'beta', 'cory', 'fx', 'zulu'];
+  const distinct = assign(five, first);
+  assert.equal(new Set(distinct.values()).size, 5);
+  for (const [project, tint] of first) assert.equal(distinct.get(project), tint);
+
+  const six = ['aardvark', ...five];
+  const shared = assign(six, distinct);
+  assert.equal(shared.size, 6);
+  assert.equal(new Set(shared.values()).size, 5);
+  for (const [project, tint] of distinct) assert.equal(shared.get(project), tint);
+  assert.deepEqual([...assign(six.toReversed(), shared)], [...shared]);
+  const removed = five.find(project => !['fx', 'cory'].includes(project) && shared.get(project) !== shared.get('aardvark'));
+  const repaired = assign(six.filter(project => project !== removed), shared);
+  assert.equal(new Set(repaired.values()).size, 5);
+
+  const unreserved = assign(['alpha', 'cory']);
+  assert.equal(unreserved.get('alpha'), '#f0ae57');
+  const preferred = assign(['alpha', 'cory', 'fx'], unreserved);
+  assert.equal(preferred.get('fx'), '#f0ae57');
+  assert.equal(preferred.get('cory'), unreserved.get('cory'));
+  assert.equal(new Set(preferred.values()).size, 3);
 });
 
 test('agent chips and wait notice follow host selection, and wait navigation keeps that selection', () => {

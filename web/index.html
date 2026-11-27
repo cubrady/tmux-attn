@@ -4146,14 +4146,11 @@
       if (chars !== undefined) bits.push(`${Number(chars) || 0} 字`);
       return bits.filter(Boolean).join(' · ');
     }
-    function paletteIndex(name, size) {
+    function hostTone(name) {
       const text = String(name || '');
       let hash = 0;
       for (let i = 0; i < text.length; i++) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
-      return Math.abs(hash) % size;
-    }
-    function hostTone(name) {
-      return paletteIndex(name, 8);
+      return Math.abs(hash) % 8;
     }
     function agentHostName(a) {
       return a.host || latestHosts.find(h => h.source === 'local')?.name || 'local';
@@ -5212,20 +5209,49 @@
     function canKill(a) {
       return Boolean(a && a.pane && a.pid);
     }
-    const PROJECT_TINTS = ['#5eead4', '#fbbf24', '#60a5fa', '#a78bfa', '#fda4af', '#a3e635', '#67e8f9', '#fdba74'];
-    let projectCardCounts = new Map();
+    const PROJECT_TINTS = {
+      warmBrown: '#f0ae57',
+      violet: '#a78bfa',
+      teal: '#42cdb7',
+      brick: '#ed787b',
+      olive: '#b6cc78',
+    };
+    const PROJECT_PALETTE = Object.values(PROJECT_TINTS);
+    const PROJECT_TINT_PREFERENCES = new Map([['fx', PROJECT_TINTS.warmBrown], ['cory', PROJECT_TINTS.violet]]);
+    let projectCardTints = new Map();
     function cardProjectKey(agent) {
       if (!agent.tracked || agent.state === 'SHELL') return '';
       const name = [agent.project, agent.repo].find(value => typeof value === 'string' && value.trim());
       return name?.trim().normalize('NFC').toLowerCase() || '';
     }
-    function countCardProjects(agents) {
+    function assignProjectCardTints(agents, previous) {
       const counts = new Map();
       for (const agent of agents) {
         const key = cardProjectKey(agent);
         if (key) counts.set(key, (counts.get(key) || 0) + 1);
       }
-      return counts;
+      const projects = new Set([...previous.keys(), ...[...counts.keys()].sort()].filter(key => counts.get(key) > 1));
+      const tints = new Map();
+      const usage = new Map(PROJECT_PALETTE.map(tint => [tint, 0]));
+      function assign(project, tint) {
+        tints.set(project, tint);
+        usage.set(tint, usage.get(tint) + 1);
+      }
+      for (const [project, tint] of PROJECT_TINT_PREFERENCES) {
+        if (projects.has(project)) assign(project, tint);
+      }
+      // Keep one existing project per tint before assigning any shared colors.
+      for (const project of projects) {
+        const tint = previous.get(project);
+        if (!tints.has(project) && usage.get(tint) === 0) assign(project, tint);
+      }
+      for (const project of projects) {
+        if (tints.has(project)) continue;
+        const leastUsed = PROJECT_PALETTE.reduce((first, tint) => usage.get(tint) < usage.get(first) ? tint : first);
+        const tint = usage.get(leastUsed) === 0 ? leastUsed : previous.get(project) || leastUsed;
+        assign(project, tint);
+      }
+      return tints;
     }
     function cardHtml(a, opts = {}) {
       const { cat, reason } = attentionDisplay(a);
@@ -5234,8 +5260,7 @@
       const reviewClass = cat === 'review' ? ' unread' : '';
       const selected = agentKey(a) === selectedKey ? ' selected' : '';
       const key = agentKey(a);
-      const project = cardProjectKey(a);
-      const tint = projectCardCounts.get(project) > 1 ? PROJECT_TINTS[paletteIndex(project, PROJECT_TINTS.length)] : '';
+      const tint = projectCardTints.get(cardProjectKey(a));
       const tintStyle = tint ? ` style="--project-tint: ${tint}"` : '';
       if (cat === 'running') sentAt.delete(key); // it started: the tag has done its job and must not return later
       const sentTag = sentRecently(key) && cat !== 'running' ? '<span class="sent-tag">已送出</span>' : '';
@@ -6290,7 +6315,7 @@
         }
       }
       latestAgents = mergedAgents;
-      projectCardCounts = countCardProjects(latestAgents);
+      projectCardTints = assignProjectCardTints(latestAgents, projectCardTints);
       if (workLaunchTarget) focusStartedWork();
       for (const k of [...expandedShellKeys]) {
         if (!mergedAgents.some(a => agentKey(a) === k)) expandedShellKeys.delete(k);
