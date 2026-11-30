@@ -1369,7 +1369,7 @@ test('a failed upload blocks sending until the image is removed', async () => {
 
 test('unsupported files are rejected and at most 30 attachments stay attached', async () => {
   const t = uploader();
-  await t.pick([imageFile('notes.pdf', 'application/pdf'), ...Array.from({length: 31}, (_, i) => imageFile(`${i}.jpg`))]);
+  await t.pick([imageFile('notes.exe', 'application/octet-stream'), ...Array.from({length: 31}, (_, i) => imageFile(`${i}.jpg`))]);
   assert.equal(t.uploads().length, 30);
   assert.equal(t.chipKeys().length, 30);
   assert.match(t.ui.elements.get('sheet-status').textContent, /只支援圖片/);
@@ -1394,7 +1394,7 @@ test('text and Office files upload unchanged with filenames and mix with images'
 
 test('a document alone can be sent, unsupported formats stay out and filenames are escaped', async () => {
   const t = uploader();
-  await t.pick([imageFile('bad.exe', 'text/plain'), imageFile('archive.zip', ''), imageFile('notes.pdf', ''), imageFile('<notes>.md', '')]);
+  await t.pick([imageFile('bad.exe', 'text/plain'), imageFile('malware.dll', ''), imageFile('<notes>.md', '')]);
   assert.equal(t.uploads().length, 1);
   assert.match(t.chips(), /&lt;notes&gt;.md/);
   assert.doesNotMatch(t.chips(), /<notes>/);
@@ -1403,8 +1403,24 @@ test('a document alone can be sent, unsupported formats stay out and filenames a
   assert.equal(t.sends()[0].body.text, '');
 });
 
+test('pdf zip and code files upload alongside images', async () => {
+  const t = uploader();
+  await t.pick([
+    imageFile('photo.jpg'),
+    imageFile('notes.pdf', 'application/pdf'),
+    imageFile('bundle.zip', 'application/zip'),
+    imageFile('main.py', ''),
+  ]);
+  assert.equal(t.uploads().length, 4);
+  assert.deepEqual(t.uploads().filter(call => call.body.filename).map(call => call.body.filename),
+    ['notes.pdf', 'bundle.zip', 'main.py']);
+  await t.submit();
+  assert.deepEqual(t.sends()[0].body.images, ['id-photo.jpg']);
+  assert.deepEqual(t.sends()[0].body.files, ['id-notes.pdf', 'id-bundle.zip', 'id-main.py']);
+});
+
 test('all listed text and Office extensions accept empty browser MIME types', async () => {
-  for (const ext of ['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx']) {
+  for (const ext of ['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pdf', 'zip', 'py', 'ts', 'odt']) {
     const t = uploader();
     await t.pick([imageFile(`file.${ext}`, '')]);
     assert.equal(t.uploads().length, 1, ext);

@@ -1061,7 +1061,8 @@ class StoreTests(unittest.TestCase):
                     self.assertEqual(a.upload_path(file_id).read_bytes(), raw)
                     self.assertTrue(file_id.endswith('.' + ext))
         for raw, name in ((b'MZ\x00binary', 'notes.txt'), (b'\xff\xff', 'notes.md'),
-                          (b'hello', 'script.exe'), (self.PNG, 'fake.csv'), (b'hi', 'notes.pdf')):
+                          (b'hello', 'script.exe'), (self.PNG, 'fake.csv'), (b'hi', 'notes.bin'),
+                          (b'not-a-pdf', 'notes.pdf'), (b'PK\x03\x04nope', 'archive.exe')):
             self.assertEqual(a.store_upload(raw, name), (None, 'unsupported file type'))
         self.assertEqual(a.store_upload(b'', 'a.txt'), (None, 'empty file'))
         with patch.object(a, 'MAX_UPLOAD_BYTES', 2):
@@ -1099,6 +1100,88 @@ class StoreTests(unittest.TestCase):
         offset = raw.index(b'PK\x01\x02')
         raw[offset + 10:offset + 12] = (14).to_bytes(2, 'little')
         self.assertEqual(a.store_upload(raw, 'broken.docx'), (None, 'unsupported file type'))
+
+
+    def test_pdf_and_binary_uploads_require_magic_bytes(self):
+        pdf = b'%PDF-1.4\n1 0 obj<<>>\nendobj\ntrailer<<>>\n%%EOF\n'
+        file_id, error = a.store_upload(pdf, 'notes.PDF')
+        self.assertIsNone(error)
+        self.assertTrue(file_id.endswith('.pdf'))
+        self.assertEqual(a.upload_path(file_id).read_bytes(), pdf)
+        bom_pdf = b'\xef\xbb\xbf%PDF-1.7\n%%EOF\n'
+        file_id, error = a.store_upload(bom_pdf, 'bom.pdf')
+        self.assertIsNone(error)
+        self.assertEqual(a.store_upload(b'%PDF-1.4', 'notes.exe'), (None, 'unsupported file type'))
+        zip_bytes = b'PK\x05\x06' + bytes(18)
+        file_id, error = a.store_upload(zip_bytes, 'bundle.zip')
+        self.assertIsNone(error)
+        self.assertTrue(file_id.endswith('.zip'))
+        gz = b'\x1f\x8b\x08\x00' + bytes(6)
+        self.assertIsNone(a.store_upload(gz, 'log.tgz')[1])
+        self.assertEqual(a.store_upload(b'not-gzip', 'log.gz'), (None, 'unsupported file type'))
+        rtf = b'{\\rtf1\\ansi hello}'
+        self.assertIsNone(a.store_upload(rtf, 'note.rtf')[1])
+        tar = bytes(257) + b'ustar' + bytes(50)
+        self.assertIsNone(a.store_upload(tar, 'archive.tar')[1])
+        self.assertEqual(a.store_upload(bytes(300), 'archive.tar'), (None, 'unsupported file type'))
+        for raw, name in (
+            (b'BZh91AY&SY', 'a.bz2'),
+            (b'\xfd7zXZ\x00' + bytes(6), 'a.xz'),
+            (b'7z\xbc\xaf\'\x1c' + bytes(4), 'a.7z'),
+            (b'Rar!\x1a\x07\x00' + bytes(4), 'a.rar'),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(a.store_upload(raw, name)[1])
+                self.assertEqual(a.store_upload(b'nope', name), (None, 'unsupported file type'))
+
+    def test_upload_file_content_type_keeps_html_non_executable(self):
+        self.assertEqual(a.upload_file_content_type('a' * 32 + '.pdf'), 'application/pdf')
+        self.assertEqual(a.upload_file_content_type('a' * 32 + '.zip'), 'application/zip')
+        for ext in ('.html', '.htm', '.css', '.py'):
+            self.assertEqual(a.upload_file_content_type('a' * 32 + ext), 'application/octet-stream')
+        html_id, error = a.store_upload(b'<script>alert(1)</script>\n', 'x.html')
+        self.assertIsNone(error)
+        code, body, headers = a.upload_file_response({
+            'host': [''], 'pane': ['%1'], 'pid': ['123'], 'id': [html_id],
+        })
+        self.assertEqual(code, 200)
+        self.assertEqual(headers['Content-Type'], 'application/octet-stream')
+        self.assertTrue(headers['Content-Disposition'].startswith('attachment;'))
+        pdf_id, _ = a.store_upload(b'%PDF-1.4\n%%EOF\n', 'x.pdf')
+        code, body, headers = a.upload_file_response({
+            'host': [''], 'pane': ['%1'], 'pid': ['123'], 'id': [pdf_id],
+        })
+        self.assertEqual(code, 200)
+        self.assertEqual(headers['Content-Type'], 'application/pdf')
+        self.assertTrue(headers['Content-Disposition'].startswith('inline;'))
+
+    def test_opendocument_uploads_require_mimetype(self):
+        import zipfile
+        def opendoc(ext, mime):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, 'w') as archive:
+                archive.writestr('mimetype', mime, compress_type=zipfile.ZIP_STORED)
+                archive.writestr('content.xml', '<office/>')
+            return buf.getvalue()
+        for ext, mime in (
+            ('odt', b'application/vnd.oasis.opendocument.text'),
+            ('ods', b'application/vnd.oasis.opendocument.spreadsheet'),
+            ('odp', b'application/vnd.oasis.opendocument.presentation'),
+        ):
+            with self.subTest(ext=ext):
+                raw = opendoc(ext, mime)
+                file_id, error = a.store_upload(raw, 'doc.' + ext)
+                self.assertIsNone(error)
+                self.assertTrue(file_id.endswith('.' + ext))
+                self.assertEqual(a.store_upload(opendoc(ext, b'application/zip'), 'doc.' + ext),
+                                 (None, 'unsupported file type'))
+
+    def test_code_text_uploads_accepted(self):
+        for ext in ('py', 'ts', 'go', 'rs', 'sql', 'html', 'css'):
+            with self.subTest(ext=ext):
+                file_id, error = a.store_upload(b'print(1)\n', 'main.' + ext)
+                self.assertIsNone(error)
+                self.assertTrue(file_id.endswith('.' + ext))
 
     def test_document_upload_dispatch_local_and_peer(self):
         payload = {'pane': '%1', 'pid': '123', 'filename': '筆記.txt', 'data': base64.b64encode(b'hello').decode()}

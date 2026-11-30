@@ -1763,11 +1763,24 @@ MAX_IMAGES = 30
 UPLOAD_TTL_SECONDS = 7 * 24 * 3600
 UPLOAD_MAX_FILES = 200
 UPLOAD_MAX_TOTAL_BYTES = 256 * 1024 * 1024
-TEXT_EXTENSIONS = ('txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml')
+TEXT_EXTENSIONS = (
+    'txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml',
+    'py', 'js', 'ts', 'jsx', 'tsx', 'mjs', 'cjs', 'go', 'rs', 'java', 'kt', 'kts',
+    'c', 'cc', 'cpp', 'cxx', 'h', 'hpp', 'hh', 'cs', 'rb', 'php', 'swift', 'm', 'mm',
+    'r', 'pl', 'pm', 'lua', 'sql', 'html', 'htm', 'css', 'scss', 'less', 'vue', 'svelte',
+    'sh', 'bash', 'zsh', 'fish', 'ps1', 'conf', 'env', 'gitignore', 'dockerignore',
+    'editorconfig', 'npmrc', 'prettierrc', 'eslintrc', 'babelrc', 'tf', 'hcl', 'proto',
+    'graphql', 'gql', 'dart', 'scala', 'clj', 'cljs', 'ex', 'exs', 'hs', 'ml', 'mli',
+    'zig', 'nim', 'rst', 'tex', 'bib', 'org', 'adoc', 'diff', 'patch',
+)
 OFFICE_EXTENSIONS = ('doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx')
+OPENDOC_EXTENSIONS = ('odt', 'ods', 'odp')
+# Binary documents validated by magic bytes (not encoding / Office structure).
+BINARY_EXTENSIONS = ('pdf', 'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'tar', 'rtf')
+FILE_EXTENSIONS = TEXT_EXTENSIONS + OFFICE_EXTENSIONS + OPENDOC_EXTENSIONS + BINARY_EXTENSIONS
 IMAGE_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|gif|webp)\Z')
-FILE_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:' + '|'.join(TEXT_EXTENSIONS + OFFICE_EXTENSIONS) + r')\Z')
-UPLOAD_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|gif|webp|' + '|'.join(TEXT_EXTENSIONS + OFFICE_EXTENSIONS) + r')\Z')
+FILE_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:' + '|'.join(FILE_EXTENSIONS) + r')\Z')
+UPLOAD_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|gif|webp|' + '|'.join(FILE_EXTENSIONS) + r')\Z')
 PEER_UPLOAD_TIMEOUT = 20
 # A peer's 404 on a new route means that host has not been updated; say so instead of passing 'not found' on.
 PEER_OUTDATED = 'peer is running an older tmux-attn without this feature'
@@ -1827,8 +1840,35 @@ def prune_uploads(now=None):
                 pass
 
 
+def binary_magic_ok(ext, data):
+    """True when bytes match the declared binary document type."""
+    if ext == 'pdf':
+        head = data[:1024]
+        if head.startswith(b'\xef\xbb\xbf'):
+            head = head[3:]
+        head = head.lstrip(b' \t\r\n\x00')
+        return head.startswith(b'%PDF')
+    if ext == 'zip':
+        return data.startswith((b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08'))
+    if ext in ('gz', 'tgz'):
+        return data.startswith(b'\x1f\x8b')
+    if ext == 'bz2':
+        return data.startswith(b'BZh')
+    if ext == 'xz':
+        return data.startswith(b'\xfd7zXZ\x00')
+    if ext == '7z':
+        return data.startswith(b'7z\xbc\xaf\'\x1c')
+    if ext == 'rar':
+        return data.startswith((b'Rar!\x1a\x07\x00', b'Rar!\x1a\x07\x01\x00'))
+    if ext == 'tar':
+        return len(data) >= 262 and data[257:262] == b'ustar'
+    if ext == 'rtf':
+        return data.lstrip().startswith(b'{\\rtf')
+    return False
+
+
 def document_extension(data, filename):
-    """Allowlisted extension plus text encoding or Office container structure."""
+    """Allowlisted extension plus text encoding, Office/OpenDocument structure, or binary magic."""
     ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
     if ext in TEXT_EXTENSIONS:
         try:
@@ -1855,9 +1895,26 @@ def document_extension(data, filename):
                         return ext
         except (KeyError, ValueError, OSError, RuntimeError, EOFError, zlib.error, zipfile.BadZipFile, ET.ParseError):
             pass
+        return ''
     if ext in ('doc', 'xls', 'ppt'):
         names = {'doc': ('WordDocument',), 'xls': ('Workbook', 'Book'), 'ppt': ('PowerPoint Document',)}[ext]
         return ext if compound_has_stream(data, names) else ''
+    if ext in OPENDOC_EXTENSIONS:
+        expected = {
+            'odt': b'application/vnd.oasis.opendocument.text',
+            'ods': b'application/vnd.oasis.opendocument.spreadsheet',
+            'odp': b'application/vnd.oasis.opendocument.presentation',
+        }[ext]
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                info = archive.getinfo('mimetype')
+                if info.compress_type != zipfile.ZIP_STORED or info.file_size > 256:
+                    return ''
+                return ext if archive.read(info) == expected else ''
+        except (KeyError, ValueError, OSError, RuntimeError, EOFError, zlib.error, zipfile.BadZipFile):
+            return ''
+    if ext in BINARY_EXTENSIONS:
+        return ext if binary_magic_ok(ext, data) else ''
     return ''
 
 
@@ -4844,8 +4901,15 @@ def draft_get_response(query):
 
 def upload_file_content_type(upload_id):
     ext = Path(upload_id).suffix.lower()
+    # Never serve uploaded .html/.htm/.css as renderable types: /api/upload-file is
+    # same-origin with the dashboard and has no CSP sandbox (unlike output_file_response).
     return {'.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif',
-            '.webp': 'image/webp'}.get(ext, 'application/octet-stream')
+            '.webp': 'image/webp', '.pdf': 'application/pdf',
+            '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8',
+            '.json': 'application/json', '.csv': 'text/csv; charset=utf-8',
+            '.xml': 'application/xml',
+            '.zip': 'application/zip', '.gz': 'application/gzip', '.tgz': 'application/gzip',
+            '.rtf': 'application/rtf'}.get(ext, 'application/octet-stream')
 
 
 def upload_file_response(query, fleet_only=False):
@@ -4891,7 +4955,7 @@ def upload_file_response(query, fleet_only=False):
     if len(data) > MAX_UPLOAD_BYTES:
         return 413, b'Upload too large', {}
     content_type = upload_file_content_type(upload_id)
-    disposition = 'inline' if content_type.startswith('image/') else 'attachment'
+    disposition = 'inline' if content_type.startswith('image/') or content_type == 'application/pdf' else 'attachment'
     return 200, data, {
         'Content-Type': content_type,
         'Content-Disposition': f"{disposition}; filename*=UTF-8''{quote(upload_id, safe='')}",
