@@ -2091,6 +2091,39 @@
     @media (prefers-reduced-motion: no-preference) {
       .sheet-progress::after { animation: refresh-slide 1.05s var(--ease) infinite; }
     }
+    .sheet-retry {
+      flex: 0 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 10px;
+      margin: 2px 0 8px;
+      padding: 6px 8px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      font-size: 0.76rem;
+      line-height: 1.35;
+    }
+    .sheet-retry[hidden], .sheet-root.kb-open .sheet-retry { display: none; }
+    .sheet-retry-state { flex: 1 1 9rem; color: var(--muted); overflow-wrap: anywhere; }
+    .sheet-retry-state:empty { display: none; }
+    .sheet-retry-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    .sheet-retry button {
+      min-height: 34px;
+      padding: 4px 8px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--bg);
+      color: var(--fg);
+      font: inherit;
+      cursor: pointer;
+    }
+    .sheet-retry button[aria-pressed="true"] { color: var(--running); }
+    .sheet-retry button:disabled { opacity: 0.5; cursor: default; }
+    .sheet-retry button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .sheet-retry-message { flex: 1 0 100%; color: var(--muted); }
+    .sheet-retry-message:empty { display: none; }
+    .sheet-retry-message.bad { color: var(--danger); }
     .icon-btn {
       border: 1px solid var(--line);
       background: var(--bg);
@@ -3103,6 +3136,16 @@
       </div>
       <div class="sheet-path" id="sheet-path" hidden></div>
       <div class="sheet-progress" id="sheet-progress" hidden></div>
+      <section class="sheet-retry" id="sheet-retry" aria-label="自動續跑" hidden>
+        <span class="sheet-retry-state" id="sheet-retry-state"></span>
+        <div class="sheet-retry-actions">
+          <button type="button" id="sheet-retry-toggle" aria-label="tmux-attn 自動續跑" aria-pressed="false"
+            title="由 tmux-attn 自動送出 continue">自動續跑 · 關閉</button>
+          <button type="button" id="sheet-retry-pause" hidden>暫停</button>
+          <button type="button" id="sheet-retry-continue" hidden>現在繼續</button>
+        </div>
+        <span class="sheet-retry-message" id="sheet-retry-message" role="status"></span>
+      </section>
       <section class="sheet-tasks" id="sheet-tasks" aria-label="任務清單" hidden></section>
       <div class="sheet-preview" id="sheet-preview" tabindex="0"></div>
       <section class="sheet-ask" id="sheet-ask" aria-label="待回答的問題" hidden></section>
@@ -5198,6 +5241,168 @@
       if (a.path || a.repo) bits.push(`<button type="button" class="path-toggle" data-toggle-path aria-expanded="${sheetPathOpen}">路徑</button>`);
       return bits.join('');
     }
+    const RETRY_PHASES = new Set([
+      'idle', 'native_retry', 'quota_wait', 'scheduled', 'sending', 'working', 'paused', 'exhausted', 'blocked', 'available',
+    ]);
+    const retryReplies = new Map();
+    const retryBusy = new Set();
+    const retryRefreshed = new Map();
+    let retryHubOffline = false;
+    function validRetry(retry) {
+      return retry && typeof retry.enabled === 'boolean' && RETRY_PHASES.has(retry.phase)
+        && Number.isSafeInteger(retry.revision) && retry.revision >= 0;
+    }
+    function agentRetry(agent) {
+      const key = agentKey(agent);
+      if (!validRetry(agent.retry)) {
+        retryReplies.delete(key);
+        return null;
+      }
+      const reply = retryReplies.get(key);
+      if (reply && reply.revision > agent.retry.revision) return reply;
+      retryReplies.delete(key);
+      return agent.retry;
+    }
+    function retryHostStale(agent) {
+      const host = latestHosts.find(row => row.name === agentHostName(agent));
+      const snapshot = host?.snapshot;
+      return retryHubOffline || Boolean(host?.pending || host?.stale || host?.ok === false
+        || snapshot?.available === false || snapshot?.last_error || Number(snapshot?.age_s) > 10);
+    }
+    function retryStatusText(agent, retry, now = Date.now()) {
+      if (retry.phase === 'idle') return '';
+      const stale = retryHostStale(agent);
+      const nextAt = Number.isFinite(retry.next_at) && retry.next_at > 0 ? retry.next_at : 0;
+      const attempts = Number.isSafeInteger(retry.attempts) && retry.attempts >= 0 ? retry.attempts : 0;
+      const max = Number.isSafeInteger(retry.max_attempts) && retry.max_attempts > 0 ? '/' + retry.max_attempts : '';
+      const count = `已代送 ${attempts}${max} 次`;
+      const detail = typeof retry.reason === 'string' ? clipText(retry.reason, 120).trim() : '';
+      const errorCode = /^([45]\d\d)\b/.exec(detail)?.[1];
+      const cause = errorCode ? `${errorCode} · ` : '';
+      if (stale) return '續跑狀態未更新';
+      switch (retry.phase) {
+        case 'native_retry':
+          return 'CLI 正在重試';
+        case 'quota_wait': {
+          const time = nextAt ? new Date(nextAt * 1000).toLocaleString('zh-TW', {
+            month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+          }) : '';
+          return [time ? `配額 ${time} 重置` : '等待配額重置',
+            retry.native_resume ? '由 CLI 自動繼續' : ''].filter(Boolean).join(' · ');
+        }
+        case 'scheduled': {
+          const seconds = Math.ceil((nextAt * 1000 - now) / 1000);
+          return `${cause}${seconds > 0 ? `${seconds} 秒後繼續` : '等待主機確認續跑'} · ${count}`;
+        }
+        case 'sending':
+          return `正在送出 continue · ${count}`;
+        case 'working':
+          return attempts > 0 ? `已送出 continue · ${count}` : '';
+        case 'paused':
+          return `自動續跑已暫停 · ${count}`;
+        case 'exhausted':
+          return `${cause}重試已停止 · ${count} · 等待接手`;
+        case 'blocked':
+          return detail || (agent.state === 'WAIT' && agent.reason) || '續跑需要接手';
+        case 'available':
+          return `${cause}暫時性錯誤 · ${retry.can_continue ? '可繼續' : '等待接手'}`;
+        default:
+          return '';
+      }
+    }
+    function renderSheetRetry(agent) {
+      const section = document.getElementById('sheet-retry');
+      const retry = agent && agentRetry(agent);
+      section.hidden = !retry;
+      if (!retry) return;
+      const stale = retryHostStale(agent);
+      const disabled = retryBusy.has(agentKey(agent)) || stale;
+      const toggle = document.getElementById('sheet-retry-toggle');
+      const pause = document.getElementById('sheet-retry-pause');
+      const resume = document.getElementById('sheet-retry-continue');
+      toggle.hidden = retry.can_enable === false && !retry.enabled;
+      toggle.disabled = disabled;
+      toggle.setAttribute('aria-pressed', String(retry.enabled));
+      setText(toggle, `自動續跑 · ${retry.enabled ? '已開啟' : '已關閉'}`);
+      pause.hidden = !retry.enabled || retry.phase !== 'scheduled';
+      pause.disabled = disabled;
+      resume.hidden = retry.can_continue !== true;
+      resume.disabled = disabled;
+      const status = retryStatusText(agent, retry) || (stale ? '續跑狀態未更新' : '');
+      setText(document.getElementById('sheet-retry-state'), status);
+      section.hidden = !status && toggle.hidden && pause.hidden && resume.hidden;
+    }
+    function setRetryMessage(message, bad = false) {
+      const feedback = document.getElementById('sheet-retry-message');
+      feedback.classList.toggle('bad', bad);
+      setText(feedback, message);
+    }
+    async function changeRetry(action) {
+      const key = selectedKey;
+      const agent = latestAgents.find(row => row.tracked && agentKey(row) === key);
+      const retry = agent && agentRetry(agent);
+      if (!sheetOpen || !retry || retryBusy.has(key) || retryHostStale(agent)) return;
+      const requested = action === 'toggle' ? (retry.enabled ? 'disable' : 'enable') : action;
+      if (requested === 'enable' && retry.can_enable === false) return;
+      if (requested === 'pause' && (!retry.enabled || retry.phase !== 'scheduled')) return;
+      if (requested === 'continue' && retry.can_continue !== true) return;
+      const draftToken = sheetDraftToken;
+      retryBusy.add(key);
+      setRetryMessage('處理中…');
+      renderSheetRetry(agent);
+      try {
+        const res = await fetch('/api/retry', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({ host: agentHostName(agent), pane: agent.pane, pid: String(agent.pid),
+            revision: retry.revision, action: requested }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        if (validRetry(data.retry)) retryReplies.set(key, data.retry);
+        replaceCard(key);
+        if (sheetOpen && selectedKey === key && sheetDraftToken === draftToken) {
+          setRetryMessage(requested === 'continue' ? '已要求主機確認後續跑' : '已儲存');
+        }
+      } catch (error) {
+        if (sheetOpen && selectedKey === key && sheetDraftToken === draftToken) {
+          setRetryMessage('更新續跑狀態失敗：' + error.message, true);
+        }
+      } finally {
+        retryBusy.delete(key);
+        if (sheetOpen && selectedKey === key) {
+          renderSheetRetry(latestAgents.find(row => agentKey(row) === key));
+        }
+        refresh();
+        setTimeout(refresh, 2000);
+      }
+    }
+    function paintRetryStatuses() {
+      const cards = document.querySelectorAll('[data-retry-key]');
+      if (!cards.length && !sheetOpen) return;
+      const byKey = new Map(latestAgents.map(agent => [agentKey(agent), agent]));
+      const now = Date.now();
+      const overdue = (key, agent, retry) => {
+        if (retry.phase !== 'scheduled' || !Number.isFinite(retry.next_at)
+          || retry.next_at <= 0 || now < retry.next_at * 1000 + 3000 || retryHostStale(agent)
+          || retryRefreshed.get(key) === retry.revision) return;
+        retryRefreshed.set(key, retry.revision);
+        refresh();
+      };
+      for (const el of cards) {
+        const key = el.dataset.retryKey;
+        const agent = byKey.get(key);
+        const retry = agent && agentRetry(agent);
+        if (!retry) continue;
+        setText(el, retryStatusText(agent, retry, now));
+        overdue(key, agent, retry);
+      }
+      if (sheetOpen) {
+        const agent = byKey.get(selectedKey);
+        renderSheetRetry(agent);
+        const retry = agent && agentRetry(agent);
+        if (retry) overdue(selectedKey, agent, retry);
+      }
+    }
     function attentionDisplay(a) {
       const cat = category(a);
       const reviewed = cat === 'idle' && (a.needs_review || a.reviewed) && !isUnread(a);
@@ -5255,6 +5460,8 @@
     }
     function cardHtml(a, opts = {}) {
       const { cat, reason } = attentionDisplay(a);
+      const retry = agentRetry(a);
+      const retryText = retry ? retryStatusText(a, retry) : '';
       const errorClass = a.severity === 'error' ? ' error' : '';
       const newestClass = opts.newest ? ' newest' : '';
       const reviewClass = cat === 'review' ? ' unread' : '';
@@ -5295,7 +5502,8 @@
           </div>
         </div>
         ${killNote}
-        ${showReason ? `<div class="reason">${escapeHtml(reason)}</div>` : ''}
+        ${retryText ? `<div class="reason" data-retry-key="${escapeHtml(key)}">${escapeHtml(retryText)}</div>`
+          : (showReason ? `<div class="reason">${escapeHtml(reason)}</div>` : '')}
         ${cardTasksHtml(a.tasks)}
         ${cat === 'shell' ? shellPreviewHtml(a) + shellInputHtml(a) : cardPreviewHtml(a.preview, a)}
       </article>`;
@@ -5853,6 +6061,7 @@
       path.hidden = !sheetPathOpen || !path.textContent;
       document.getElementById('sheet-reason').textContent = reason || '';
       const current = latestAgents.find(row => agentKey(row) === agentKey(agent)) || agent;
+      renderSheetRetry(current);
       renderSheetTasks(current);
       updateSheetLater(current);
     }
@@ -6061,6 +6270,7 @@
       sheetQuestions = [];
       renderSheetQuestions();
       applyDraftToComposer(agent, local);
+      setRetryMessage('');
       fillSheet(agent, { refreshPreview: true });
       document.getElementById('sheet-status').textContent = '';
       document.getElementById('sheet-status').className = 'sheet-feedback';
@@ -6092,6 +6302,7 @@
         return;
       }
       renderSheetTasks(agent);
+      renderSheetRetry(agent);
       // Polling updates the list, but does not replace content the user is reading.
       const newer = sheetPreviewFull && (sheetPreviewRevision
         ? (agent.revision || 0) > sheetPreviewRevision
@@ -6315,6 +6526,13 @@
         }
       }
       latestAgents = mergedAgents;
+      const liveKeys = new Set(mergedAgents.map(agentKey));
+      for (const key of retryReplies.keys()) {
+        if (!liveKeys.has(key)) retryReplies.delete(key);
+      }
+      for (const key of retryRefreshed.keys()) {
+        if (!liveKeys.has(key)) retryRefreshed.delete(key);
+      }
       projectCardTints = assignProjectCardTints(latestAgents, projectCardTints);
       if (workLaunchTarget) focusStartedWork();
       for (const k of [...expandedShellKeys]) {
@@ -6569,6 +6787,9 @@
       const agent = latestAgents.find(a => agentKey(a) === selectedKey);
       if (agent) onLater(agent);
     });
+    document.getElementById('sheet-retry-toggle').addEventListener('click', () => changeRetry('toggle'));
+    document.getElementById('sheet-retry-pause').addEventListener('click', () => changeRetry('pause'));
+    document.getElementById('sheet-retry-continue').addEventListener('click', () => changeRetry('continue'));
     document.getElementById('sheet-refresh').addEventListener('click', () => {
       const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
       if (!sheetOpen || !agent) return;
@@ -7164,6 +7385,7 @@
     function applyHostSlice(slice, version) {
       const host = slice.hosts && slice.hosts[0];
       if (!host || !host.name) return;
+      retryHubOffline = false;
       hostSliceByName.set(host.name, {
         hosts: [host],
         agents: slice.agents || [],
@@ -7247,6 +7469,7 @@
           if (!nameSet.has(existing)) hostSliceByName.delete(existing);
         }
         if (!names.length) {
+          retryHubOffline = false;
           hostSliceByName.clear();
           render({ ok: true, hosts: [], agents: [], summary: {}, version: plan.version || '' });
           hasLoaded = true;
@@ -7299,6 +7522,8 @@
         }
       } catch (e) {
         if (epoch !== refreshEpoch) return;
+        retryHubOffline = true;
+        paintRetryStatuses();
         document.getElementById('error').hidden = false;
         document.getElementById('error').textContent = '無法讀取狀態：' + e.message;
         if (cold) setColdSkeleton(false);
@@ -7443,6 +7668,7 @@
     setInterval(() => {
       const state = document.getElementById('clock')?.dataset.state;
       if (state === 'live' || state === 'offline' || state === 'updating' || state === 'stale') paintClock();
+      paintRetryStatuses();
     }, 1000);
   </script>
 </body>

@@ -11,8 +11,11 @@ import fcntl
 import faulthandler
 import hashlib
 import io
+import math
+import random
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
+from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
@@ -240,6 +243,11 @@ def db():
         con.execute('''CREATE TABLE IF NOT EXISTS cycle_cursors (
             socket TEXT, client TEXT, category TEXT, pane TEXT, pid TEXT,
             PRIMARY KEY(socket,client,category))''')
+        for table in ('agent_retries', 'agent_retry_hooks'):
+            con.execute(f'''CREATE TABLE IF NOT EXISTS {table} (
+                socket TEXT, pane TEXT, pid TEXT, data TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1, seen REAL NOT NULL,
+                PRIMARY KEY(socket,pane,pid))''')
         return con
     except Exception:
         con.close()
@@ -2074,6 +2082,322 @@ def send_to_pane(pane, pid, text, submit=True, sock=None, images=(), files=()):
     return None
 
 
+RETRY_AGENTS = {'agy', 'claude', 'codex'}
+RETRY_DEFAULT_LIMIT = 5
+RETRY_WINDOW_SECONDS = 20 * 60
+RETRY_OBSERVATION_MAX_AGE = 25
+RETRY_IN_PROGRESS = {'native_retry', 'quota_wait', 'scheduled', 'sending'}
+
+
+def retry_delay(attempt, uniform=random.uniform):
+    """A capped exponential window with jitter in its upper half."""
+    ceiling = min(120, 10 * 2 ** min(attempt, 4))
+    return uniform(ceiling / 2, ceiling)
+
+
+def retry_timestamp(value):
+    if type(value) in (int, float) and 0 < value < 10 ** 12 and math.isfinite(value):
+        return value
+    return None
+
+
+def retry_after_timestamp(value, now):
+    """Only parse Retry-After exposed by the provider, in seconds or as an HTTP date."""
+    raw = str(value or '').strip()
+    if re.fullmatch(r'\d{1,12}', raw):
+        return retry_timestamp(now + int(raw))
+    try:
+        date = parsedate_to_datetime(raw)
+        return retry_timestamp(date.timestamp()) if date.tzinfo else None
+    except (OverflowError, ValueError, TypeError):
+        return None
+
+
+def retry_limits():
+    """Optional host defaults for newly observed sessions."""
+    path = Path.home() / '.config/tmux-attn/retry.json'
+    try:
+        settings = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return RETRY_DEFAULT_LIMIT, RETRY_WINDOW_SECONDS
+    if not isinstance(settings, dict):
+        return RETRY_DEFAULT_LIMIT, RETRY_WINDOW_SECONDS
+    attempts = settings.get('max_attempts')
+    seconds = settings.get('window_seconds')
+    return (
+        attempts if type(attempts) is int and 1 <= attempts <= 20 else RETRY_DEFAULT_LIMIT,
+        seconds if type(seconds) is int and 60 <= seconds <= 4 * 3600 else RETRY_WINDOW_SECONDS,
+    )
+
+
+def retry_row(con, key, table='agent_retries'):
+    row = con.execute(f'SELECT data,revision,seen FROM {table} WHERE socket=? AND pane=? AND pid=?', key).fetchone()
+    return (json.loads(row['data']), row['revision'], row['seen']) if row else ({}, 0, 0)
+
+
+def save_retry_row(con, key, data, previous, now, table='agent_retries'):
+    old, revision, seen = previous
+    if data == old and now - seen < 8:
+        return revision
+    next_revision = revision + (data != old)
+    with con:
+        if not revision:
+            changed = con.execute(f'INSERT OR IGNORE INTO {table} VALUES(?,?,?,?,?,?)',
+                                  (*key, json.dumps(data), next_revision, now))
+        else:
+            changed = con.execute(f'''UPDATE {table} SET data=?,revision=?,seen=?
+                WHERE socket=? AND pane=? AND pid=? AND revision=?''',
+                (json.dumps(data), next_revision, now, *key, revision))
+    return next_revision if changed.rowcount else 0
+
+
+def agent_retry_hook(con, sock, pane, pid):
+    data, _, seen = retry_row(con, (sock, pane, pid), 'agent_retry_hooks')
+    return {**data, 'seen_at': seen} if data else {}
+
+
+def remember_claude_retry_hook(con, key, event, data):
+    if data.get('agent_id') or event not in (
+        'SessionStart', 'UserPromptSubmit', 'StopFailure', 'Stop', 'SessionEnd',
+        'PermissionRequest', 'Elicitation',
+    ):
+        return
+    session = clean(data.get('session_id') or '', 180)
+    if not session:
+        return
+    previous = retry_row(con, key, 'agent_retry_hooks')
+    old = previous[0] if previous[0].get('session_id') == session else {}
+    hook = {
+        'session_id': session,
+        'transcript_path': clean(data.get('transcript_path') or old.get('transcript_path') or '', 800),
+        'turn_id': old.get('turn_id') or str(time.time_ns()),
+        'task_id': old.get('task_id') or str(time.time_ns()),
+    }
+    if event == 'UserPromptSubmit':
+        hook.update(phase='working', turn_id=str(time.time_ns()))
+        prompt = hook_user_text(data).strip().casefold()
+        if prompt and prompt not in ('continue', 'continue.', '繼續', '继续'):
+            hook['task_id'] = hook['turn_id']
+    elif event == 'StopFailure':
+        error = data.get('error')
+        message = clean(data.get('last_assistant_message') or '', 500)
+        details = clean(data.get('error_details') or '', 600)
+        quota = bool(re.search(r'\b(?:usage limit|out of (?:extra )?usage|resets? (?:at|in)|quota exceeded)\b',
+                               f'{message} {details}', re.I))
+        overloaded = bool(re.search(r'\b(?:502|503|504|529|overloaded_error)\b', details, re.I)
+                          or re.match(r'API Error:\s*(?:502|503|504|529)\b', message, re.I))
+        temporary = not quota and (error == 'rate_limit' or (error == 'server_error' and overloaded))
+        reason = ('等待 Claude 配額重置' if quota else 'Claude API 暫時無法使用' if temporary
+                  else 'Claude Code 因 API 錯誤停止')
+        hook.update(phase='quota_wait' if quota else 'failed', can_retry=temporary, reason=reason,
+                    failure_id=f"{hook['turn_id']}:{clean(error or 'unknown', 60)}", screen_error=message)
+        headers = data.get('headers')
+        if isinstance(data.get('error_details'), dict):
+            headers = data['error_details'].get('headers', headers)
+        if temporary and isinstance(headers, dict):
+            header = next((value for name, value in headers.items() if name.lower() == 'retry-after'), None)
+            hook['retry_at'] = retry_after_timestamp(header, time.time())
+        if hook['failure_id'] == old.get('failure_id') and old.get('retry_at'):
+            hook['retry_at'] = old['retry_at']
+    elif event in ('PermissionRequest', 'Elicitation'):
+        hook['phase'] = 'blocked'
+    else:
+        hook['phase'] = 'idle' if event != 'SessionEnd' else 'unknown'
+    save_retry_row(con, key, hook, previous, time.time(), 'agent_retry_hooks')
+
+
+def retry_public(data, revision, seen=None, now=None):
+    phase = data['phase']
+    fresh = seen is None or (time.time() if now is None else now) - seen <= RETRY_OBSERVATION_MAX_AGE
+    return dict(
+        enabled=data['enabled'], phase=phase if fresh else 'idle',
+        attempts=data['sent'], max_attempts=data['max_attempts'],
+        next_at=data.get('next_at') if fresh else None, reason=data.get('reason', '') if fresh else '',
+        can_enable=fresh and data['agent'] in RETRY_AGENTS,
+        can_continue=fresh and data.get('can_continue', False),
+        native_resume=fresh and data.get('native_resume', False), revision=revision,
+    )
+
+
+def retry_episode(data):
+    return dict(data, started_at=None, reserved=0, sent=0, paused=False, manual=False,
+                failure_id='', provider_retry_at=None, dispatched_at=None, draft_uncertain=False)
+
+
+def next_retry_state(old, agent, cli_pid, observation, now, focused=False):
+    session = observation.get('session_id')
+    if not session:
+        return old
+    if (old.get('agent'), old.get('cli_pid'), old.get('session_id')) != (agent, cli_pid, session):
+        attempts, seconds = retry_limits()
+        old = retry_episode(dict(agent=agent, cli_pid=cli_pid, session_id=session, enabled=False,
+                                 claims=[], task_id='', max_attempts=attempts, window_seconds=seconds))
+    task_id = observation.get('task_id') or old['task_id']
+    if old['task_id'] and task_id != old['task_id']:
+        old = retry_episode(old)
+    phase = observation['phase']
+    data = dict(old, task_id=task_id, phase=phase, next_at=None, can_continue=False,
+                native_resume=False, reason=observation.get('reason') or '')
+    if observation.get('draft') == '' or (phase == 'working' and data.get('dispatched_at')):
+        data['draft_uncertain'] = False
+    if phase == 'idle':
+        return dict(retry_episode(data), draft_uncertain=data['draft_uncertain'])
+    if phase == 'quota_wait':
+        return dict(data, next_at=retry_timestamp(observation.get('retry_at')),
+                    native_resume=bool(observation.get('native_resume')), manual=False)
+    if phase == 'unknown':
+        return dict(data, phase='paused' if data['enabled'] and old.get('phase') in ('scheduled', 'sending', 'paused')
+                    else 'idle', paused=data['paused'] or old.get('phase') in ('scheduled', 'sending'), manual=False)
+    if phase != 'failed':
+        return dict(data, manual=False)
+    failure = observation.get('failure_id')
+    if not failure or not observation.get('can_retry') or agent not in RETRY_AGENTS:
+        return dict(data, phase='blocked', failure_id=failure or '', manual=False)
+    if failure in data['claims']:
+        awaiting_start = old.get('phase') == 'working' and now - (data.get('dispatched_at') or 0) < 12
+        phase = 'working' if awaiting_start else 'blocked'
+        reason = '續跑送出結果未確認，請檢查終端機' if phase == 'blocked' else ''
+        return dict(data, phase=phase, reason=reason, failure_id=failure, manual=False)
+    same_failure = old['failure_id'] == failure
+    manual = same_failure and data['manual']
+    started = data['started_at'] if data['started_at'] is not None else now
+    deadline = started + data['window_seconds']
+    retry_at = retry_timestamp(observation.get('retry_at')) or 0
+    data.update(failure_id=failure, started_at=started, manual=manual, provider_retry_at=retry_at or None)
+    if data['enabled'] and (data['reserved'] >= data['max_attempts'] or now >= deadline):
+        return dict(data, phase='exhausted', manual=False)
+    if not observation.get('ready'):
+        if old.get('phase') == 'scheduled':
+            data['paused'] = True
+        return dict(data, phase='paused' if data['paused'] else 'available', manual=False)
+    data['can_continue'] = data['reserved'] < data['max_attempts'] and retry_at <= now < deadline
+    if manual and old.get('phase') == 'scheduled':
+        return dict(data, phase='scheduled', next_at=max(old['next_at'], retry_at), can_continue=False)
+    if not data['enabled']:
+        return dict(data, phase='available')
+    if focused and old.get('phase') == 'scheduled':
+        data['paused'] = True
+    if data['paused']:
+        return dict(data, phase='paused')
+    if focused:
+        return dict(data, phase='available')
+    if same_failure and old.get('phase') == 'scheduled':
+        when = max(old['next_at'], retry_at)
+    else:
+        when = max(now + retry_delay(data['reserved']), retry_at)
+    if when >= deadline:
+        return dict(data, phase='exhausted', can_continue=False, manual=False)
+    return dict(data, phase='scheduled', next_at=when)
+
+
+@contextmanager
+def retry_input_lock(pane, pid):
+    """Serialize automatic and dashboard input across the watcher/web processes."""
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Bound lock files even when a long-running tmux server creates new panes.
+    bucket = hashlib.sha256(f'{pane}/{pid}'.encode()).hexdigest()[0]
+    with (STATE / f'agent-retry-input-{bucket}.lock').open('a') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+def retry_focused(sock, pane):
+    clients = tmux('list-clients', '-F', '#{client_control_mode} #{pane_id}', sock=sock)
+    return f'0 {pane}' in clients.splitlines()
+
+
+def retry_target_ready(con, key, manual):
+    sock, pane, pid = key
+    meta = tmux('display-message', '-p', '-t', pane, '#{pane_pid} #{pane_in_mode} #{pane_dead}', sock=sock)
+    if meta != f'{pid} 0 0' or (not manual and retry_focused(sock, pane)):
+        return False
+    row = con.execute('SELECT state FROM panes WHERE socket=? AND pane=? AND pid=?', key).fetchone()
+    return bool(row and row['state'] != 'WAIT')
+
+
+def retry_matches(observation, data, draft):
+    return (observation.get('phase') == 'failed' and observation.get('can_retry')
+            and observation.get('session_id') == data['session_id']
+            and observation.get('failure_id') == data['failure_id']
+            and observation.get('draft') == draft
+            and (retry_timestamp(observation.get('retry_at')) or 0) <= time.time())
+
+
+def observe_agent_retry(con, sock, pane, pid, agent, cli_pid, observation, refresh):
+    """Run by the socket-local observer. Persist a claim before touching the TUI."""
+    if agent not in RETRY_AGENTS or not observation.get('session_id'):
+        return
+    key = (sock, pane, pid)
+    previous = retry_row(con, key)
+    focused = (observation['phase'] == 'failed' and previous[0].get('enabled')
+               and retry_focused(sock, pane))
+    now = time.time()
+    data = next_retry_state(previous[0], agent, cli_pid, observation, now, focused)
+    revision = save_retry_row(con, key, data, previous, now)
+    if not revision or data['phase'] != 'scheduled' or data['next_at'] > now:
+        return
+    with retry_input_lock(pane, pid) as acquired:
+        if not acquired:
+            return
+        previous = retry_row(con, key)
+        if previous[1] != revision:
+            return
+        try:
+            fresh = refresh()
+            safe = (retry_matches(fresh, data, '') and fresh.get('ready')
+                    and retry_target_ready(con, key, data['manual']))
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            safe = False
+        if not safe:
+            save_retry_row(con, key, dict(data, phase='paused', paused=True, manual=False,
+                                         next_at=None, can_continue=False), previous, time.time())
+            return
+        now = time.time()
+        if now >= data['started_at'] + data['window_seconds']:
+            save_retry_row(con, key, dict(data, phase='exhausted', manual=False, next_at=None,
+                                         can_continue=False), previous, now)
+            return
+        claimed = dict(data, claims=(data['claims'] + [data['failure_id']])[-64:],
+                       phase='sending', reserved=data['reserved'] + 1, can_continue=False,
+                       next_at=None, draft_uncertain=True, dispatched_at=None)
+        revision = save_retry_row(con, key, claimed, previous, now)
+        if not revision:
+            return
+        try:
+            paste_to_pane(pane, 'continue', sock)
+            time.sleep(PASTE_SETTLE_SECONDS)
+            safe = (retry_matches(refresh(), claimed, 'continue')
+                    and retry_target_ready(con, key, data['manual'])
+                    and time.time() < claimed['started_at'] + claimed['window_seconds'])
+            if safe:
+                tmux('send-keys', '-t', pane, 'Enter', sock=sock)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            safe = False
+        result = dict(claimed, phase='working' if safe else 'blocked',
+                      sent=claimed['sent'] + int(safe), manual=False, paused=not safe,
+                      dispatched_at=time.time() if safe else None,
+                      reason='' if safe else '續跑送出結果未確認，請檢查終端機')
+        save_retry_row(con, key, result, (claimed, revision, now), time.time())
+
+
+def pause_retry_for_manual_input(con, pane, pid):
+    rows = con.execute('SELECT socket, data, revision, seen FROM agent_retries WHERE pane=? AND pid=?',
+                       (pane, pid)).fetchall()
+    for row in rows:
+        data = json.loads(row['data'])
+        if data.get('draft_uncertain'):
+            return 'a previous continue may still be in the input field; check the terminal before sending'
+        if data['phase'] == 'scheduled':
+            save_retry_row(con, (row['socket'], pane, pid), dict(data, phase='paused', paused=True,
+                           manual=False, next_at=None, can_continue=False),
+                           (data, row['revision'], row['seen']), time.time())
+    return None
+
+
 # Questions an agent is waiting on (Codex request_user_input_async, Claude AskUserQuestion).
 # The transcript supplies the wording; the pane's screen decides what is still answerable.
 
@@ -2756,6 +3080,8 @@ def event_command(agent, event):
             with closing(db()) as con:
                 if agent == 'codex' and data.get('session_id'):
                     register_codex_session(con,sock,pane,pid,data)
+                if agent == 'claude':
+                    remember_claude_retry_hook(con, (sock, pane, pid), event, data)
                 # Reattaching/restarting must not discard an unread completion.
                 existing = con.execute('SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock,pane,pid)).fetchone()
                 session_changed = bool(session_key and existing and existing['event_key'] and existing['event_key'] != session_key)
@@ -2895,24 +3221,46 @@ def pane_session_title(raw, path='', command='', hint=''):
 def items(con, sock, live, all_states=False, now=None):
     now = time.time() if now is None else now
     result, running = [], 0
+    retry_rows = {
+        (row['pane'], row['pid']): row for row in con.execute(
+            'SELECT pane,pid,data,revision,seen FROM agent_retries WHERE socket=?', (sock,))
+    }
     for row in con.execute('SELECT * FROM panes WHERE socket=?', (sock,)):
         meta = live.get((row['pane'], row['pid']))
         if not meta:
             continue
         item = dict(row) | meta
-        running += row['state'] == 'RUNNING'
-        reviewable = row['state'] == 'WAIT' or bool(row['needs_review'])
+        retry = retry_rows.get((row['pane'], row['pid']))
+        if retry:
+            retry_data = json.loads(retry['data'])
+            if retry_data['agent'] == row['agent']:
+                item['retry'] = retry_public(retry_data, retry['revision'], retry['seen'], now)
+                apply_retry_attention(item)
+        running += item['state'] == 'RUNNING'
+        reviewable = item['state'] == 'WAIT' or bool(item['needs_review'])
         item['unread'] = is_unread(item)
         item['reviewed'] = reviewable and not item['unread']
         pending = item['unread']
-        snoozed = row['snoozed_revision'] == row['revision'] and row['snoozed_until'] > now
+        snoozed = (not item.get('retry_attention_required')
+                   and row['snoozed_revision'] == row['revision'] and row['snoozed_until'] > now)
         # Allow immediate continuation hooks to settle before showing completion.
-        stable = not row['needs_review'] or now - row['updated'] >= 2
+        stable = not item['needs_review'] or now - row['updated'] >= 2
         item['pending'] = pending and not snoozed and stable
         if item['pending'] or all_states:
             result.append(item)
     result.sort(key=lambda x: (0 if x['pending'] and x['state'] == 'WAIT' else 1 if x['pending'] else 2, -x['updated'], x['pane']))
     return result, running
+
+
+def apply_retry_attention(item):
+    retry = item['retry']
+    phase = retry['phase']
+    progressing = (phase in RETRY_IN_PROGRESS
+                   and (phase != 'quota_wait' or retry['native_resume'] or retry['next_at']))
+    if item['state'] != 'WAIT' and (progressing or (phase == 'working' and retry['attempts'])):
+        item.update(state='RUNNING', needs_review=False)
+    elif phase == 'exhausted' or (phase == 'blocked' and retry['enabled']):
+        item.update(state='WAIT', needs_review=False, reason=retry['reason'], retry_attention_required=True)
 
 
 def acknowledge(con, item, seconds=0):
@@ -2934,6 +3282,8 @@ STATUS_ORDER = {key: index for index, (key, _) in enumerate(STATUS_GROUPS)}
 
 
 def is_unread(row):
+    if row.get('retry_attention_required'):
+        return True
     reviewable = row['state'] == 'WAIT' or row.get('needs_review', row.get('unread', row.get('pending', False)))
     if not reviewable:
         return False
@@ -5812,7 +6162,7 @@ def agents_payload(con, sock=None, live=None, now=None):
     labels = project_labels(paths, load_project_aliases(), limit=WEB_LABEL_CHARS)
     agents = []
     for row in rows:
-        reviewed = row['revision'] <= row['acknowledged'] and (row['state'] == 'WAIT' or row['needs_review'])
+        reviewed = row['reviewed']
         command = row.get('command') or ''
         preview = pane_conversation_preview(con, row, row)
         # preview refresh may have verified a source; reread its revision-bound
@@ -5841,6 +6191,7 @@ def agents_payload(con, sock=None, live=None, now=None):
             'effort': effort,
             'command': command,
             'tracked': True,
+            **({'retry': row['retry']} if 'retry' in row else {}),
             'project': labels.get(row['path'], Path(row['path']).name if row.get('path') else ''),
             'title': pane_session_title(row.get('pane_title'), row.get('path', ''), command, hint_title),
             'path': row.get('path', ''),
@@ -6076,7 +6427,7 @@ def prune_stale_panes(con, sock, live):
     live_keys = set(live)
     removed = 0
     with con:
-        for table in ('panes', 'codex_sessions'):
+        for table in ('panes', 'codex_sessions', 'agent_retries', 'agent_retry_hooks'):
             for row in con.execute(f'SELECT pane, pid FROM {table} WHERE socket=?', (sock,)).fetchall():
                 if (row['pane'], row['pid']) in live_keys:
                     continue
@@ -6509,11 +6860,95 @@ def dispatch_send(payload):
                 return 502, {'ok': False, 'error': f'peer send failed: HTTP {exc.code}'}
         except Exception as exc:
             return 502, {'ok': False, 'error': f'peer send failed: {type(exc).__name__}'}
-    with PANE_INPUT_LOCK:
+    with PANE_INPUT_LOCK, retry_input_lock(pane, pid) as acquired:
+        if not acquired:
+            return 409, {'ok': False, 'error': 'input is being sent; try again shortly'}
+        with closing(db()) as con:
+            error = pause_retry_for_manual_input(con, pane, pid)
+        if error:
+            return 409, {'ok': False, 'error': error}
         error = send_to_pane(pane, pid, text, submit=bool(submit), images=images, **({'files': files} if files else {}))
     if error:
         return 409, {'ok': False, 'error': error}
     return 200, {'ok': True, 'pane': pane, 'pid': pid, 'host': local}
+
+
+def dispatch_retry(payload):
+    if not isinstance(payload, dict):
+        return 400, {'ok': False, 'error': 'invalid json'}
+    pane = str(payload.get('pane') or '')
+    pid = str(payload.get('pid') or '')
+    action = payload.get('action')
+    revision = payload.get('revision')
+    host = clean(payload.get('host') or '')
+    if (not re.fullmatch(r'%[0-9]+', pane) or not re.fullmatch(r'[0-9]+', pid)
+            or action not in ('enable', 'disable', 'pause', 'continue') or type(revision) is not int):
+        return 400, {'ok': False, 'error': 'invalid retry action'}
+    local = local_host_name()
+    if host and host != local and not payload.get('_local_only'):
+        peer = next((row for row in load_peers() if row['name'] == host), None)
+        if not peer:
+            return 404, {'ok': False, 'error': f'unknown host {host}'}
+        request = Request(
+            peer['url'].rstrip('/') + '/api/retry',
+            data=json.dumps(dict(pane=pane, pid=pid, action=action, revision=revision, _local_only=True)).encode(),
+            headers={'Content-Type': 'application/json', 'Accept': 'application/json'}, method='POST',
+        )
+        try:
+            with peer_urlopen(request, timeout=5) as response:
+                return 200, json.loads(response.read().decode())
+        except HTTPError as exc:
+            try:
+                return exc.code, json.loads(exc.read().decode())
+            except (ValueError, UnicodeError):
+                return 502, {'ok': False, 'error': f'peer retry failed: HTTP {exc.code}'}
+        except Exception as exc:
+            return 502, {'ok': False, 'error': f'peer retry failed: {type(exc).__name__}'}
+    try:
+        sock = resolve_socket()
+        return local_retry_action((sock, pane, pid), revision, action)
+    except (OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        return 409, {'ok': False, 'error': f'could not update retry: {type(exc).__name__}'}
+
+
+def local_retry_action(key, revision, action):
+    sock, pane, pid = key
+    with retry_input_lock(pane, pid) as acquired, closing(db()) as con:
+        if not acquired:
+            return 409, {'ok': False, 'error': 'input is being sent; try again shortly'}
+        previous = retry_row(con, key)
+        old, current_revision, seen = previous
+        now = time.time()
+        if (not old or current_revision != revision or not live_pane_meta(pane, pid, sock)
+                or (action != 'disable' and now - seen > RETRY_OBSERVATION_MAX_AGE)):
+            return 409, {'ok': False, 'error': 'retry state changed; refresh the session'}
+        if old['agent'] not in RETRY_AGENTS:
+            return 409, {'ok': False, 'error': 'automatic continuation is unavailable for this session'}
+        data = dict(old)
+        if action == 'enable':
+            if not old['enabled']:
+                data.update(enabled=True, paused=False, manual=False)
+                if old['failure_id']:
+                    data.update(started_at=now, phase='available', next_at=None)
+        elif action == 'disable':
+            data.update(enabled=False, paused=False, manual=False)
+        elif action == 'pause':
+            data.update(paused=True, manual=False)
+        else:
+            if (not old.get('can_continue') or old['phase'] not in ('available', 'scheduled', 'paused')
+                    or old['reserved'] >= old['max_attempts']
+                    or now >= old['started_at'] + old['window_seconds']):
+                return 409, {'ok': False, 'error': 'no current error ready to continue'}
+            if (old.get('provider_retry_at') or 0) > now:
+                return 409, {'ok': False, 'error': 'the provider asked to wait before continuing'}
+            data.update(phase='scheduled', paused=False, manual=True, next_at=now, can_continue=False)
+        if action in ('disable', 'pause') and old['phase'] in ('scheduled', 'available', 'paused', 'exhausted'):
+            data.update(phase='paused' if action == 'pause' else 'available', next_at=None)
+        # The HTTP request changes policy, but cannot make an old observation fresh.
+        new_revision = save_retry_row(con, key, data, previous, seen)
+        if not new_revision:
+            return 409, {'ok': False, 'error': 'retry state changed; refresh the session'}
+        return 200, {'ok': True, 'retry': retry_public(data, new_revision, seen, now)}
 
 
 def dispatch_upload(payload):
@@ -7661,6 +8096,7 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
 
     actions = {
         '/api/kill': dispatch_kill, '/api/send': dispatch_send, '/api/upload': dispatch_upload,
+        '/api/retry': dispatch_retry,
         '/api/preview': dispatch_preview, '/api/message': dispatch_message, '/api/ack': dispatch_ack,
         '/api/answer': dispatch_answer,
         '/api/work/start': dispatch_work_start, '/api/work/pin': dispatch_work_pin,
@@ -7932,7 +8368,7 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                                'application/json; charset=utf-8')
                     return
                 code, body = action(payload)
-                if body.get('ok') and path in ('/api/send', '/api/kill', '/api/ack', '/api/answer', '/api/work/start'):
+                if body.get('ok') and path in ('/api/send', '/api/kill', '/api/ack', '/api/answer', '/api/work/start', '/api/retry'):
                     snapshots.invalidate(payload.get('host', ''))
                 if body.get('ok') and path == '/api/send':
                     clear_web_draft(clean(str(payload.get('host') or '')),
@@ -8031,6 +8467,7 @@ def snapshot_worker(trace_after=6):
     trace_path = STATE / 'snapshot-timeout.log'
     fd = os.open(trace_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     os.fchmod(fd, 0o600)
+    next_observer_check = 0
     with os.fdopen(fd, 'a') as trace:
         for _request in sys.stdin:
             if os.fstat(trace.fileno()).st_size > 65536:
@@ -8052,6 +8489,14 @@ def snapshot_worker(trace_after=6):
                 if trace.tell() == start:
                     trace.seek(before)
                     trace.truncate()
+            if time.monotonic() >= next_observer_check and any(
+                row.get('agent') in RETRY_AGENTS and row.get('tracked') for row in payload.get('agents', ())
+            ):
+                next_observer_check = time.monotonic() + 10
+                try:
+                    ensure_observer(resolve_socket())
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    log_observer_error(exc)
 
 
 def main():

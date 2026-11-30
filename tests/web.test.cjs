@@ -5389,3 +5389,114 @@ test('Antigravity usage names the upstream source and authentication scope', () 
  ui.renderUsage({accounts:[{provider:'antigravity',account:'antigravity',upstream_source:'cli',auth_scope:'file',windows:[{label:'Gemini weekly',usedPercent:31}]}]});
  assert.match(ui.elements.get('agent-usage').innerHTML,/cli · 檔案登入/);
 });
+
+function retryAgent(overrides = {}) {
+  return { ...agent('lab', 'RUNNING'), agent: 'agy', project: 'demo', retry: {
+    enabled: true, phase: 'scheduled', attempts: 2, max_attempts: 5, next_at: 100018,
+    revision: 7, can_continue: true, ...overrides,
+  } };
+}
+
+test('auto-continue shows a live countdown, then waits for the host to confirm sending', async () => {
+  let now = 100000000;
+  class RetryClock extends Date { static now() { return now; } }
+  const label = { dataset: { retryKey: 'lab:%1:123' }, textContent: '' };
+  const ui = dashboard({ globals: { Date: RetryClock },
+    document: { querySelectorAll: selector => selector === '[data-retry-key]' ? [label] : [] } });
+  const current = retryAgent();
+  label.dataset.retryKey = ui.context.agentKey(current);
+  ui.render({ agents: [current] });
+  ui.open(current);
+  assert.match(ui.elements.get('list').innerHTML, /18 秒後繼續 · 已代送 2\/5 次/);
+  assert.equal(ui.elements.get('sheet-retry-state').textContent, '18 秒後繼續 · 已代送 2/5 次');
+  assert.equal(ui.elements.get('sheet-retry-toggle').getAttribute('aria-pressed'), 'true');
+  assert.equal(ui.elements.get('sheet-retry-pause').hidden, false);
+  assert.equal(ui.elements.get('sheet-retry-continue').hidden, false);
+  now += 10000;
+  ui.context.paintRetryStatuses();
+  assert.match(label.textContent, /^8 秒後繼續/);
+  assert.match(ui.elements.get('sheet-retry-state').textContent, /^8 秒後繼續/);
+  now += 8000;
+  ui.context.paintRetryStatuses();
+  assert.match(label.textContent, /^等待主機確認續跑/);
+  assert.match(ui.elements.get('sheet-retry-state').textContent, /^等待主機確認續跑/);
+});
+
+test('retry reasons distinguish native actions, exhaustion, manual handoff and old peers', () => {
+  const ui = dashboard();
+  const textFor = overrides => {
+    ui.render({ agents: [retryAgent(overrides)] });
+    return ui.elements.get('list').innerHTML;
+  };
+  assert.match(textFor({ phase: 'native_retry' }), /CLI 正在重試/);
+  assert.match(textFor({ phase: 'quota_wait', native_resume: true }), /配額 .* 重置 · 由 CLI 自動繼續/);
+  assert.doesNotMatch(textFor({ phase: 'quota_wait', native_resume: false }), /自動繼續/);
+  assert.match(textFor({ phase: 'exhausted', attempts: 5, reason: '429 · 模型暫時無法使用' }),
+    /429 · 重試已停止 · 已代送 5\/5 次 · 等待接手/);
+  const blocked = retryAgent({ phase: 'available', enabled: false, can_enable: false, can_continue: false });
+  ui.render({ agents: [blocked] });
+  ui.open(blocked);
+  assert.equal(ui.elements.get('sheet-retry-toggle').hidden, true);
+  assert.equal(ui.elements.get('sheet-retry-continue').hidden, true);
+  assert.equal(ui.elements.get('sheet-retry-state').textContent, '暫時性錯誤 · 等待接手');
+  const legacy = { ...blocked, retry: undefined };
+  ui.render({ agents: [legacy] });
+  assert.equal(ui.elements.get('sheet-retry').hidden, true);
+  assert.doesNotMatch(ui.elements.get('list').innerHTML, /data-retry-key/);
+});
+
+test('retry controls use the returned revision and dispatch exactly one request per action', async () => {
+  const requests = [];
+  let release;
+  const ui = dashboard(async (url, options) => {
+    if (url !== '/api/retry') return jsonReply({ ok: true });
+    const payload = JSON.parse(options.body);
+    requests.push(payload);
+    if (payload.action === 'continue') return new Promise(resolve => { release = resolve; });
+    const phase = payload.action === 'pause' ? 'paused' : 'idle';
+    return jsonReply({ ok: true, retry: retryAgent({ phase, enabled: payload.action !== 'disable',
+      revision: payload.revision + 1 }).retry });
+  });
+  const current = retryAgent();
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [current] });
+  ui.open(current);
+  const resume = ui.elements.get('sheet-retry-continue');
+  const first = resume.listeners.click();
+  await resume.listeners.click();
+  assert.equal(resume.disabled, true);
+  assert.deepEqual(requests, [{ host: 'lab', pane: '%1', pid: '123', revision: 7, action: 'continue' }]);
+  release(jsonReply({ ok: true, retry: retryAgent({ phase: 'scheduled', revision: 8, can_continue: false }).retry }));
+  await first;
+  assert.equal(resume.hidden, true);
+  assert.equal(ui.elements.get('sheet-retry-message').textContent, '已要求主機確認後續跑');
+  await ui.elements.get('sheet-retry-pause').listeners.click();
+  assert.deepEqual(requests.at(-1), { host: 'lab', pane: '%1', pid: '123', revision: 8, action: 'pause' });
+  assert.match(ui.elements.get('sheet-retry-state').textContent, /已暫停/);
+  const toggle = ui.elements.get('sheet-retry-toggle');
+  await toggle.listeners.click();
+  assert.deepEqual(requests.at(-1), { host: 'lab', pane: '%1', pid: '123', revision: 9, action: 'disable' });
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  await toggle.listeners.click();
+  assert.deepEqual(requests.at(-1), { host: 'lab', pane: '%1', pid: '123', revision: 10, action: 'enable' });
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+});
+
+test('stale retry snapshots hide their countdown and cannot send actions', async () => {
+  const requests = [];
+  const ui = dashboard(async (url, options) => {
+    if (url === '/api/retry') requests.push(JSON.parse(options.body));
+    return jsonReply({ ok: true });
+  });
+  const current = retryAgent();
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [current] });
+  ui.open(current);
+  ui.render({ hosts: [{ name: 'lab', ok: false, stale: true }], agents: [] });
+  assert.match(ui.elements.get('list').innerHTML, /續跑狀態未更新/);
+  assert.equal(ui.elements.get('sheet-retry-state').textContent, '續跑狀態未更新');
+  for (const id of ['sheet-retry-toggle', 'sheet-retry-pause', 'sheet-retry-continue']) {
+    const control = ui.elements.get(id);
+    assert.equal(control.disabled, true);
+    await control.listeners.click();
+  }
+  assert.deepEqual(requests, []);
+});

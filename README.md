@@ -229,6 +229,16 @@ Web 服務保存，使用同一服務的手機與電腦瀏覽器會同步。agen
 不支援 Codex 舊的同步 `request_user_input`。Codex 會在該輪結束時丟棄未回答的問題，之後網頁也不再顯示。
 多主機時，hub 與每台 client 都要更新到同一版。
 
+**自動續跑**：在 session 回覆面板開啟後，tmux-attn 會在 Antigravity、Claude Code 或 Codex
+因已辨識的暫時性 API 錯誤停下時，確認同一對話和空輸入框，再代送 `continue`。
+Codex 的代送限於已辨識的 503。看板顯示 CLI 內建重試、等待配額重置、代送倒數與接手原因。
+Claude Code 訂閱配額的續跑由其原生功能處理。
+
+預設使用帶隨機抖動的指數退避，每次等待 5–120 秒，同一任務最多代送 5 次、最長 20 分鐘。
+切回終端 pane、手動送出訊息或出現授權提示時會取消待送。關閉網頁後，已啟用的排程仍由
+pane 所在主機處理。進階預設可於該主機的 `~/.config/tmux-attn/retry.json` 設定
+`max_attempts`（1–20）與 `window_seconds`（60–14400），套用到新觀測的對話。
+
 **網頁附件**：圖片在手機端先縮到長邊 2048px 並重新編碼（同時去除 EXIF），上傳到該 pane
 所在主機的 `~/.local/state/tmux-attn/uploads/`（保留 7 天、最多 200 個／256MB），送出時以絕對路徑
 各自貼上一次。Claude Code、Codex 會變成附件（`[Image #n]`）；Pi 沒有附件功能，只收到文字路徑。

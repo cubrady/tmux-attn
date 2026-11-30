@@ -1,4 +1,4 @@
-"""Read-only legacy Codex session adapter. Native hooks remain primary."""
+"""Observe the CLI bound to each tmux pane. Native hooks remain primary."""
 from __future__ import annotations
 from datetime import datetime, timezone
 import fcntl
@@ -17,8 +17,10 @@ import sys
 import time
 
 from attention import (
-    STATE, BACKGROUND_WAIT, background_wait, classify, codex_home, codex_root_transcript, codex_transcript_meta, db, live_panes,
-    prune_stale_panes, read_transcript, record, resolve_socket, tmux, observer_lock_path, log_observer_error, user_home,
+    STATE, BACKGROUND_WAIT, agent_retry_hook, background_wait, classify, clean_agy_user_text, codex_home,
+    codex_root_transcript, codex_transcript_meta, content_to_text, db, live_panes, observe_agent_retry,
+    prune_stale_panes, read_transcript, record, resolve_socket, tmux, observer_lock_path, log_observer_error,
+    user_home, user_text_is_noise,
 )
 
 
@@ -386,6 +388,12 @@ def observe_claude(con, sock, live, table):
             continue
         screen = tmux('capture-pane','-p','-J','-t',pane,check=False,sock=sock)
         state = claude_screen(screen)
+        hook = agent_retry_hook(con, sock, pane, pid)
+        observation = claude_retry_observation(screen, hook, current, cli_pid=roots[0])
+        observe_agent_retry(
+            con, sock, pane, pid, 'claude', roots[0], observation,
+            lambda: refresh_claude_retry(con, sock, pane, pid, roots[0]),
+        )
         if state and state[0] == 'IDLE' and current['state'] == 'WAIT':
             # A finished line underneath a permission/question overlay is stale.
             # Native tools or a foreground spinner can still clear a stale WAIT.
@@ -480,7 +488,8 @@ _AGY_FD_RE = re.compile(
     r'^(.*?/antigravity-cli)/(?:presence|conversations)/([0-9a-fA-F-]{36})\.(?:lock|db)$'
 )
 _AGY_FOOTER_MODEL_RE = re.compile(
-    r'(?:^|\s{2,})([A-Za-z0-9][A-Za-z0-9 ._-]{1,48}?)\s+·\s+(low|medium|high|max|minimal|none)\s*$',
+    r'(?:^|\s{2,})(?:auto\s+·\s+)?([A-Za-z0-9][A-Za-z0-9 ._-]{1,48}?)'
+    r'\s+·\s+(low|medium|high|xhigh|max|minimal|none)\s*$',
     re.I,
 )
 _AGY_HEADER_MODEL_RE = re.compile(
@@ -593,6 +602,376 @@ def agy_screen(screen):
     return None
 
 
+_RETRY_TAIL_BYTES = 256 * 1024
+_retry_log_cache = OrderedDict()
+_RETRY_RULE = re.compile(r'[─━═-]{12,}')
+_AGY_VISIBLE_429 = re.compile(
+    r'⚠\ufe0f? Resource exhausted\. Please try again later\. '
+    r'Please refer to https://cloud\.google\.com/vertex-ai/generative-ai/docs/error-code-429 for more details\.'
+)
+_AGY_VISIBLE_ERROR_ID = re.compile(r'Error ID: ([0-9a-fA-F-]{36})-(\d{1,12})')
+_AGY_NATIVE_RETRY = re.compile(r'\bModel unavailable \(attempt \d+/\d+\), retrying in \d+s', re.I)
+_CLAUDE_NATIVE_WAIT = re.compile(
+    r'^\s*(?:Usage limit reached(?: again)?\s*[·•]\s*)?'
+    r'continuing automatically (?P<when>[^\n]+?)\s*[·•]\s*Esc to cancel\s*$',
+    re.I | re.M,
+)
+_CLAUDE_RESET_TIME = re.compile(
+    r'at (?:(?P<month>[A-Z][a-z]{2}) (?P<day>\d{1,2}), (?:(?P<year>\d{4}), )?)?'
+    r'(?P<hour>1[0-2]|[1-9])(?::(?P<minute>[0-5]\d))?\s*(?P<period>am|pm)', re.I,
+)
+_ENGLISH_MONTHS = ('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec')
+_CLAUDE_API_ERROR = re.compile(r'^(?:[⏺●⎿│└]\s*)*API Error:\s*(\S.*)$', re.I)
+_CLAUDE_EFFORT_CHROME = re.compile(r'^\s*[◐◑◒◓●○]\s+[^·\n]{1,28}·\s*/effort\s*$')
+_CLAUDE_TMUX_CHROME = "tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tracking"
+_CODEX_NATIVE_RETRY = re.compile(r'^\s*[•◦]\s+Reconnecting(?:\.{3}|…)(?:\s+\d+/\d+)?(?:\s|$)', re.I)
+_CODEX_FINAL_HTTP = re.compile(
+    r'^■ unexpected status (502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout): \S', re.I,
+)
+_CODEX_IDLE_PLACEHOLDER = 'Ask Codex to do anything'
+_CODEX_QUOTA = re.compile(
+    r'^■\s+(?:you[’\x27]ve hit your usage limit|usage limit (?:reached|exceeded))\b', re.I,
+)
+
+
+def _retry_log_rows(path):
+    """Read complete records from the current tail of a bound provider log."""
+    key = str(path)
+    try:
+        with Path(path).open('rb') as f:
+            stat = os.fstat(f.fileno())
+            signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            cached = _retry_log_cache.get(key)
+            if cached and cached[0] == signature:
+                _retry_log_cache.move_to_end(key)
+                return cached[1]
+            size = stat.st_size
+            if size > _RETRY_TAIL_BYTES:
+                f.seek(size - _RETRY_TAIL_BYTES)
+                f.readline(_RETRY_TAIL_BYTES)
+            tail = f.read(size - f.tell())
+            after = os.fstat(f.fileno())
+            if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != signature[2:]:
+                return []
+    except OSError:
+        return []
+    # A writer may be logging a newer user turn or another error. Wait until
+    # that line is complete before interpreting the preceding event as current.
+    if not tail.endswith(b'\n'):
+        return []
+    rows = []
+    for line in tail.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return []
+        if isinstance(row, dict):
+            rows.append(row)
+    _retry_log_cache[key] = (signature, rows)
+    _retry_log_cache.move_to_end(key)
+    if len(_retry_log_cache) > 16:
+        _retry_log_cache.popitem(last=False)
+    return rows
+
+
+def _retry_composer(screen, marker, *, boxed=True):
+    """Return the current pre-prompt output and the exact single line of draft text."""
+    lines = (screen or '').rstrip().splitlines()
+    for index in range(len(lines) - 1, max(-1, len(lines) - 10), -1):
+        line = lines[index].strip()
+        if not line.startswith(marker):
+            continue
+        if not boxed and not lines[index].startswith(marker):
+            return None
+        draft = line[len(marker):]
+        if draft and not draft[0].isspace():
+            continue
+        if boxed and (index == 0 or index + 1 >= len(lines)
+                      or not _RETRY_RULE.fullmatch(lines[index - 1].strip())
+                      or not _RETRY_RULE.fullmatch(lines[index + 1].strip())):
+            return None
+        body = [text.rstrip() for text in lines[:index]
+                if text.strip() and not _RETRY_RULE.fullmatch(text.strip())]
+        return body, draft.strip()
+    return None
+
+
+def _agy_task_id(rows):
+    for row in reversed(rows):
+        if row.get('type') != 'USER_INPUT' or row.get('source') != 'USER_EXPLICIT':
+            continue
+        text = clean_agy_user_text(_text(row.get('content')))
+        if text and text.casefold() != 'continue' and type(row.get('step_index')) is int:
+            return str(row['step_index'])
+    return ''
+
+
+def agy_retry_observation(screen, transcript, current=None):
+    parts = Path(transcript).parts
+    if parts[-3:] != ('.system_generated', 'logs', 'transcript.jsonl') or len(parts) < 4:
+        return {'session_id': '', 'phase': 'unknown'}
+    result = {'session_id': parts[-4], 'phase': 'unknown'}
+    state = agy_screen(screen)
+    if (state and state[0] == 'WAIT') or (current and current['state'] == 'WAIT'):
+        return result | {'phase': 'blocked'}
+    footer = '\n'.join(screen.rstrip().splitlines()[-10:])
+    if _AGY_NATIVE_RETRY.search(footer) and 'esc to cancel' in footer.casefold():
+        return result | {'phase': 'native_retry'}
+    if state and state[0] == 'RUNNING':
+        return result | {'phase': 'working'}
+    composer = _retry_composer(screen, '>')
+    if not composer or not agy_screen_model(screen)[0]:
+        return result
+    body, draft = composer
+    rows = _retry_log_rows(transcript)
+    if not rows:
+        return result
+    result['task_id'] = _agy_task_id(rows)
+    last = rows[-1]
+    if last.get('type') == 'PLANNER_RESPONSE' and last.get('status') == 'DONE':
+        return result | {'phase': 'idle', 'draft': draft}
+    if len(body) < 2:
+        return result
+    match = _AGY_VISIBLE_ERROR_ID.fullmatch(body[-1].strip())
+    error = last.get('error')
+    # In the native 1.5.x format the visible final error has the next step
+    # number after its last logged API attempt. A mismatch is stale or unknown.
+    if not (match and _AGY_VISIBLE_429.fullmatch(body[-2].strip()) and
+            last.get('type') == 'ERROR_MESSAGE' and last.get('source') == 'SYSTEM' and
+            last.get('status') == 'DONE' and isinstance(error, str) and
+            re.match(r'API error \(attempt \d+\): RESOURCE_EXHAUSTED \(code 429\):', error) and
+            type(last.get('step_index')) is int and last['step_index'] + 1 == int(match[2])):
+        return result
+    interrupted = (current and str(current['reason']).startswith('Interrupted') and
+                   current['updated'] >= _stamp(last.get('created_at')))
+    if interrupted:
+        return result | {'phase': 'blocked'}
+    return result | {
+        'phase': 'failed', 'failure_id': f'{match[1]}-{match[2]}',
+        'reason': '429 · 模型暫時無法使用', 'draft': draft, 'ready': draft == '', 'can_retry': True,
+    }
+
+
+def _retry_screen(sock, pane, pid, cli_pid, roots):
+    """Verify fresh ancestry where an observation is about to send terminal keys."""
+    if roots(pid, processes()) != [cli_pid]:
+        return ''
+    return tmux('capture-pane', '-p', '-J', '-t', pane, check=False, sock=sock)
+
+
+def refresh_agy_retry(con, sock, pane, pid, cli_pid):
+    screen = _retry_screen(sock, pane, pid, cli_pid, native_agy_pids)
+    transcript = agy_transcript_for_pid(cli_pid) if screen else ''
+    current = con.execute(
+        'SELECT state, reason, updated FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid),
+    ).fetchone()
+    return agy_retry_observation(screen, transcript, current)
+
+
+def claude_reset_time(label, now=None):
+    """Read Claude's local en-US wait footer. Unclear or ambiguous times stay unset."""
+    match = _CLAUDE_RESET_TIME.fullmatch(label)
+    if not match:
+        return None
+    now = time.time() if now is None else now
+    local = datetime.fromtimestamp(now)
+    hour = int(match['hour']) % 12 + (12 if match['period'].casefold() == 'pm' else 0)
+    minute = int(match['minute'] or 0)
+    try:
+        if match['month']:
+            month = _ENGLISH_MONTHS.index(match['month'].casefold()) + 1
+            candidate = datetime(int(match['year'] or local.year), month, int(match['day']), hour, minute)
+        else:
+            candidate = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if candidate.timestamp() + 60 <= now:
+                candidate = candidate.fromordinal(candidate.toordinal() + 1).replace(hour=hour, minute=minute)
+        stamp = candidate.timestamp()
+        # DST overlaps/gaps can make a bare local time ambiguous or invalid.
+        if candidate.replace(fold=1).timestamp() != stamp:
+            return None
+        return stamp if -60 < stamp - now <= 7 * 24 * 3600 else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def claude_uses_local_clock(cli_pid):
+    try:
+        environment = _process_environment(cli_pid)
+    except (ValueError, OSError, RuntimeError):
+        return False
+    timezone_setting = next((item[3:] for item in environment.split(b'\0') if item.startswith(b'TZ=')), None)
+    return timezone_setting == os.environb.get(b'TZ')
+
+
+def claude_current_api_error(body):
+    while body and (_CLAUDE_EFFORT_CHROME.fullmatch(body[-1]) or body[-1].strip() == _CLAUDE_TMUX_CHROME):
+        body.pop()
+    if body and re.match(r'^[·✢✳✶✻✽]\s+\S+\s+for\s+\d', body[-1].strip()):
+        body.pop()
+    continuation = []
+    for line in reversed(body[-8:]):
+        match = _CLAUDE_API_ERROR.fullmatch(line.strip())
+        if match:
+            return ' '.join(' '.join([match[1], *reversed(continuation)]).split())
+        if not line.startswith('  '):
+            break
+        continuation.append(line.strip())
+    return ''
+
+
+def claude_retry_observation(screen, hook, current=None, *, cli_pid=None):
+    hook = hook or {}
+    result = {key: hook[key] for key in ('session_id', 'task_id') if key in hook}
+    result.setdefault('session_id', '')
+    result['phase'] = 'unknown'
+    lines = screen.rstrip().splitlines()
+    footer = '\n'.join(lines[-7:])
+    native_wait = _CLAUDE_NATIVE_WAIT.search(footer)
+    if native_wait and 'esc to interrupt' not in footer.casefold():
+        local_reset = claude_reset_time(native_wait['when']) if (
+            cli_pid is None or claude_uses_local_clock(cli_pid)
+        ) else None
+        return result | {'phase': 'quota_wait', 'native_resume': True,
+                         'retry_at': hook.get('retry_at') or local_reset}
+    if CLAUDE_MODAL_RE.search(footer) or (current and current['state'] == 'WAIT'):
+        return result | {'phase': 'blocked'}
+    # The hook watches only API-turn stops. A background shell or a resumed
+    # foreground turn takes precedence over the last native error in scrollback.
+    if 'esc to interrupt' in footer.casefold() or shell_footer(screen):
+        return result | {'phase': 'working'}
+    composer = _retry_composer(screen, '❯')
+    if not composer:
+        return result
+    body, draft = composer
+    if draft == 'Resend your message to try again':
+        draft = ''
+    if hook.get('phase') == 'quota_wait':
+        return result | {'phase': 'quota_wait', 'reason': hook.get('reason', '等待 Claude 配額重置'),
+                         'retry_at': hook.get('retry_at')}
+    if hook.get('phase') != 'failed':
+        phase = 'idle' if hook.get('phase') == 'idle' or (
+            hook.get('phase') != 'blocked' and (claude_screen(screen) or ('',))[0] == 'IDLE'
+        ) else hook.get('phase', 'unknown')
+        return result | ({'phase': 'idle', 'draft': draft} if phase == 'idle' else {'phase': phase})
+    if not hook.get('failure_id') or not result['session_id']:
+        return result
+    if current and hook.get('transcript_path') and current['transcript_path'] != hook['transcript_path']:
+        return result
+    visible = claude_current_api_error(body)
+    if not visible:
+        return result
+    expected = hook.get('screen_error', '')
+    expected_match = _CLAUDE_API_ERROR.fullmatch(expected.strip()) if isinstance(expected, str) else None
+    if expected_match and visible != ' '.join(expected_match[1].split()):
+        return result
+    return result | {
+        'phase': 'failed', 'failure_id': hook['failure_id'],
+        'reason': hook.get('reason', 'Claude Code 因 API 錯誤停止'), 'draft': draft, 'ready': draft == '',
+        'can_retry': bool(expected_match and hook.get('can_retry')), 'retry_at': hook.get('retry_at'),
+    }
+
+
+def refresh_claude_retry(con, sock, pane, pid, cli_pid):
+    screen = _retry_screen(sock, pane, pid, cli_pid, native_claude_pids)
+    current = con.execute(
+        'SELECT state, transcript_path FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid),
+    ).fetchone()
+    return claude_retry_observation(screen, agent_retry_hook(con, sock, pane, pid), current, cli_pid=cli_pid)
+
+
+def codex_terminal_retry(path, turn):
+    """Prove a completed root turn ended without a final answer or newer input."""
+    if not path:
+        return False, ''
+    rows = _retry_log_rows(path)
+    if not rows:
+        return False, ''
+    last = rows[-1]
+    terminal = last.get('payload')
+    if (last.get('type') != 'event_msg' or not isinstance(terminal, dict) or
+            terminal.get('type') != 'task_complete' or terminal.get('turn_id') != turn or
+            'last_agent_message' not in terminal or terminal['last_agent_message'] is not None):
+        return False, ''
+    for row in reversed(rows[:-1]):
+        if row.get('type') != 'response_item' or not isinstance(row.get('payload'), dict):
+            continue
+        item = row['payload']
+        if item.get('type') != 'message' or item.get('role') != 'user':
+            continue
+        text = content_to_text(item.get('content'))
+        if not user_text_is_noise(text) and text.strip().casefold() != 'continue':
+            return True, str(row.get('timestamp') or '')
+    return True, ''
+
+
+def codex_retry_observation(screen, thread_id, path, lifecycle_event):
+    """A terminal 503 needs the current native prompt and matching root outcome."""
+    result = {'session_id': thread_id, 'phase': 'unknown'}
+    footer = '\n'.join(screen.rstrip().splitlines()[-10:])
+    if approval_screen(screen) or queued_questions_screen(screen):
+        return result | {'phase': 'blocked'}
+    if 'esc to interrupt' in footer.casefold() and any(
+        _CODEX_NATIVE_RETRY.search(line) for line in footer.splitlines()
+    ):
+        return result | {'phase': 'native_retry'}
+    if re.search(r'(?:• Working \(|esc to interrupt)', footer, re.I) or codex_terminal_footer(screen):
+        return result | {'phase': 'working'}
+    composer = _retry_composer(screen, '›', boxed=False)
+    if not composer:
+        return result
+    body, draft = composer
+    # For the staged input Codex replaces its shortcuts footer and retains the
+    # model/cwd line. The empty state must show the normal placeholder/footer.
+    ready = draft == _CODEX_IDLE_PLACEHOLDER and '← for agents' in footer
+    staged = draft == 'continue' and any(
+        re.match(r'^\s+[^·\n]{1,100} · (?:[/~])[^·\n]+', line)
+        for line in footer.splitlines()[-4:]
+    )
+    if not (ready or staged):
+        return result
+    state, _, turn = lifecycle_event or (('UNKNOWN', '', False), 0, '')
+    if 'Interrupted' in state[1]:
+        return result | {'phase': 'blocked'}
+    # These are the actual native TUI markers. Code, assistant prose and tool
+    # output can otherwise contain the same words.
+    last_line = body[-1] if body else ''
+    if _CODEX_QUOTA.match(last_line):
+        return result | {'phase': 'quota_wait'}
+    if state[0] != 'IDLE':
+        return result
+    failure = _CODEX_FINAL_HTTP.match(last_line)
+    if turn and failure:
+        # Interactive 0.172.0 persists task_complete but omits the API error.
+        # Require matching native terminal output and the bound root log.
+        terminal, task = codex_terminal_retry(path, turn)
+        status = failure[1][:3]
+        return result | {'phase': 'failed', 'failure_id': str(turn),
+                         'reason': f'Codex API 暫時無法使用（{status}）',
+                         'task_id': task, 'can_retry': terminal and status == '503',
+                         'ready': ready, 'draft': '' if ready else draft}
+    return result | {'phase': 'idle', 'draft': '' if ready else draft}
+
+
+def refresh_codex_retry(con, sock, pane, pid, cli_pid):
+    screen = _retry_screen(sock, pane, pid, cli_pid, native_codex_pids)
+    mapping = con.execute(
+        'SELECT thread_id, rollout_path FROM codex_sessions WHERE socket=? AND pane=? AND pid=?',
+        (sock, pane, pid),
+    ).fetchone()
+    if not screen or not mapping or not codex_root_transcript(mapping['rollout_path'], mapping['thread_id']):
+        return {'session_id': '', 'phase': 'unknown'}
+    path = mapping['rollout_path']
+    _, event = read_lifecycle(path, max(0, Path(path).stat().st_size - _RETRY_TAIL_BYTES))
+    result = codex_retry_observation(screen, mapping['thread_id'], path, event)
+    if result.get('can_retry'):
+        cursor = tmux('display-message', '-p', '-t', pane, '#{cursor_x}', check=False, sock=sock)
+        if cursor != ('2' if result.get('ready') else '10'):
+            result.update(can_retry=False, ready=False)
+    return result
+
+
 def observe_agy(con, sock, live, table):
     for (pane, pid) in live:
         roots = native_agy_pids(pid, table)
@@ -606,6 +985,12 @@ def observe_agy(con, sock, live, table):
         state = agy_screen(screen)
         model, effort = agy_screen_model(screen)
         transcript = agy_transcript_for_pid(cli_pid)
+        if transcript:
+            observation = agy_retry_observation(screen, transcript, current)
+            observe_agent_retry(
+                con, sock, pane, pid, 'agy', cli_pid, observation,
+                lambda: refresh_agy_retry(con, sock, pane, pid, cli_pid),
+            )
         if state:
             if not current or current['agent'] != 'agy':
                 record(con, sock, pane, pid, 'agy', *state, source='observer')
@@ -1250,7 +1635,7 @@ def observe():
         con = db()
         cursors, attempted, overlays = {},{},{}
         table = {}; refreshed = 0
-        while not stopping and tmux('list-sessions',check=False,sock=sock):
+        while not stopping and STATE.is_dir() and tmux('list-sessions',check=False,sock=sock):
             try:
                 live = live_panes(sock=sock)
                 if time.monotonic()-refreshed > 10:
@@ -1281,10 +1666,19 @@ def observe():
                         previous = event or previous
                         cursors[key] = (offset,previous)
                     # The UI can await human input or parked background terminals.
-                    screen = tmux('capture-pane','-p','-t',pane,'-S','-35',check=False,sock=sock)
+                    screen = tmux('capture-pane','-p','-J','-t',pane,'-S','-35',check=False,sock=sock)
                     if not sync_attention_overlay(con,sock,pane,pid,key,screen,previous,overlays) and event:
                         state,stamp,turn = event
                         record(con,sock,pane,pid,'codex',*state,event_time=stamp,event_key=turn,source='observer')
+                    cli_pid = mapping['cli_pid']
+                    if native_codex_pids(pid, table) == [cli_pid]:
+                        observation = codex_retry_observation(
+                            screen, mapping['thread_id'], mapping['rollout_path'], previous,
+                        )
+                        observe_agent_retry(
+                            con, sock, pane, pid, 'codex', cli_pid, observation,
+                            lambda: refresh_codex_retry(con, sock, pane, pid, cli_pid),
+                        )
             except Exception as exc:
                 log_observer_error(exc)
             time.sleep(2)
