@@ -508,6 +508,12 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(a.agent_severity({'reason': 'Agent stopped with an error; review needed'}), 'error')
         self.assertEqual(a.agent_severity({'reason': 'Interrupted; review current work'}), 'interrupt')
         self.assertEqual(a.agent_severity({'reason': 'Working'}), '')
+        self.assertEqual(a.agent_severity({
+            'reason': '已完成，已查看', 'retry': {'phase': 'quota_wait'},
+        }), 'error')
+        self.assertEqual(a.agent_severity({
+            'reason': '已完成，已查看', 'retry': {'phase': 'idle'},
+        }), '')
         self.assertEqual(payload['agents'][0]['source'], 'hook')
         self.assertEqual(next(row['source'] for row in payload['agents'] if not row['tracked']), 'shell')
 

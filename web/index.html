@@ -5284,11 +5284,13 @@
         case 'native_retry':
           return 'CLI 正在重試';
         case 'quota_wait': {
+          const remainSec = nextAt ? Math.floor(nextAt - now / 1000) : 0;
+          const countdown = remainSec > 0 ? formatUsageDurationSec(remainSec) : '';
           const time = nextAt ? new Date(nextAt * 1000).toLocaleString('zh-TW', {
             month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
           }) : '';
-          return [time ? `配額 ${time} 重置` : '等待配額重置',
-            retry.native_resume ? '由 CLI 自動繼續' : ''].filter(Boolean).join(' · ');
+          const when = countdown ? `配額 ${countdown} 後重置` : (time ? `配額 ${time} 重置` : '等待配額重置');
+          return [when, retry.native_resume ? '由 CLI 自動繼續' : ''].filter(Boolean).join(' · ');
         }
         case 'scheduled': {
           const seconds = Math.ceil((nextAt * 1000 - now) / 1000);
@@ -5462,7 +5464,7 @@
       const { cat, reason } = attentionDisplay(a);
       const retry = agentRetry(a);
       const retryText = retry ? retryStatusText(a, retry) : '';
-      const errorClass = a.severity === 'error' ? ' error' : '';
+      const errorClass = (a.severity === 'error' || retry?.phase === 'quota_wait') ? ' error' : '';
       const newestClass = opts.newest ? ' newest' : '';
       const reviewClass = cat === 'review' ? ' unread' : '';
       const selected = agentKey(a) === selectedKey ? ' selected' : '';

@@ -3642,6 +3642,9 @@ def agent_severity(row):
         return 'error'
     if 'Interrupted' in reason:
         return 'interrupt'
+    retry = row.get('retry') if isinstance(row.get('retry'), dict) else None
+    if retry and retry.get('phase') == 'quota_wait':
+        return 'error'
     return ''
 
 

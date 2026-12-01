@@ -662,6 +662,11 @@ _AGY_VISIBLE_429 = re.compile(
     r'⚠\ufe0f? Resource exhausted\. Please try again later\. '
     r'Please refer to https://cloud\.google\.com/vertex-ai/generative-ai/docs/error-code-429 for more details\.'
 )
+_AGY_VISIBLE_QUOTA = re.compile(
+    r'⚠\ufe0f? Individual quota reached\. Please upgrade your subscription to increase your limits\. '
+    r'Resets in (?P<reset>(?:\d+h)?(?:\d+m)?(?:\d+s)?)\.'
+)
+_AGY_RESET_IN = re.compile(r'^(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m)?(?:(?P<s>\d+)s)?$')
 _AGY_VISIBLE_ERROR_ID = re.compile(r'Error ID: ([0-9a-fA-F-]{36})-(\d{1,12})')
 _AGY_NATIVE_RETRY = re.compile(r'\bModel unavailable \(attempt \d+/\d+\), retrying in \d+s', re.I)
 _CLAUDE_NATIVE_WAIT = re.compile(
@@ -761,6 +766,17 @@ def _agy_task_id(rows):
     return ''
 
 
+def agy_reset_in_timestamp(label, now=None):
+    """Parse Antigravity's visible ``Resets in 49m37s`` countdown into an epoch."""
+    match = _AGY_RESET_IN.fullmatch(str(label or '').strip())
+    if not match or not any(match.group(part) for part in ('h', 'm', 's')):
+        return None
+    seconds = (int(match['h'] or 0) * 3600 + int(match['m'] or 0) * 60 + int(match['s'] or 0))
+    if seconds <= 0:
+        return None
+    return (time.time() if now is None else now) + seconds
+
+
 def agy_retry_observation(screen, transcript, current=None):
     parts = Path(transcript).parts
     if parts[-3:] != ('.system_generated', 'logs', 'transcript.jsonl') or len(parts) < 4:
@@ -788,6 +804,16 @@ def agy_retry_observation(screen, transcript, current=None):
     if len(body) < 2:
         return result
     match = _AGY_VISIBLE_ERROR_ID.fullmatch(body[-1].strip())
+    quota = _AGY_VISIBLE_QUOTA.fullmatch(body[-2].strip()) if match else None
+    if match and quota:
+        # Individual quota is screen-only in current Antigravity builds: the transcript
+        # keeps the user turn, not an ERROR_MESSAGE, so trust the tip above the composer.
+        return result | {
+            'phase': 'quota_wait', 'failure_id': f'{match[1]}-{match[2]}',
+            'reason': 'agy 個人配額已用盡，等待重置', 'draft': draft, 'ready': draft == '',
+            'can_retry': False, 'native_resume': False,
+            'retry_at': agy_reset_in_timestamp(quota['reset']),
+        }
     error = last.get('error')
     # In the native 1.5.x format the visible final error has the next step
     # number after its last logged API attempt. A mismatch is stale or unknown.

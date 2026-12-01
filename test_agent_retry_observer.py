@@ -13,6 +13,9 @@ ERROR_ID = '16f09016-ed29-4f07-b04b-e2a90cca2377-32'
 AGY_429 = ('⚠ Resource exhausted. Please try again later. Please refer to '
            'https://cloud.google.com/vertex-ai/generative-ai/docs/error-code-429 for more details.')
 AGY_ERROR = 'API error (attempt 8): RESOURCE_EXHAUSTED (code 429): Resource exhausted'
+AGY_QUOTA = ('⚠ Individual quota reached. Please upgrade your subscription to increase your limits. '
+             'Resets in 49m37s.')
+AGY_QUOTA_ID = '1eda8eb8-983b-4c69-bfdf-1369480fd364-486'
 CLAUDE_ERROR = 'API Error: 529 Overloaded'
 CODEX_FOOTER = 'GPT high · /project · Fix a bug\n← for agents · ? for shortcuts'
 CODEX_REPLY = '› Ask Codex to do anything\n\n' + CODEX_FOOTER
@@ -53,6 +56,35 @@ class RetryObserverTests(unittest.TestCase):
         self.assertTrue(result['can_retry'])
         self.assertEqual(result['draft'], '')
         self.assertEqual(observer.agy_screen_model(agy_screen(self.agy_output)), ('Gemini 4 Neon', 'xhigh'))
+
+    def test_agy_individual_quota_wait_uses_latest_visible_reset_countdown(self):
+        # Live Antigravity logs the user turn, but not an ERROR_MESSAGE for individual quota.
+        continue_row = self.agy_user | {
+            'content': '<USER_REQUEST>繼續</USER_REQUEST>', 'step_index': 20,
+        }
+        self.write_rows(self.agy_transcript, self.agy_user, continue_row)
+        stale = ('⚠ Individual quota reached. Please upgrade your subscription to increase your limits. '
+                 'Resets in 2h34m4s.\nError ID: 1eda8eb8-983b-4c69-bfdf-1369480fd364-482')
+        screen = agy_screen(f'{stale}\n{AGY_QUOTA}\nError ID: {AGY_QUOTA_ID}')
+        with patch.object(observer.time, 'time', return_value=1_000_000.0):
+            result = observer.agy_retry_observation(screen, self.agy_transcript)
+        self.assertEqual(result['phase'], 'quota_wait')
+        self.assertEqual(result['failure_id'], AGY_QUOTA_ID)
+        # 「繼續」is a real user turn id in Antigravity; English "continue" is the only skip.
+        self.assertEqual(result['task_id'], '20')
+        self.assertFalse(result.get('can_retry', False))
+        self.assertFalse(result.get('native_resume', False))
+        self.assertEqual(result['retry_at'], 1_000_000.0 + 49 * 60 + 37)
+        self.assertIn('配額', result['reason'])
+        self.assertIn('重置', result['reason'])
+        # A completed planner response means the visible quota text is only scrollback.
+        self.write_rows(
+            self.agy_transcript, self.agy_user, continue_row,
+            {'type': 'PLANNER_RESPONSE', 'source': 'MODEL', 'status': 'DONE', 'step_index': 33},
+        )
+        self.assertEqual(
+            observer.agy_retry_observation(screen, self.agy_transcript)['phase'], 'idle',
+        )
 
     def test_agy_retains_error_while_exact_continue_is_staged_but_blocks_draft(self):
         self.write_rows(self.agy_transcript, self.agy_user, self.agy_error)
