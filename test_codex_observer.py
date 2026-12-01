@@ -621,14 +621,33 @@ class CodexProfileTests(unittest.TestCase):
   )
   self.assertEqual(codex_terminal_footer(footer_2), 2)
   self.assertEqual(codex_terminal_footer(footer_1_ps), 1)
-  # Quoted text above Worked for or during active foreground work must not match.
+  # Quoted text above Worked for must not match.
   quoted = (
    '• Quoted:\n  2 background terminals running · /ps to view · /stop to close\n'
    '  Worked for 1m 10s • 11:20 AM\n\n'
    '› Ask Codex to do anything\n  GPT high · /project · task\n  ← for agents\n'
   )
   self.assertEqual(codex_terminal_footer(quoted), 0)
-  self.assertEqual(codex_terminal_footer('• Working (12s • esc to interrupt)\n' + footer_2), 0)
+  # A real terminal footer still counts when Working appears on another line;
+  # turn_settled (not the footer parser) decides whether parking applies.
+  self.assertEqual(codex_terminal_footer('• Working (12s • esc to interrupt)\n' + footer_2), 2)
+  # New Codex HUD merges Working + background terminals onto one status line.
+  combined = (
+   '• Completed `/root/type2`\n\n'
+   '• Working (31m 17s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close\n'
+   '  └ Tip: Start a fresh idea with /new; the previous session stays in history.\n\n\n'
+   '› Ask Codex to do anything\n\n'
+   '  GPT-6.2-Astra high · /Volumes/vms/proj/example · Task · Main [default]\n'
+   '  ← for agents · ? for shortcuts\n'
+  )
+  self.assertEqual(codex_terminal_footer(combined), 1)
+  bare_working = (
+   '• Working (12s • esc to interrupt)\n\n'
+   '› Ask Codex to do anything\n'
+   '  GPT high · /project · task\n'
+   '  ← for agents · ? for shortcuts\n'
+  )
+  self.assertEqual(codex_terminal_footer(bare_working), 0)
 
   with tempfile.TemporaryDirectory() as directory:
    root = Path(directory)
@@ -774,6 +793,64 @@ class CodexProfileTests(unittest.TestCase):
     row = con.execute('SELECT state, reason, needs_review FROM panes').fetchone()
     self.assertEqual((row['state'], row['reason'], row['needs_review']),
                      ('IDLE', 'Response finished; review needed', 1))
+
+ def test_combined_working_footer_recovers_stale_idle_mapped_codex(self):
+  """Mapped Codex stays RUNNING while the HUD shows Working, even after task_complete.
+
+  Codex 0.17x+ merges `• Working (... esc to interrupt)` onto the background-terminal
+  footer. Lifecycle can remain on the settled IDLE event while the TUI is still busy;
+  screen Working must override that stale IDLE (and empty terminal ledgers).
+  """
+  combined = (
+   '• Completed `/root/type2`\n\n'
+   '• Working (31m 17s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close\n'
+   '  └ Tip: Start a fresh idea with /new; the previous session stays in history.\n\n\n'
+   '› Ask Codex to do anything\n\n'
+   '  GPT-6.2-Astra high · /Volumes/vms/proj/example · Task · Main [default]\n'
+   '  ← for agents · ? for shortcuts\n'
+  )
+  idle_prompt = (
+   '• Completed `/root/type2`\n\n'
+   '› Ask Codex to do anything\n\n'
+   '  GPT-6.2-Astra high · /Volumes/vms/proj/example · Task · Main [default]\n'
+   '  ← for agents · ? for shortcuts\n'
+  )
+  self.assertEqual(codex_terminal_footer(combined), 1)
+  with tempfile.TemporaryDirectory() as directory:
+   root = Path(directory)
+   rollout = root / 'rollout.jsonl'
+   # Settled turn with no live unified_exec session_ids — the live bug's ledger shape.
+   rollout.write_text('\n'.join(json.dumps(r) for r in [
+    {'timestamp': '2026-12-01T13:36:29Z', 'type': 'event_msg',
+     'payload': {'type': 'task_started', 'turn_id': 'turn-stale'}},
+    {'timestamp': '2026-12-01T13:38:17Z', 'type': 'event_msg',
+     'payload': {'type': 'task_complete', 'turn_id': 'turn-stale',
+                 'last_agent_message': 'Done for now.'}},
+   ]) + '\n')
+   self.assertIsNone(parked_codex_terminals(combined, rollout))
+   with patch.object(a, 'STATE', root / 'inbox'), closing(a.db()) as con:
+    key = ('%85717', '28752', 'root', str(rollout))
+    overlays = {}
+    _, previous = read_lifecycle(rollout, 0)
+    self.assertEqual(previous[0][0], 'IDLE')
+    a.record(con, 'sock', '%85717', '28752', 'codex', *previous[0], event_key=previous[2])
+    # User already acknowledged the settled result → badge would be 💤 without the fix.
+    row = dict(con.execute('SELECT * FROM panes').fetchone())
+    a.acknowledge(con, row)
+    self.assertEqual(a.agent_emoji(dict(con.execute('SELECT * FROM panes').fetchone())), '💤')
+    self.assertTrue(sync_attention_overlay(
+     con, 'sock', '%85717', '28752', key, combined, previous, overlays, rollout_path=str(rollout)))
+    busy = dict(con.execute('SELECT * FROM panes').fetchone())
+    self.assertEqual((busy['state'], busy['reason'], busy['needs_review']),
+                     ('RUNNING', 'Working', 0))
+    self.assertEqual(a.agent_emoji(busy), '🏃')
+    # When the Working HUD clears, restore the settled lifecycle IDLE for review.
+    self.assertTrue(sync_attention_overlay(
+     con, 'sock', '%85717', '28752', key, idle_prompt, previous, overlays, rollout_path=str(rollout)))
+    settled = dict(con.execute('SELECT * FROM panes').fetchone())
+    self.assertEqual((settled['state'], settled['needs_review'], settled['event_key']),
+                     ('IDLE', 1, 'turn-stale'))
+    self.assertEqual(a.agent_emoji(settled), '👀')
 
  def test_agy_darwin_transcript_discovery(self):
   import subprocess

@@ -1318,9 +1318,6 @@ def codex_terminal_footer(text):
     lines = text.rstrip().splitlines()
     if approval_screen(text) or queued_questions_screen(text):
         return 0
-    tail = '\n'.join(lines[-18:])
-    if re.search(r'(?:• Working \(|esc to interrupt)', tail):
-        return 0
     prompts = [i for i, line in enumerate(lines) if re.match(r'^\s*›(?:\s|$)', line)]
     if not prompts:
         return 0
@@ -1330,16 +1327,26 @@ def codex_terminal_footer(text):
     after = lines[index + 1:]
     if not any(' · ' in line or '← for agents' in line or '? for shortcuts' in line for line in after):
         return 0
+    # Codex may keep Working on its own line, or merge it onto the terminal footer:
+    # `• Working (... esc to interrupt) · N background terminals running · /ps …`.
+    # A bare Working line is not a parked-terminal signal; turn_settled decides parking.
+    terminal_re = re.compile(
+        r'^(?:• Working \([^)\n]*esc to interrupt\)\s*·\s*)?'
+        r'([1-9]\d*)\s+background terminals? running\s*·\s*/ps to view\s*·\s*/stop to close$'
+    )
+    working_re = re.compile(r'(?:• Working \(|esc to interrupt)', re.I)
     for line in reversed(lines[max(0, index - 6):index]):
         stripped = line.strip()
         if not stripped:
             continue
-        match = re.match(
-            r'^([1-9]\d*)\s+background terminals? running\s*·\s*/ps to view\s*·\s*/stop to close$',
-            stripped,
-        )
+        match = terminal_re.match(stripped)
         if match:
             return int(match[1])
+        if working_re.search(stripped):
+            return 0
+        # Codex tucks a tip under the status line; keep scanning for the footer.
+        if stripped.startswith('└') or stripped.lower().startswith('tip:'):
+            continue
         break
     return 0
 
@@ -1531,6 +1538,14 @@ def sync_attention_overlay(con, sock, pane, pid, key, screen, previous, overlays
         overlays[key] = (state, parked_reason)
         record(con,sock,pane,pid,'codex',state,parked_reason,review,source='observer')
         return True
+    # Mapped sessions used to trust lifecycle alone. Codex can keep showing
+    # `• Working (... esc to interrupt)` (often merged with background terminals)
+    # long after the last task_complete, with an empty unified_exec ledger.
+    # Screen Working must beat that stale IDLE the same way unmapped panes do.
+    if re.search(r'(?:• Working \(|esc to interrupt)', screen, re.I):
+        overlays[key] = ('RUNNING', 'Working')
+        record(con, sock, pane, pid, 'codex', 'RUNNING', 'Working', False, source='observer')
+        return True
     old = overlays.pop(key,None)
     if isinstance(old, str):
         old = ('WAIT', old)
@@ -1546,7 +1561,7 @@ def sync_attention_overlay(con, sock, pane, pid, key, screen, previous, overlays
         elif current['state'] == 'RUNNING' and re.match(r'^Background work: waiting on \d+ terminals?$', cur_reason):
             old = ('RUNNING', cur_reason)
         elif (current['state'] == 'RUNNING'
-              and cur_reason in ('Subagent finished; parent may continue', 'Background work: waiting on subagent')
+              and cur_reason in ('Working', 'Subagent finished; parent may continue', 'Background work: waiting on subagent')
               and previous and previous[0][0] == 'IDLE'
               and re.search(r'^\s*›(?:\s|$)', screen, re.M)
               and not re.search(r'(?:• Working \(|esc to interrupt)', screen)
