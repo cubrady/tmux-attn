@@ -494,7 +494,7 @@ test('review cards show the agent icon without restoring host chips or sheet tar
 
 test('cards map every supported coding agent to its icon and skip non-agent panes', () => {
   const ui = dashboard(() => new Promise(() => {}));
-  const expected = { claude: 'claude', codex: 'codex', pi: 'pi', agent: 'agent', cursor: 'agent', opencode: 'opencode' };
+  const expected = { claude: 'claude', codex: 'codex', pi: 'pi', agent: 'agent', cursor: 'agent', opencode: 'opencode', grok: 'grok' };
   for (const [cli, icon] of Object.entries(expected)) {
     ui.render({ agents: [{ ...agent('', 'RUNNING'), cli }] });
     assert.match(ui.elements.get('list').innerHTML, new RegExp(`class="cli sm ${icon}"[^>]*>.*?src="/icons/${icon}\\.svg"`), cli);

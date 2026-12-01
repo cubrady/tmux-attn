@@ -20,7 +20,7 @@ from attention import (
     STATE, BACKGROUND_WAIT, agent_retry_hook, background_wait, classify, clean_agy_user_text, codex_home,
     codex_root_transcript, codex_transcript_meta, content_to_text, db, live_panes, observe_agent_retry,
     prune_stale_panes, read_transcript, record, resolve_socket, tmux, observer_lock_path, log_observer_error,
-    user_home, user_text_is_noise,
+    grok_tui_command, user_home, user_text_is_noise,
 )
 
 
@@ -69,6 +69,59 @@ def native_codex_pids(pane_pid, table):
             break
         descendants |= more
     return [pid for pid in descendants if is_native_codex_cli(pid, table.get(pid, (0, ''))[1])]
+
+
+def grok_screen(screen, title):
+    lines = screen.rstrip().splitlines()
+    if not lines or not (title == 'grok' or title.endswith(' - grok')):
+        return None
+    footer = lines[-1]
+    if 'Ctrl+.:shortcuts' not in footer or not any(line.lstrip().startswith('│ ❯') for line in lines[-10:]):
+        return None
+    if 'Ctrl+c:cancel' in footer:
+        return 'RUNNING', 'Working', False
+    if any(label in footer for label in ('Enter:send', 'Space:prompt', 'Shift+Tab:mode')):
+        return 'IDLE', 'Waiting for next task', False
+    return None
+
+
+def observe_grok(con, sock, live):
+    # The client can disappear from Grok's registry before its daemon sends SessionEnd.
+    active = con.execute("""SELECT pane,pid,revision,event_key FROM panes
+        WHERE socket=? AND agent='grok' AND state IN ('RUNNING','WAIT') AND last_event_time<?""",
+                         (sock, time.time() - 2)).fetchall()
+    for row in active:
+        pane, pid = row['pane'], row['pid']
+        if live.get((pane, pid), {}).get('command') not in ('sh', 'bash', 'zsh', 'fish', 'dash', 'ksh'):
+            continue
+        with con:
+            con.execute('BEGIN IMMEDIATE')
+            current = con.execute('SELECT revision FROM panes WHERE socket=? AND pane=? AND pid=?',
+                                  (sock, pane, pid)).fetchone()
+            if current and current['revision'] == row['revision']:
+                record(con, sock, pane, pid, 'grok', 'IDLE', 'Agent left foreground; review current work',
+                       True, event_key=row['event_key'], source='observer')
+    for (pane, pid), meta in live.items():
+        if not grok_tui_command(meta.get('command', '')):
+            continue
+        screen = tmux('capture-pane', '-p', '-J', '-t', pane, check=False, sock=sock)
+        state = grok_screen(screen, meta.get('pane_title', ''))
+        if not state:
+            continue
+        with con:
+            con.execute('BEGIN IMMEDIATE')
+            row = con.execute('SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?',
+                              (sock, pane, pid)).fetchone()
+            event_key = ''
+            if row and row['agent'] == 'grok':
+                if row['state'] == state[0] or time.time() - row['last_event_time'] < 2:
+                    continue
+                if row['state'] == 'WAIT' and row['source'] == 'hook' and state[0] == 'RUNNING':
+                    continue
+                event_key = row['event_key']
+                if state[0] == 'IDLE':
+                    state = classify('grok', 'Stop', {})
+            record(con, sock, pane, pid, 'grok', *state, event_key=event_key, source='observer')
 
 
 def native_cursor_pids(pane_pid, table):
@@ -1645,6 +1698,7 @@ def observe():
                 observe_cursor(con,sock,live,table)
                 observe_claude(con,sock,live,table)
                 observe_pi(con,sock,live,table)
+                observe_grok(con,sock,live)
                 observe_agy(con,sock,live,table)
                 observe_codex_unmapped(con,sock,live,table)
                 for mapping in con.execute('SELECT * FROM codex_sessions WHERE socket=?',(sock,)).fetchall():

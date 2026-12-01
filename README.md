@@ -6,7 +6,7 @@
 
 tmux Attention 讓你一眼知道：誰在問你、誰做完還沒看、誰還在跑——在 tmux 底列、手機或另一台電腦的網頁上都一樣。
 
-支援 **Claude Code** · **Codex** · **Cursor CLI** · **Pi** · **OpenCode** · **Antigravity (`agy`)**。
+支援 **Claude Code** · **Codex** · **Cursor CLI** · **Pi** · **OpenCode** · **Grok CLI** · **Antigravity (`agy`)**。
 
 主 repo：[`cubrady/tmux-attn`](https://github.com/cubrady/tmux-attn)。所有更新與 issue 集中在此；舊私人 repo `tmux-attention` 已封存。
 
@@ -123,6 +123,8 @@ curl -fsSL https://raw.githubusercontent.com/cubrady/tmux-attn/main/install.sh |
 
 然後重開／resume agent session（或 Codex `/hooks`、Pi `/reload`；OpenCode 首次安裝後重開 TUI），讓 hooks 掛上。
 
+Grok CLI 使用原生 hooks。安裝器會寫入 `~/.grok/hooks/tmux-attn.json`（支援 `GROK_HOME`）。已開啟的 Grok 可在 `/hooks` 按 `r` 重新載入。tmux-attn 以互動 session 的 PID 對應 pane，追蹤執行、核准、提問、中斷與完成，並保存 hooks 收到的提問與最後回覆。既有 session 也可由畫面辨識執行或閒置。[Grok hooks 官方文件](https://docs.grok.com/build/features/hooks)
+
 OpenCode 使用 TUI plugin，安裝器會寫入
 `~/.config/opencode/plugins/tmux-attention/tui.ts`，只回報在 tmux pane 內執行的
 OpenCode TUI；`opencode run` 等沒有 TUI pane 的模式不會出現在清單。OpenCode
@@ -182,7 +184,7 @@ Then EXACTLY follow printed NEXT STEPS:
   sh ~/.local/share/tmux-attn/install_web_service.sh   # solo defaults loopback; multi uses explicit Tailscale bind
   ~/.local/bin/tmux-attn auth-token   # browser key; never paste into logs or reports
   curl -s http://127.0.0.1:7788/api/health
-  reload hooks (Claude new session | Codex /hooks | Cursor reopen | Pi /reload | OpenCode restart TUI)
+  reload hooks (Claude new session | Codex /hooks | Cursor reopen | Pi /reload | OpenCode restart TUI | Grok /hooks → r)
   verify: ~/.local/bin/tmux-attn status   # expect non-zero counts when an agent is live
 Join uses POST SERVER_URL/api/peers (no SSH). Phone opens server:7788.
 Report: install JSON (status_control_clicks), web health, peers, tmux status line.
@@ -254,7 +256,7 @@ pane 所在主機處理。進階預設可於該主機的 `~/.config/tmux-attn/re
 每台來源主機保存自己的近期紀錄與上次使用的 agent；選擇專案時帶入可用的上次選項，也能切換其他已安裝的 agent。
 「啟動方式」會從該主機的 zsh／bash 啟動歷史與簡單 alias 提供近期候選，保留支援的參數與 profile 設定，並記住專案上次選擇。
 僅辨識已知 agent 的完整啟動指令；複合腳本、臨時 prompt、resume 與管理指令不列入候選。
-可偵測 Codex、Claude Code、Cursor、Pi、OpenCode 與 Antigravity 的 CLI。在所選既有 tmux session 新增 window（分頁）後啟動全新對話，不恢復舊對話。
+可偵測 Codex、Claude Code、Cursor、Pi、OpenCode、Grok 與 Antigravity 的 CLI。在所選既有 tmux session 新增 window（分頁）後啟動全新對話，不恢復舊對話。
 預設選擇有連線使用者的 session；該主機尚無 session 時，需先建立一個 session 才能開新工作。
 Agent 選項旁共用首頁帳號的各週期剩餘用量、取樣時間與快取狀態；沒有資料則顯示「暫無用量」。
 用量統一從首頁服務讀取有效快取（包含 CodexBar 匯出的 quota snapshot），立即回傳後在背景更新。伺服器快取會持久化，重啟後仍可使用；取樣時間保留來源的實際時間。

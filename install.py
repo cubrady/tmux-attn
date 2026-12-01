@@ -3,6 +3,7 @@
 import datetime
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 import shutil
@@ -64,7 +65,11 @@ for data in [alias_data, existing_alias_data]:
     if not isinstance(data, dict) or not isinstance(data.get('aliases'), dict) or not all(isinstance(k,str) and isinstance(v,str) for k,v in data['aliases'].items()):
         raise SystemExit('Project aliases must contain an aliases object with string keys/values.')
 alias_data = existing_alias_data | {'aliases':alias_data['aliases'] | existing_alias_data['aliases']}
-for path in [HOME/'.claude/settings.json', codex_hooks_path, HOME/'.cursor/hooks.json']:
+grok_home = Path(os.environ.get('GROK_HOME') or HOME / '.grok').expanduser()
+if not grok_home.is_absolute():
+    raise SystemExit('GROK_HOME must be an absolute path.')
+grok_hooks_path = grok_home / 'hooks/tmux-attn.json'
+for path in [HOME/'.claude/settings.json', codex_hooks_path, HOME/'.cursor/hooks.json', grok_hooks_path]:
     if path.exists():
         data = json.loads(path.read_text())
         if not isinstance(data, dict) or not isinstance(data.get('hooks', {}), dict):
@@ -105,6 +110,7 @@ paths.append(HOME/'.cursor/hooks.json')
 paths.append(web_index)
 paths.append(opencode_plugin)
 paths.append(agy_hooks_path)
+paths.append(grok_hooks_path)
 paths.extend([
     DEST/'feed_snapshots.py', DEST/'web_security.py', DEST/'peer_transport.py',
     DEST/'web/icons', DEST/'install_web_service.sh',
@@ -226,7 +232,7 @@ def codex_hook_trust_report(hooks_path, config_text, hooks_data, events):
     return missing
 
 
-for agent, path in [('claude', paths[1]), ('codex', paths[2])]:
+for agent, path in [('claude', paths[1]), ('codex', paths[2]), ('grok', grok_hooks_path)]:
     data = json.loads(path.read_text()) if path.exists() else {}
     hooks = data.setdefault('hooks', {})
     # Replace only the previous attention handlers. Preserve unrelated user hooks.
@@ -237,11 +243,16 @@ for agent, path in [('claude', paths[1]), ('codex', paths[2])]:
     events = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Stop', 'SessionEnd', 'SubagentStart', 'SubagentStop']
     if agent == 'claude':
         events += ['Notification', 'StopFailure', 'Elicitation', 'ElicitationResult', 'TeammateIdle', 'PostToolUseFailure']
+    elif agent == 'grok':
+        events = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure',
+                  'Notification', 'Stop', 'StopFailure', 'StopCancelled', 'SessionEnd']
     else:
         events += ['Interrupt']
     for event in events:
         group = {'hooks': [{'type':'command','command':shlex.join([python, str(app), 'event', agent, event])}]}
-        if event == 'Notification':
+        if event == 'Notification' and agent == 'grok':
+            group['matcher'] = 'permission_prompt'
+        elif event == 'Notification':
             group['matcher'] = (
                 'permission_prompt|elicitation_dialog|elicitation_url_dialog|'
                 'agent_needs_input|worker_permission_prompt|agent_completed'
@@ -395,4 +406,5 @@ print(json.dumps({
     'codex_home': str(codex_root),
     'codex_hooks_untrusted': codex_trust_missing,
     'opencode_plugin': str(opencode_plugin),
+    'grok_hooks': str(grok_hooks_path),
 }, indent=2))

@@ -1214,10 +1214,8 @@ def resolve_transcript_path(con, row, meta):
     path = ''
     if 'transcript_path' in row.keys():
         path = row['transcript_path'] or ''
-    # OpenCode reports state and title through its TUI plugin; its storage is not a
-    # transcript this process can parse. Return before a path left by a prior CLI
-    # could win the existence check below.
-    if agent == 'opencode':
+    # These integrations supply previews directly. A cwd match can belong to another CLI.
+    if agent in ('opencode', 'grok'):
         return ''
     if agent == 'pi' and path and Path(path).is_file() and pi_child_transcript(path):
         header = pi_transcript_meta(path) or {}
@@ -1622,6 +1620,13 @@ BACKGROUND_WAIT = 'Background work: waiting on '
 
 
 def classify(agent, event, data):
+    if agent == 'grok':
+        if data.get('subagentType') or (event == 'Stop' and data.get('reason') in ('shutdown', 'channel_closed')):
+            return None
+        if event == 'StopCancelled':
+            event = 'Interrupt'
+        if event == 'PreToolUse' and data.get('tool_name') == 'ask_user_question':
+            return 'WAIT', 'Answer or decision needed'
     if agent == 'cursor':
         event = {
             'sessionStart': 'SessionStart', 'sessionEnd': 'SessionEnd',
@@ -2875,7 +2880,7 @@ def answer_pane_questions(pane, pid, group, answers, sock=None):
         PANE_INPUT_LOCK.release()
 
 
-def hook_target():
+def hook_target(origin_pid=None):
     # Codex may construct a hook environment from an older shell snapshot.
     # Prefer the live process tree over TMUX_PANE (which can be stale).
     process = subprocess.run(['ps','-axo','pid=,ppid='],capture_output=True,text=True,timeout=3)
@@ -2888,7 +2893,7 @@ def hook_target():
             parents[pid] = ppid
             children.setdefault(ppid, []).append(pid)
     ancestors = []
-    pid = os.getpid()
+    pid = origin_pid if origin_pid is not None else os.getpid()
     while pid > 1 and pid not in ancestors:
         ancestors.append(pid)
         pid = parents.get(pid, 0)
@@ -2926,7 +2931,7 @@ def hook_target():
                 if current in seen:
                     continue
                 seen.add(current)
-                if current == os.getpid() or current in ancestor_set:
+                if current in ancestor_set:
                     matches.append((len(seen), candidate, pane_id, str(pane_pid)))
                     break
                 stack.extend(children.get(current, ()))
@@ -3031,10 +3036,82 @@ def remember_hints(con, sock, pane, pid, hints, session_key='', agent='opencode'
                     (*hints.values(), sock, pane, pid))
 
 
+def grok_hook_target(session_id):
+    """Daemon hooks can be detached from the TUI. Route by the registered foreground client."""
+    if not session_id:
+        return None
+    home = Path(os.environ.get('GROK_HOME') or Path.home() / '.grok').expanduser()
+    try:
+        sessions = json.loads((home / 'active_sessions.json').read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(sessions, list):
+        return None
+    rows = [s for s in sessions if isinstance(s, dict)]
+    pids = [s.get('pid') for s in rows if s.get('session_id') == session_id]
+    if len(pids) != 1 or type(pids[0]) is not int or pids[0] <= 1:
+        return None
+    pid = pids[0]
+    if sum(s.get('pid') == pid for s in rows) != 1:
+        return None
+    result = subprocess.run(['ps', '-p', str(pid), '-o', 'pgid=,tpgid=,args='],
+                            capture_output=True, text=True, timeout=3)
+    fields = result.stdout.split()
+    if (len(fields) < 3 or fields[0] != fields[1] or Path(fields[2]).name != 'grok'
+            or any(arg.split('=')[0] in ('-p', '--single', '--prompt-file', '--prompt-json') for arg in fields[3:])
+            or (len(fields) > 3 and fields[3] in ('agent', 'agent-host', 'ah'))):
+        return None
+    return hook_target(pid)
+
+
+def grok_event(event, data):
+    session_id = clean(data.get('sessionId') or data.get('session_id') or '', 200)
+    prompt_id = clean(data.get('promptId') or '', 200)
+    data = dict(data, tool_name=data.get('toolName') or data.get('tool_name') or '',
+                notification_type=data.get('notificationType') or data.get('notification_type'),
+                last_assistant_message=data.get('lastAssistantMessage') or data.get('last_assistant_message'))
+    state = classify('grok', event, data)
+    target = grok_hook_target(session_id) if state else None
+    if not target:
+        return
+    with closing(db()) as con:
+        con.execute('BEGIN IMMEDIATE')
+        row = con.execute('SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', target).fetchone()
+        old_key = row['event_key'] if row and row['agent'] == 'grok' else ''
+        old_session, _, old_prompt = (old_key or '').partition('/')
+        changed = bool(old_session and old_session != session_id)
+        if row and row['agent'] == 'grok' and not changed:
+            if event == 'SessionStart' and row['reason'] != 'Agent exited':
+                return
+            if event == 'SessionEnd':
+                if row['state'] == 'IDLE' and row['needs_review']:
+                    return
+                if row['state'] in ('WAIT', 'RUNNING'):
+                    state = ('IDLE', 'Agent exited; review current work', True)
+            if event in ('Stop', 'StopFailure', 'StopCancelled') and old_prompt and prompt_id and prompt_id != old_prompt:
+                return
+        if not prompt_id and not changed and event != 'UserPromptSubmit':
+            prompt_id = old_prompt
+        revision = record(con, *target, 'grok', *state, event_key=session_id + '/' + prompt_id,
+                          replace_identity=changed, clear_source=changed)
+        if event == 'UserPromptSubmit':
+            remember_preview(con, *target, user=hook_user_text(data), expected_revision=revision)
+        elif event in ('Stop', 'StopCancelled', 'StopFailure') and data['last_assistant_message']:
+            remember_preview(con, *target, agent=data['last_assistant_message'], expected_revision=revision)
+
+
 def event_command(agent, event):
     # Hooks must never approve, block or fail the agent's own work.
     try:
         data = json.load(sys.stdin)
+        # Grok also imports Claude and Cursor hooks. Only its native hooks own this session.
+        if agent in ('claude', 'cursor') and os.environ.get('GROK_HOOK_EVENT') and os.environ.get('GROK_SESSION_ID'):
+            print('{}')
+            return
+        if agent == 'grok':
+            grok_event(event, data)
+            print('{}')
+            return
         # Cursor imports Claude hooks; retain the identity of the actual caller.
         if agent == 'claude' and (os.environ.get('CURSOR_VERSION') or data.get('cursor_version')):
             agent = 'cursor'
@@ -3182,9 +3259,9 @@ def live_panes(sock=None):
 SESSION_TITLE_CHARS = 80
 # Agents write their session title into the tmux pane title: Claude Code as "<glyph> title",
 # Codex as "title | project". Anything else here is a shell prompt or a default placeholder.
-GENERIC_PANE_TITLES = {'claude code', 'claude', 'codex', 'opencode', 'cursor', 'cursor agent', 'agent', 'pi', 'pi-bolt', 'pi-bin', 'pi-agent', 'π', 'agy', 'antigravity', 'antigravity cli', 'zsh', 'bash', 'fish', 'sh', 'tmux', 'new session'}
+GENERIC_PANE_TITLES = {'claude code', 'claude', 'codex', 'opencode', 'grok', 'cursor', 'cursor agent', 'agent', 'pi', 'pi-bolt', 'pi-bin', 'pi-agent', 'π', 'agy', 'antigravity', 'antigravity cli', 'zsh', 'bash', 'fish', 'sh', 'tmux', 'new session'}
 CLI_TITLE_COMMANDS = {'claude', 'claude-code', 'codex', 'agent', 'cursor', 'opencode',
-                      'pi', 'pi-bolt', 'pi-bin', 'pi-agent', 'agy', 'antigravity', 'antigravity-cli'}
+                      'pi', 'pi-bolt', 'pi-bin', 'pi-agent', 'agy', 'antigravity', 'antigravity-cli', 'grok'}
 
 
 def cli_launch_title(title):
@@ -3197,11 +3274,18 @@ def cli_launch_title(title):
                 and (len(argv) == 1 or argv[1].startswith('-')))
 
 
+def grok_tui_command(command):
+    # tmux may display the truncated basename of Grok's versioned agent-host binary.
+    return command == 'grok' or bool(re.fullmatch(r'agent-host(?:-[\d.]+)?', command or ''))
+
+
 def pane_session_title(raw, path='', command='', hint=''):
     hinted = clean(hint).strip()
     if hinted and hinted.lower() not in GENERIC_PANE_TITLES and not cli_launch_title(hinted):
         return hinted[:SESSION_TITLE_CHARS]
     title = clean(raw).strip()
+    if grok_tui_command(command) and title.endswith(' - grok'):
+        title = re.sub(r'^[\u2800-\u28ff]\s+-\s+.*?(?:\s+-\s+|$)', '', title.removesuffix(' - grok'))
     title = re.sub(r'^[^\w]+\s+', '', title)  # status glyph or spinner frame
     title = re.sub(r'^(?:pi(?:-bolt)?|π)\s+-\s+', '', title, flags=re.I).strip()
     project = Path(path).name if path else ''
@@ -3555,7 +3639,7 @@ def agent_severity(row):
     return ''
 
 
-KNOWN_CLI_ICONS = ('claude', 'codex', 'agent', 'pi', 'opencode', 'agy')
+KNOWN_CLI_ICONS = ('claude', 'codex', 'agent', 'pi', 'opencode', 'agy', 'grok')
 
 
 def cli_label(agent):
@@ -6111,9 +6195,8 @@ def pane_handoff(con, row):
         text = row['preview_agent']
     else:
         return empty
-    # OpenCode has no transcript this process can own; its completed response is
-    # the hook cache itself. Skip stale transcript/codex paths left by a prior CLI.
-    if row.get('agent') == 'opencode':
+    # These integrations capture the completed response directly from an event.
+    if row.get('agent') in ('opencode', 'grok'):
         return {'revision': row['revision'], 'source': 'completed response', **extract_decision_inbox(text)}
     # Check every cache against its owned source, even a short, fresh hook cache.
     # Never discover by cwd here, and read only one bounded tail window.
@@ -7506,6 +7589,7 @@ WORK_AGENTS = {
     'pi': ('Pi', ('pi', 'pi-bolt', 'pi-bin', 'pi-agent')),
     'opencode': ('OpenCode', ('opencode',)),
     'agy': ('Antigravity', ('agy', 'antigravity', 'antigravity-cli')),
+    'grok': ('Grok CLI', ('grok',)),
 }
 _WORK_DISCOVERY = {}
 _WORK_LOCK = threading.RLock()
@@ -7542,7 +7626,7 @@ def remember_work_projects(rows):
         sys.stderr.write(f'work history: {type(exc).__name__}\n')
 
 
-WORK_PROFILE_ENV = {'CODEX_HOME': 'codex', 'CLAUDE_CONFIG_DIR': 'claude', 'PI_CODING_AGENT_DIR': 'pi'}
+WORK_PROFILE_ENV = {'CODEX_HOME': 'codex', 'CLAUDE_CONFIG_DIR': 'claude', 'PI_CODING_AGENT_DIR': 'pi', 'GROK_HOME': 'grok'}
 WORK_HISTORY_BYTES = 1024 * 1024
 WORK_LAUNCH_FLAGS = {
     'codex': ({'--full-auto', '--no-alt-screen', '--oss', '--search',
@@ -7563,6 +7647,7 @@ WORK_LAUNCH_FLAGS = {
                             '--thinking': {'off', 'minimal', 'low', 'medium', 'high', 'xhigh'}}),
     'opencode': ({'--print-logs'}, {'--model': None, '-m': None, '--agent': None}),
     'agy': ({'--dangerously-skip-permissions'}, {'--model': None}),
+    'grok': ({'--always-approve', '--no-alt-screen'}, {'--model': None, '-m': None, '--reasoning-effort': None}),
 }
 
 

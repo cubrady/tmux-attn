@@ -29,6 +29,11 @@ class InstallTmuxCompatibilityTests(unittest.TestCase):
             opencode_plugin.parent.mkdir(parents=True)
             prior_opencode_plugin = 'export default "prior plugin"\n'
             opencode_plugin.write_text(prior_opencode_plugin)
+            grok_home = base / 'grok profile'
+            grok_hooks = grok_home / 'hooks/tmux-attn.json'
+            grok_hooks.parent.mkdir(parents=True)
+            prior_grok = '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}'
+            grok_hooks.write_text(prior_grok)
             # Invalid TOML proves the default profile is never read for this installation.
             default_config = 'default profile must not be read\n'
             (default / 'config.toml').write_text(default_config)
@@ -45,7 +50,7 @@ class InstallTmuxCompatibilityTests(unittest.TestCase):
             shim.write_text(f'#!{sys.executable}\nimport os, sys\nos.execv({command[0]!r}, {command!r} + sys.argv[1:])\n')
             shim.chmod(0o755)
             env = os.environ | {
-                'HOME': str(home), 'CODEX_HOME': str(profile),
+                'HOME': str(home), 'CODEX_HOME': str(profile), 'GROK_HOME': str(grok_home),
                 'PATH': str(bin_dir) + os.pathsep + os.environ['PATH'],
             }
             for key in ('TMUX', 'TMUX_PANE', 'TMUX_ATTN_STATE_DIR'):
@@ -58,6 +63,11 @@ class InstallTmuxCompatibilityTests(unittest.TestCase):
                 )
                 installed = json.loads(result.stdout)
                 self.assertEqual(installed['codex_home'], str(profile))
+                self.assertEqual(installed['grok_hooks'], str(grok_hooks))
+                grok = json.loads(grok_hooks.read_text())['hooks']
+                self.assertEqual(grok['Notification'][0]['matcher'], 'permission_prompt')
+                self.assertIn('event grok StopCancelled', grok['StopCancelled'][0]['hooks'][0]['command'])
+                self.assertEqual(grok['Stop'][0]['hooks'][0]['command'], 'echo hi')
                 config = tomllib.loads((profile / 'config.toml').read_text())
                 self.assertTrue(config['features']['hooks'])
                 self.assertEqual(config['hooks']['state'], {'keep': {'trusted': True}})
@@ -90,6 +100,7 @@ class InstallTmuxCompatibilityTests(unittest.TestCase):
                 self.assertEqual(opencode_plugin.read_text(), prior_opencode_plugin)
                 self.assertEqual((default / 'config.toml').read_text(), default_config)
                 self.assertFalse((base / 'another profile').exists())
+                self.assertEqual(grok_hooks.read_text(), prior_grok)
             finally:
                 subprocess.run(command + ['kill-server'], capture_output=True)
 
