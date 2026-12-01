@@ -1406,6 +1406,26 @@
       overflow-wrap: anywhere;
     }
     .card.error .reason { color: var(--danger); font-weight: 500; }
+    .quick-replies {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .quick-reply {
+      min-height: 32px;
+      padding: 4px 10px;
+      border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line));
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--danger-bg) 70%, var(--card));
+      color: var(--danger);
+      font: inherit;
+      font-size: 0.78rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      cursor: pointer;
+    }
+    .quick-reply:disabled { opacity: 0.55; cursor: default; }
+    .quick-reply:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .card-tasks {
       margin-top: 8px;
       padding: 6px 9px;
@@ -3143,6 +3163,8 @@
             title="由 tmux-attn 自動送出 continue">自動續跑 · 關閉</button>
           <button type="button" id="sheet-retry-pause" hidden>暫停</button>
           <button type="button" id="sheet-retry-continue" hidden>現在繼續</button>
+          <button type="button" id="sheet-quick-continue" class="quick-reply" hidden
+            title="貼上 continue 並送出">continue</button>
         </div>
         <span class="sheet-retry-message" id="sheet-retry-message" role="status"></span>
       </section>
@@ -5312,6 +5334,16 @@
           return '';
       }
     }
+    function wantsContinueQuickReply(retry) {
+      return Boolean(retry && retry.phase === 'quota_wait');
+    }
+    function continueQuickReplyHtml(agent, retry) {
+      if (!wantsContinueQuickReply(retry)) return '';
+      const key = agentKey(agent);
+      const busy = quickReplyBusy.has(key);
+      return `<button type="button" class="quick-reply" data-quick-reply="continue" data-key="${escapeHtml(key)}" aria-label="送出 continue"${
+        busy ? ' disabled' : ''} title="貼上 continue 並送出">${busy ? '送出中…' : 'continue'}</button>`;
+    }
     function renderSheetRetry(agent) {
       const section = document.getElementById('sheet-retry');
       const retry = agent && agentRetry(agent);
@@ -5322,6 +5354,7 @@
       const toggle = document.getElementById('sheet-retry-toggle');
       const pause = document.getElementById('sheet-retry-pause');
       const resume = document.getElementById('sheet-retry-continue');
+      const quick = document.getElementById('sheet-quick-continue');
       toggle.hidden = retry.can_enable === false && !retry.enabled;
       toggle.disabled = disabled;
       toggle.setAttribute('aria-pressed', String(retry.enabled));
@@ -5330,9 +5363,13 @@
       pause.disabled = disabled;
       resume.hidden = retry.can_continue !== true;
       resume.disabled = disabled;
+      const showQuick = wantsContinueQuickReply(retry);
+      quick.hidden = !showQuick;
+      quick.disabled = disabled || quickReplyBusy.has(agentKey(agent));
+      setText(quick, quickReplyBusy.has(agentKey(agent)) ? '送出中…' : 'continue');
       const status = retryStatusText(agent, retry) || (stale ? '續跑狀態未更新' : '');
       setText(document.getElementById('sheet-retry-state'), status);
-      section.hidden = !status && toggle.hidden && pause.hidden && resume.hidden;
+      section.hidden = !status && toggle.hidden && pause.hidden && resume.hidden && quick.hidden;
     }
     function setRetryMessage(message, bad = false) {
       const feedback = document.getElementById('sheet-retry-message');
@@ -5506,6 +5543,7 @@
         ${killNote}
         ${retryText ? `<div class="reason" data-retry-key="${escapeHtml(key)}">${escapeHtml(retryText)}</div>`
           : (showReason ? `<div class="reason">${escapeHtml(reason)}</div>` : '')}
+        ${wantsContinueQuickReply(retry) ? `<div class="quick-replies">${continueQuickReplyHtml(a, retry)}</div>` : ''}
         ${cardTasksHtml(a.tasks)}
         ${cat === 'shell' ? shellPreviewHtml(a) + shellInputHtml(a) : cardPreviewHtml(a.preview, a)}
       </article>`;
@@ -5515,6 +5553,7 @@
     // A send is acknowledged on the card at once; the agent's own state arrives with the next poll.
     const SENT_TAG_MS = 8000;
     const sentAt = new Map();
+    const quickReplyBusy = new Set();
     function sentRecently(key) {
       const at = sentAt.get(key);
       return at !== undefined && Date.now() - at < SENT_TAG_MS;
@@ -5540,6 +5579,7 @@
       const refocus = active && el.contains(active)
         ? (active.closest('[data-kill]') ? '[data-kill]'
           : active.closest('[data-later]') ? '[data-later]'
+          : active.closest('[data-quick-reply]') ? '[data-quick-reply]'
           : active.closest('[data-shell-toggle]') ? '[data-shell-toggle]'
           : active.closest('[data-shell-field]') ? '[data-shell-field]'
           : '.card-open') : '';
@@ -6728,10 +6768,56 @@
       document.querySelector('#agent-filters [data-agent-filter=""]')?.focus();
       jumpToGroup('wait');
     });
+    async function sendContinueQuickReply(agent, { fromSheet = false } = {}) {
+      const retry = agent && agentRetry(agent);
+      if (!agent || !wantsContinueQuickReply(retry) || retryHostStale(agent)) return;
+      const key = agentKey(agent);
+      if (quickReplyBusy.has(key) || !canKill(agent)) return;
+      const draftToken = sheetDraftToken;
+      quickReplyBusy.add(key);
+      replaceCard(key);
+      if (fromSheet && sheetOpen && selectedKey === key) {
+        setRetryMessage('送出 continue…');
+        renderSheetRetry(agent);
+      }
+      try {
+        const res = await fetch('/api/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            host: agent.host || '', pane: agent.pane, pid: String(agent.pid),
+            text: 'continue', submit: true, images: [],
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        sentAt.set(key, Date.now());
+        if (fromSheet && sheetOpen && selectedKey === key && sheetDraftToken === draftToken) {
+          setRetryMessage('已送出 continue');
+        }
+        refresh();
+        setTimeout(refresh, 1500);
+      } catch (error) {
+        if (fromSheet && sheetOpen && selectedKey === key && sheetDraftToken === draftToken) {
+          setRetryMessage('送出 continue 失敗：' + error.message, true);
+        }
+      } finally {
+        quickReplyBusy.delete(key);
+        replaceCard(key);
+        if (sheetOpen && selectedKey === key) {
+          renderSheetRetry(latestAgents.find(row => agentKey(row) === key));
+        }
+      }
+    }
     document.getElementById('list').addEventListener('click', (event) => {
       const card = event.target.closest('.card[data-key]');
       if (!card) return;
       if (event.target.closest('[data-kill]')) return onCardKill(card.dataset.key);
+      if (event.target.closest('[data-quick-reply]')) {
+        const agent = latestAgents.find(a => agentKey(a) === card.dataset.key);
+        return agent ? sendContinueQuickReply(agent) : undefined;
+      }
       if (event.target.closest('[data-shell-input]')) return;
       const agent = latestAgents.find(a => agentKey(a) === card.dataset.key);
       if (!agent) return;
@@ -6792,6 +6878,10 @@
     document.getElementById('sheet-retry-toggle').addEventListener('click', () => changeRetry('toggle'));
     document.getElementById('sheet-retry-pause').addEventListener('click', () => changeRetry('pause'));
     document.getElementById('sheet-retry-continue').addEventListener('click', () => changeRetry('continue'));
+    document.getElementById('sheet-quick-continue').addEventListener('click', () => {
+      const agent = latestAgents.find(row => row.tracked && agentKey(row) === selectedKey);
+      return agent ? sendContinueQuickReply(agent, { fromSheet: true }) : undefined;
+    });
     document.getElementById('sheet-refresh').addEventListener('click', () => {
       const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
       if (!sheetOpen || !agent) return;

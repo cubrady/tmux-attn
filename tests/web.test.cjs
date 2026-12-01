@@ -2614,7 +2614,8 @@ function killSetup({ kill, names = ['demo'] } = {}) {
   const keyOf = i => ui.context.agentKey(agents[i]);
   const tap = (i = 0, onKill = true) => ui.elements.get('list').listeners.click({
     target: { closest: selector => (selector === '[data-kill]' ? (onKill ? {} : null)
-      : selector === '[data-later]' || selector === '[data-shell-input]' ? null : { dataset: { key: keyOf(i) } }) },
+      : selector === '[data-later]' || selector === '[data-quick-reply]' || selector === '[data-shell-input]'
+        ? null : { dataset: { key: keyOf(i) } }) },
   });
   const list = () => { ui.render({ agents }); return ui.elements.get('list').innerHTML; };
   const advance = ms => {
@@ -5438,11 +5439,43 @@ test('retry reasons distinguish native actions, exhaustion, manual handoff and o
   ui.open(blocked);
   assert.equal(ui.elements.get('sheet-retry-toggle').hidden, true);
   assert.equal(ui.elements.get('sheet-retry-continue').hidden, true);
+  assert.equal(ui.elements.get('sheet-quick-continue').hidden, true);
   assert.equal(ui.elements.get('sheet-retry-state').textContent, '暫時性錯誤 · 等待接手');
   const legacy = { ...blocked, retry: undefined };
   ui.render({ agents: [legacy] });
   assert.equal(ui.elements.get('sheet-retry').hidden, true);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /data-retry-key/);
+});
+
+test('quota_wait offers a continue quick reply on the card and in the sheet', async () => {
+  const sends = [];
+  const ui = dashboard(async (url, options) => {
+    if (url === '/api/send') {
+      sends.push(JSON.parse(options.body));
+      return jsonReply({ ok: true });
+    }
+    return jsonReply({ ok: true });
+  });
+  const current = retryAgent({
+    phase: 'quota_wait', enabled: false, can_continue: false, native_resume: false,
+    next_at: Math.floor(Date.now() / 1000) + 3000, reason: 'agy 個人配額已用盡，等待重置',
+  });
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [current] });
+  assert.match(ui.elements.get('list').innerHTML, /data-quick-reply="continue"/);
+  assert.match(ui.elements.get('list').innerHTML, />continue</);
+  ui.open(current);
+  assert.equal(ui.elements.get('sheet-quick-continue').hidden, false);
+  assert.equal(ui.elements.get('sheet-retry-continue').hidden, true);
+  await ui.elements.get('sheet-quick-continue').listeners.click();
+  await settle();
+  assert.deepEqual(sends, [{
+    host: 'lab', pane: '%1', pid: '123', text: 'continue', submit: true, images: [],
+  }]);
+  assert.equal(ui.elements.get('sheet-retry-message').textContent, '已送出 continue');
+  // Temporary non-quota failures do not get the continue chip.
+  const available = retryAgent({ phase: 'available', enabled: false, can_continue: false });
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [available] });
+  assert.doesNotMatch(ui.elements.get('list').innerHTML, /data-quick-reply/);
 });
 
 test('retry controls use the returned revision and dispatch exactly one request per action', async () => {
