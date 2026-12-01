@@ -2151,6 +2151,74 @@ class ClaudeSessionResetTests(unittest.TestCase):
         }]}, 'peer')
         self.assertEqual(tagged[0]['preview'], {'users': [], 'agent': '', 'lines': ['  alert', 'ok']})
 
+    def test_known_agent_command_is_interactive_not_shell(self):
+        self.assertEqual(a.known_agent_from_command('codex'), 'codex')
+        self.assertEqual(a.known_agent_from_command('agent'), 'cursor')
+        self.assertEqual(a.known_agent_from_command('agent-host-2.0.'), 'grok')
+        self.assertEqual(a.known_agent_from_command('zsh'), '')
+        self.assertEqual(a.known_agent_from_command('python'), '')
+        live = {
+            ('%1', '11'): {
+                'pane': '%1', 'pid': '11', 'session': 'work', 'window': 'codex', 'window_id': '@1',
+                'window_index': 5, 'pane_index': 0, 'path': '/proj/awesome-studio',
+                'command': 'codex', 'pane_title': 'codex awesome-studio',
+            },
+            ('%2', '22'): {
+                'pane': '%2', 'pid': '22', 'session': 'work', 'window': 'shell', 'window_id': '@2',
+                'window_index': 6, 'pane_index': 0, 'path': '/proj/shell-only', 'command': 'zsh',
+            },
+        }
+        with patch.object(a, 'load_project_aliases', return_value={}), \
+                patch.object(a, 'git_workdir_info', return_value={'repo': '', 'branch': '', 'dirty': False}), \
+                patch.object(a, 'shell_pane_preview', return_value={'users': [], 'agent': '', 'lines': ['$']}):
+            payload = a.agents_payload(self.con, 'socket', live, now=time.time() + 3)
+        by_pane = {row['pane']: row for row in payload['agents']}
+        codex = by_pane['%1']
+        shell = by_pane['%2']
+        self.assertEqual(
+            (codex['tracked'], codex['state'], codex['category'], codex['agent'], codex['cli'], codex['source']),
+            (True, 'IDLE', 'idle', 'codex', 'codex', 'command'),
+        )
+        self.assertNotEqual(codex['category'], 'shell')
+        self.assertEqual(codex['preview'], {'users': [], 'agent': ''})
+        self.assertEqual(
+            (shell['tracked'], shell['state'], shell['category'], shell['source']),
+            (False, 'SHELL', 'shell', 'shell'),
+        )
+        self.assertEqual(payload['summary']['tracked'], 1)
+        self.assertEqual(payload['summary']['untracked'], 1)
+        self.assertEqual(payload['summary']['idle'], 1)
+        # Older peers that still publish shell for a known agent CLI are promoted on ingest.
+        tagged, summary = a.tag_host({'agents': [{
+            'pane': '%9', 'pid': '99', 'tracked': False, 'state': 'SHELL', 'command': 'codex',
+            'cli': 'codex', 'path': '/proj/demo', 'pane_title': 'demo task | demo',
+            'preview': {'users': [], 'agent': '', 'lines': ['codex']},
+        }, {
+            # Partial peer payload: only cli remains.
+            'pane': '%8', 'pid': '88', 'tracked': False, 'state': 'SHELL', 'cli': 'claude',
+            'preview': {'users': [], 'agent': '', 'lines': ['claude']},
+        }]}, 'peer')
+        by_pane = {row['pane']: row for row in tagged}
+        self.assertEqual(
+            (by_pane['%9']['tracked'], by_pane['%9']['state'], by_pane['%9']['category'],
+             by_pane['%9']['agent'], by_pane['%9']['source'], by_pane['%9']['title']),
+            (True, 'IDLE', 'idle', 'codex', 'command', 'demo task'),
+        )
+        self.assertEqual(by_pane['%9']['preview'], {'users': [], 'agent': ''})
+        self.assertEqual(
+            (by_pane['%8']['tracked'], by_pane['%8']['agent'], by_pane['%8']['cli'], by_pane['%8']['category']),
+            (True, 'claude', 'claude', 'idle'),
+        )
+        self.assertEqual(summary['tracked'], 2)
+        self.assertEqual(summary['untracked'], 0)
+        with patch.object(a, 'live_panes', return_value=live), \
+                patch.object(a, 'resolve_socket', return_value='socket'):
+            preview, err = a.local_preview_for_pane(self.con, '%1', '11', snapshot=True)
+        self.assertIsNone(err)
+        self.assertEqual(preview['preview'], {'users': [], 'agent': ''})
+        self.assertEqual(preview['revision'], 0)
+        self.assertFalse(preview['viewable'])
+
 
 class OpenCodePluginTests(unittest.TestCase):
     def test_tui_plugin_reports_the_expected_events_with_installer_placeholders(self):

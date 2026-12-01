@@ -1512,6 +1512,12 @@ def local_preview_for_pane(con, pane, pid, limit=PREVIEW_CHARS_FULL, snapshot=Fa
         (sock, pane, pid),
     ).fetchone()
     if not row:
+        # Foreground agent CLI is interactive before the first hook; sheet opens empty.
+        if known_agent_from_command(meta.get('command') or ''):
+            empty = {'users': [], 'agent': ''}
+            if snapshot:
+                return {'preview': empty, 'revision': 0, 'viewable': False, 'questions': []}, None
+            return empty, None
         return None, 'pane is not tracked'
     item = dict(row) | meta
     if snapshot:
@@ -3655,28 +3661,40 @@ def cli_label(agent):
     }.get(key, key or 'unknown')
 
 
-def command_cli(command):
-    """Map tmux pane_current_command to a display cli label when possible."""
+def known_agent_from_command(command):
+    """Canonical agent id when pane_current_command is a known agent CLI, else ''."""
     raw = clean(command).strip()
     if not raw:
-        return 'shell'
+        return ''
+    if grok_tui_command(raw):
+        return 'grok'
     key = Path(raw).name.lower()
-    if key in ('claude', 'claude-code'):
-        return 'claude'
-    if key in ('codex',):
-        return 'codex'
-    if key in ('agent', 'cursor'):
-        return 'agent'
-    if key in ('pi', 'pi-bolt', 'pi-bin', 'pi-agent'):
-        return 'pi'
-    if key in ('opencode',):
-        return 'opencode'
-    if key in ('agy', 'antigravity', 'antigravity-cli'):
-        return 'agy'
+    mapping = {
+        'claude': 'claude', 'claude-code': 'claude',
+        'codex': 'codex',
+        'agent': 'cursor', 'cursor': 'cursor',
+        'pi': 'pi', 'pi-bolt': 'pi', 'pi-bin': 'pi', 'pi-agent': 'pi',
+        'opencode': 'opencode',
+        'agy': 'agy', 'antigravity': 'agy', 'antigravity-cli': 'agy',
+        'grok': 'grok',
+    }
+    if key in mapping:
+        return mapping[key]
     # Claude Code sometimes surfaces as a version-looking binary name.
     if key.replace('.', '').isdigit() and key.count('.') >= 2:
         return 'claude'
-    return key[:24]
+    return ''
+
+
+def command_cli(command):
+    """Map tmux pane_current_command to a display cli label when possible."""
+    agent = known_agent_from_command(command)
+    if agent:
+        return cli_label(agent)
+    raw = clean(command).strip()
+    if not raw:
+        return 'shell'
+    return Path(raw).name.lower()[:24]
 
 
 def agent_sort_key(row):
@@ -3857,6 +3875,28 @@ def tag_host(payload, host):
         # Older peers can mistake a shell's launch command for a session title.
         if cli_launch_title(clean(item.get('title')).strip()):
             item['title'] = ''
+        if not item.get('tracked', True) or item.get('state') == 'SHELL':
+            command = item.get('command') or ''
+            agent_name = known_agent_from_command(command) or known_agent_from_command(item.get('cli') or '')
+            if agent_name:
+                # Promote legacy shell cards for known agent CLIs into interactive mode.
+                item['tracked'] = True
+                item['agent'] = agent_name
+                item['cli'] = cli_label(agent_name)
+                item['state'] = 'IDLE'
+                item['needs_review'] = False
+                item['unread'] = False
+                item['reviewed'] = False
+                item['revision'] = int(item['revision']) if isinstance(item.get('revision'), int) else 0
+                item['acknowledged'] = int(item['acknowledged']) if isinstance(item.get('acknowledged'), int) else 0
+                item['background_wait'] = False
+                item['source'] = 'command'
+                item['reason'] = '已啟動 · 等待狀態事件'
+                item['title'] = pane_session_title(
+                    item.get('pane_title') or item.get('title'), item.get('path', ''), command or agent_name)
+                item['preview'] = {'users': [], 'agent': ''}
+            else:
+                item['preview'] = sanitized_shell_preview(item.get('preview'))
         item['category'] = attention_category(item)
         item['emoji'] = agent_emoji(item)
         safe = sanitized_handoff(item)
@@ -3868,8 +3908,6 @@ def tag_host(payload, host):
         item.pop('tasks', None)
         if safe_tasks is not None:
             item['tasks'] = safe_tasks
-        if not item.get('tracked', True) or item.get('state') == 'SHELL':
-            item['preview'] = sanitized_shell_preview(item.get('preview'))
         agents.append(item)
     # Reclassify older peers too; their summary may still count viewed results as review.
     return agents, attention_summary(agents)
@@ -6307,9 +6345,10 @@ def agents_payload(con, sock=None, live=None, now=None):
         if key in tracked_keys:
             continue
         command = meta.get('command') or ''
-        cli = command_cli(command)
+        agent_name = known_agent_from_command(command)
         env = git_workdir_info(meta.get('path', ''))
-        agents.append({
+        project = labels.get(meta['path'], Path(meta['path']).name if meta.get('path') else '')
+        base = {
             'pane': meta['pane'],
             'pid': meta['pid'],
             'session': meta['session'],
@@ -6317,29 +6356,54 @@ def agents_payload(con, sock=None, live=None, now=None):
             'window_id': meta.get('window_id', ''),
             'window_index': meta.get('window_index'),
             'pane_index': meta.get('pane_index'),
-            'agent': '',
-            'cli': cli,
             'model': '',
             'model_label': '',
             'effort': '',
             'command': command,
-            'tracked': False,
-            'project': labels.get(meta['path'], Path(meta['path']).name if meta.get('path') else ''),
+            'project': project,
             'path': meta.get('path', ''),
             'repo': env['repo'],
             'project_technology': project_technology(meta.get('path', '')),
             'branch': env['branch'],
             'dirty': bool(env['dirty']),
+            'pending': False,
+            'severity': '',
+            'updated': 0,
+            'age': '',
+        }
+        if agent_name:
+            # Known agent CLI is interactive even before the first hook event lands.
+            row = base | {
+                'agent': agent_name,
+                'cli': cli_label(agent_name),
+                'tracked': True,
+                'title': pane_session_title(meta.get('pane_title'), meta.get('path', ''), command),
+                'state': 'IDLE',
+                'needs_review': False,
+                'unread': False,
+                'reviewed': False,
+                'revision': 0,
+                'acknowledged': 0,
+                'background_wait': False,
+                'source': 'command',
+                'reason': '已啟動 · 等待狀態事件',
+                'preview': {'users': [], 'agent': ''},
+                'handoff': {'revision': 0, 'source': 'unavailable', 'items': [], 'truncated': False},
+            }
+            row['category'] = attention_category(row)
+            row['emoji'] = agent_emoji(row)
+            agents.append(row)
+            continue
+        agents.append(base | {
+            'agent': '',
+            'cli': command_cli(command),
+            'tracked': False,
             'state': 'SHELL',
             'category': 'shell',
-            'pending': False,
             'emoji': '💻',
-            'severity': '',
             'source': 'shell',
             'reason': f'未追蹤 · 前景 {command or "shell"}',
             'preview': shell_pane_preview(meta['pane'], sock=sock),
-            'updated': 0,
-            'age': '',
         })
     agents.sort(key=agent_sort_key)
     return {
