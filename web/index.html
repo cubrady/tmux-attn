@@ -3176,12 +3176,12 @@
           <div class="attachments" id="sheet-attachments" aria-label="已加入的附件" hidden></div>
           <textarea id="sheet-text" placeholder="輸入訊息" enterkeyhint="enter"></textarea>
           <div class="composer-bar">
-            <button type="button" class="composer-btn attach" id="sheet-attach" aria-label="加入圖片或檔案" title="加入圖片、文字檔或 Office 檔案">
+            <button type="button" class="composer-btn attach" id="sheet-attach" aria-label="加入圖片或檔案" title="加入圖片、文字檔、Office 或影片檔案">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
               </svg>
             </button>
-            <input type="file" id="sheet-file" accept="image/*,.txt,.md,.csv,.tsv,.json,.log,.xml,.yaml,.yml,.ini,.cfg,.toml,.py,.js,.ts,.jsx,.tsx,.mjs,.cjs,.go,.rs,.java,.kt,.kts,.c,.cc,.cpp,.cxx,.h,.hpp,.hh,.cs,.rb,.php,.swift,.m,.mm,.r,.pl,.pm,.lua,.sql,.html,.htm,.css,.scss,.less,.vue,.svelte,.sh,.bash,.zsh,.fish,.ps1,.conf,.env,.gitignore,.dockerignore,.editorconfig,.npmrc,.prettierrc,.eslintrc,.babelrc,.tf,.hcl,.proto,.graphql,.gql,.dart,.scala,.clj,.cljs,.ex,.exs,.hs,.ml,.mli,.zig,.nim,.rst,.tex,.bib,.org,.adoc,.diff,.patch,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.pdf,.zip,.gz,.tgz,.bz2,.xz,.7z,.rar,.tar,.rtf" multiple hidden>
+            <input type="file" id="sheet-file" accept="image/*,video/*,.txt,.md,.csv,.tsv,.json,.log,.xml,.yaml,.yml,.ini,.cfg,.toml,.py,.js,.ts,.jsx,.tsx,.mjs,.cjs,.go,.rs,.java,.kt,.kts,.c,.cc,.cpp,.cxx,.h,.hpp,.hh,.cs,.rb,.php,.swift,.m,.mm,.r,.pl,.pm,.lua,.sql,.html,.htm,.css,.scss,.less,.vue,.svelte,.sh,.bash,.zsh,.fish,.ps1,.conf,.env,.gitignore,.dockerignore,.editorconfig,.npmrc,.prettierrc,.eslintrc,.babelrc,.tf,.hcl,.proto,.graphql,.gql,.dart,.scala,.clj,.cljs,.ex,.exs,.hs,.ml,.mli,.zig,.nim,.rst,.tex,.bib,.org,.adoc,.diff,.patch,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.pdf,.zip,.gz,.tgz,.bz2,.xz,.7z,.rar,.tar,.rtf,.mp4,.m4v,.mov,.webm,.mkv,.avi,.ogv" multiple hidden>
             <span style="flex:1 1 auto"></span>
             <button type="button" class="reader-compose-collapse" id="reader-compose-collapse" aria-label="收合回覆" title="收合回覆" hidden>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
@@ -5797,7 +5797,7 @@
       const status = document.getElementById('sheet-status');
       if (status.textContent === UPLOADING_NOTICE && !attachments.some(item => item.status === 'uploading')) setSheetStatus('');
     }
-    const DOCUMENT_EXTENSIONS = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml', 'py', 'js', 'ts', 'jsx', 'tsx', 'mjs', 'cjs', 'go', 'rs', 'java', 'kt', 'kts', 'c', 'cc', 'cpp', 'cxx', 'h', 'hpp', 'hh', 'cs', 'rb', 'php', 'swift', 'm', 'mm', 'r', 'pl', 'pm', 'lua', 'sql', 'html', 'htm', 'css', 'scss', 'less', 'vue', 'svelte', 'sh', 'bash', 'zsh', 'fish', 'ps1', 'conf', 'env', 'gitignore', 'dockerignore', 'editorconfig', 'npmrc', 'prettierrc', 'eslintrc', 'babelrc', 'tf', 'hcl', 'proto', 'graphql', 'gql', 'dart', 'scala', 'clj', 'cljs', 'ex', 'exs', 'hs', 'ml', 'mli', 'zig', 'nim', 'rst', 'tex', 'bib', 'org', 'adoc', 'diff', 'patch', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'pdf', 'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'tar', 'rtf']);
+    const DOCUMENT_EXTENSIONS = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml', 'py', 'js', 'ts', 'jsx', 'tsx', 'mjs', 'cjs', 'go', 'rs', 'java', 'kt', 'kts', 'c', 'cc', 'cpp', 'cxx', 'h', 'hpp', 'hh', 'cs', 'rb', 'php', 'swift', 'm', 'mm', 'r', 'pl', 'pm', 'lua', 'sql', 'html', 'htm', 'css', 'scss', 'less', 'vue', 'svelte', 'sh', 'bash', 'zsh', 'fish', 'ps1', 'conf', 'env', 'gitignore', 'dockerignore', 'editorconfig', 'npmrc', 'prettierrc', 'eslintrc', 'babelrc', 'tf', 'hcl', 'proto', 'graphql', 'gql', 'dart', 'scala', 'clj', 'cljs', 'ex', 'exs', 'hs', 'ml', 'mli', 'zig', 'nim', 'rst', 'tex', 'bib', 'org', 'adoc', 'diff', 'patch', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'pdf', 'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'tar', 'rtf', 'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv']);
     function attachmentKind(file) {
       if (/\./.test(file.name || '') && DOCUMENT_EXTENSIONS.has(String(file.name).split('.').pop().toLowerCase())) return 'file';
       return String(file.type).startsWith('image/') ? 'image' : '';
@@ -5820,7 +5820,7 @@
       const supported = files.filter(file => attachmentKind(file));
       const room = Math.max(0, MAX_ATTACHMENTS - attachments.length);
       const accepted = supported.slice(0, room);
-      if (supported.length < files.length) setSheetStatus('只支援圖片與常見檔案（文件、壓縮檔、Office、程式碼／文字檔等）', 'bad');
+      if (supported.length < files.length) setSheetStatus('只支援圖片與常見檔案（文件、壓縮檔、Office、影片、程式碼／文字檔等）', 'bad');
       else if (accepted.length < supported.length) setSheetStatus(`最多 ${MAX_ATTACHMENTS} 個附件`, 'bad');
       else if (accepted.length) setSheetStatus('');
       const added = accepted.map(file => ({

@@ -1796,7 +1796,9 @@ OFFICE_EXTENSIONS = ('doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx')
 OPENDOC_EXTENSIONS = ('odt', 'ods', 'odp')
 # Binary documents validated by magic bytes (not encoding / Office structure).
 BINARY_EXTENSIONS = ('pdf', 'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'tar', 'rtf')
-FILE_EXTENSIONS = TEXT_EXTENSIONS + OFFICE_EXTENSIONS + OPENDOC_EXTENSIONS + BINARY_EXTENSIONS
+# Short clips; same size cap as other uploads. Validated by container magic bytes.
+VIDEO_EXTENSIONS = ('mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv')
+FILE_EXTENSIONS = TEXT_EXTENSIONS + OFFICE_EXTENSIONS + OPENDOC_EXTENSIONS + BINARY_EXTENSIONS + VIDEO_EXTENSIONS
 IMAGE_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|gif|webp)\Z')
 FILE_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:' + '|'.join(FILE_EXTENSIONS) + r')\Z')
 UPLOAD_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|gif|webp|' + '|'.join(FILE_EXTENSIONS) + r')\Z')
@@ -1883,6 +1885,14 @@ def binary_magic_ok(ext, data):
         return len(data) >= 262 and data[257:262] == b'ustar'
     if ext == 'rtf':
         return data.lstrip().startswith(b'{\\rtf')
+    if ext in ('mp4', 'm4v', 'mov'):
+        return len(data) >= 12 and data[4:8] == b'ftyp'
+    if ext in ('webm', 'mkv'):
+        return data.startswith(b'\x1a\x45\xdf\xa3')
+    if ext == 'avi':
+        return len(data) >= 12 and data.startswith(b'RIFF') and data[8:12] == b'AVI '
+    if ext == 'ogv':
+        return data.startswith(b'OggS')
     return False
 
 
@@ -1932,7 +1942,7 @@ def document_extension(data, filename):
                 return ext if archive.read(info) == expected else ''
         except (KeyError, ValueError, OSError, RuntimeError, EOFError, zlib.error, zipfile.BadZipFile):
             return ''
-    if ext in BINARY_EXTENSIONS:
+    if ext in BINARY_EXTENSIONS or ext in VIDEO_EXTENSIONS:
         return ext if binary_magic_ok(ext, data) else ''
     return ''
 
@@ -5384,7 +5394,10 @@ def upload_file_content_type(upload_id):
             '.json': 'application/json', '.csv': 'text/csv; charset=utf-8',
             '.xml': 'application/xml',
             '.zip': 'application/zip', '.gz': 'application/gzip', '.tgz': 'application/gzip',
-            '.rtf': 'application/rtf'}.get(ext, 'application/octet-stream')
+            '.rtf': 'application/rtf',
+            '.mp4': 'video/mp4', '.m4v': 'video/x-m4v', '.mov': 'video/quicktime',
+            '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo',
+            '.ogv': 'video/ogg'}.get(ext, 'application/octet-stream')
 
 
 def upload_file_response(query, fleet_only=False):

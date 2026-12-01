@@ -246,10 +246,11 @@ pane 所在主機處理。進階預設可於該主機的 `~/.config/tmux-attn/re
 各自貼上一次。Claude Code、Codex 會變成附件（`[Image #n]`）；Pi 沒有附件功能，只收到文字路徑。
 另支援常見文件與文字／程式碼檔（含 `.pdf`、OpenDocument、壓縮檔 `.zip`／`.tar`／`.gz`／`.tgz`／`.bz2`／`.xz`／`.7z`／`.rar`、`.rtf`，
 以及 `.py`／`.js`／`.ts`／`.go`／`.rs`／`.java`／`.sql`／`.html`／`.css` 等常見原始碼與設定副檔名；文字檔需為 UTF-8／含 BOM 的 UTF-16），
-以及 Word（`.doc`、`.docx`）、Excel（`.xls`、`.xlsx`）、PowerPoint（`.ppt`、`.pptx`）。
+Word（`.doc`、`.docx`）、Excel（`.xls`、`.xlsx`）、PowerPoint（`.ppt`、`.pptx`），
+以及短影片（`.mp4`、`.m4v`、`.mov`、`.webm`、`.mkv`、`.avi`、`.ogv`）。
 每檔上限 8MB，一次最多 30 個附件（圖片與檔案合計）；仍不接受執行檔與未列在允許清單的格式。
-伺服器會檢查文字編碼／控制字元、Office／OpenDocument 容器結構，或 PDF／壓縮檔等的 magic bytes；檔案保留原始內容，以隨機名稱及原格式副檔名儲存。
-文字、Office 與其他文件送出後以路徑交給 agent，能否解析取決於該 agent 的工具。
+伺服器會檢查文字編碼／控制字元、Office／OpenDocument 容器結構，或 PDF／壓縮檔／影片等的 magic bytes；檔案保留原始內容，以隨機名稱及原格式副檔名儲存。
+文字、Office、影片與其他文件送出後以路徑交給 agent，能否解析取決於該 agent 的工具。
 多主機時，hub 與每台 client 都要更新到同一版才能使用新增的檔案附件。
 
 **開新工作**：Web 右上角「＋ 開新工作」可選主機、既有 tmux session、最近專案或輸入完整目錄路徑，並釘選常用專案。

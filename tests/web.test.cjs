@@ -1419,8 +1419,24 @@ test('pdf zip and code files upload alongside images', async () => {
   assert.deepEqual(t.sends()[0].body.files, ['id-notes.pdf', 'id-bundle.zip', 'id-main.py']);
 });
 
+test('video files upload with filenames and mix with images', async () => {
+  const t = uploader();
+  await t.pick([
+    imageFile('photo.jpg'),
+    imageFile('clip.mp4', 'video/mp4'),
+    imageFile('demo.webm', ''),
+    imageFile('reel.MOV', 'video/quicktime'),
+  ]);
+  assert.equal(t.uploads().length, 4);
+  assert.deepEqual(t.uploads().filter(call => call.body.filename).map(call => call.body.filename),
+    ['clip.mp4', 'demo.webm', 'reel.MOV']);
+  await t.submit();
+  assert.deepEqual(t.sends()[0].body.images, ['id-photo.jpg']);
+  assert.deepEqual(t.sends()[0].body.files, ['id-clip.mp4', 'id-demo.webm', 'id-reel.MOV']);
+});
+
 test('all listed text and Office extensions accept empty browser MIME types', async () => {
-  for (const ext of ['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pdf', 'zip', 'py', 'ts', 'odt']) {
+  for (const ext of ['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pdf', 'zip', 'py', 'ts', 'odt', 'mp4', 'webm', 'mov']) {
     const t = uploader();
     await t.pick([imageFile(`file.${ext}`, '')]);
     assert.equal(t.uploads().length, 1, ext);

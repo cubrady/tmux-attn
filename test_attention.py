@@ -1140,9 +1140,30 @@ class StoreTests(unittest.TestCase):
                 self.assertIsNone(a.store_upload(raw, name)[1])
                 self.assertEqual(a.store_upload(b'nope', name), (None, 'unsupported file type'))
 
+    def test_video_uploads_require_container_magic_bytes(self):
+        mp4 = bytes(4) + b'ftypisom' + bytes(8)
+        file_id, error = a.store_upload(mp4, 'clip.MP4')
+        self.assertIsNone(error)
+        self.assertTrue(file_id.endswith('.mp4'))
+        self.assertEqual(a.upload_path(file_id).read_bytes(), mp4)
+        self.assertEqual(a.store_upload(b'not-a-video', 'clip.mp4'), (None, 'unsupported file type'))
+        self.assertEqual(a.store_upload(mp4, 'clip.exe'), (None, 'unsupported file type'))
+        for raw, name in (
+            (bytes(4) + b'ftypqt  ', 'a.mov'),
+            (bytes(4) + b'ftypM4V ', 'a.m4v'),
+            (b'\x1a\x45\xdf\xa3' + bytes(8), 'a.webm'),
+            (b'\x1a\x45\xdf\xa3' + bytes(8), 'a.mkv'),
+            (b'RIFF' + bytes(4) + b'AVI ' + bytes(4), 'a.avi'),
+            (b'OggS' + bytes(8), 'a.ogv'),
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(a.store_upload(raw, name)[1])
+                self.assertEqual(a.store_upload(b'nope', name), (None, 'unsupported file type'))
+
     def test_upload_file_content_type_keeps_html_non_executable(self):
         self.assertEqual(a.upload_file_content_type('a' * 32 + '.pdf'), 'application/pdf')
         self.assertEqual(a.upload_file_content_type('a' * 32 + '.zip'), 'application/zip')
+        self.assertEqual(a.upload_file_content_type('a' * 32 + '.mp4'), 'video/mp4')
         for ext in ('.html', '.htm', '.css', '.py'):
             self.assertEqual(a.upload_file_content_type('a' * 32 + ext), 'application/octet-stream')
         html_id, error = a.store_upload(b'<script>alert(1)</script>\n', 'x.html')
