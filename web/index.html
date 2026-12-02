@@ -5731,10 +5731,11 @@
       });
     }
     function attachmentHtml(item) {
-      const label = item.status === 'error' ? `${item.name}：${item.error || '上傳失敗'}` : item.name;
+      const unzipped = item.extracted > 0 ? `（已解壓縮 ${item.extracted} 個檔案，送出時請 AI 讀取）` : '';
+      const label = item.status === 'error' ? `${item.name}：${item.error || '上傳失敗'}` : item.name + unzipped;
       const content = item.kind === 'image'
         ? `<img src="${escapeHtml(item.previewUrl)}" alt="${escapeHtml(label)}">`
-        : `<div class="attachment-file"><strong>${escapeHtml(item.name.split('.').pop().toUpperCase())}</strong><span>${escapeHtml(item.name)}</span></div>`;
+        : `<div class="attachment-file"><strong>${escapeHtml(item.name.split('.').pop().toUpperCase())}</strong><span>${escapeHtml(item.name)}${unzipped ? ' · 已解壓縮' : ''}</span></div>`;
       return `<div class="attachment ${item.status}${item.kind === 'file' ? ' file' : ''}" data-key="${escapeHtml(item.key)}" title="${escapeHtml(label)}">
         ${content}
         <button type="button" class="attachment-remove" data-remove aria-label="移除 ${escapeHtml(item.name)}">
@@ -5790,7 +5791,7 @@
         });
         const body = await res.json();
         if (!res.ok || !body.ok) throw new Error(body.error || `HTTP ${res.status}`);
-        if (stillWanted()) patchAttachment(key, { status: 'ready', uploadId: body.id });
+        if (stillWanted()) patchAttachment(key, { status: 'ready', uploadId: body.id, extracted: Number(body.extracted) || 0 });
       } catch (e) {
         if (stillWanted()) patchAttachment(key, { status: 'error', error: friendlyError((e && e.message) || '上傳失敗') });
       }
@@ -7267,6 +7268,8 @@
         sentAt.set(agentKey(agent), Date.now());
         refresh();
         setTimeout(refresh, 1500);
+        // /new, /clear and /reset replace the whole conversation; the host's snapshot can lag a few seconds.
+        if (/^\s*\/(?:new|clear|reset)\s*$/i.test(text)) setTimeout(refresh, 4000);
         if (!input.value) closeSheet();
       } catch (e) {
         if (!sheetOpen || selectedKey !== targetKey) return;

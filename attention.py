@@ -226,6 +226,7 @@ def db():
             ('preview_revision', 'INTEGER DEFAULT 0'),
             ('handoff_response', "TEXT DEFAULT ''"),
             ('handoff_revision', 'INTEGER DEFAULT 0'),
+            ('reset_path', "TEXT DEFAULT ''"),
             ('hint_title', "TEXT DEFAULT ''"),
             ('hint_model', "TEXT DEFAULT ''"),
             ('hint_effort', "TEXT DEFAULT ''"),
@@ -1178,11 +1179,12 @@ def remember_preview(con, sock, pane, pid, *, user=None, agent=None, transcript_
     with con:
         con.execute(
             '''UPDATE panes SET preview_users=?, preview_agent=?, preview_revision=?, preview_mtime=?, transcript_path=CASE
-                WHEN ?<>'' THEN ? ELSE transcript_path END
+                WHEN ?<>'' THEN ? ELSE transcript_path END,
+                reset_path=CASE WHEN ?<>'' AND reset_path=? THEN '' ELSE reset_path END
                WHERE socket=? AND pane=? AND pid=? AND revision=?''',
             (json.dumps(users, ensure_ascii=False), agent_text or '',
              row['revision'] if agent and str(agent).strip() else prior_preview_revision,
-             baseline_mtime, path, path, sock, pane, pid, row['revision']),
+             baseline_mtime, path, path, incoming_path, incoming_path, sock, pane, pid, row['revision']),
         )
         if agent and isinstance(agent, str) and agent.strip():
             con.execute('''UPDATE panes SET handoff_response=?,handoff_revision=?
@@ -1210,6 +1212,12 @@ def _select_unclaimed_transcript(candidates, claimed, cached_agent='', agent='')
 
 
 def resolve_transcript_path(con, row, meta):
+    """The pane's transcript, except one a web /new has already ended (see reset_pane_conversation)."""
+    path = _resolve_transcript_path(con, row, meta)
+    return '' if path and path == (row.get('reset_path') or '') else path
+
+
+def _resolve_transcript_path(con, row, meta):
     agent = row.get('agent') or ''
     path = ''
     if 'transcript_path' in row.keys():
@@ -1607,7 +1615,7 @@ def record(con, sock, pane, pid, agent, state, reason, needs_review=False, event
             # Source-bound previews, transcripts and hints describe one CLI session;
             # a pane reused by another agent or OpenCode session must not inherit them.
             con.execute("""UPDATE panes SET hint_title='',hint_model='',hint_effort='',
-                transcript_path='',preview_users='[]',preview_agent='',preview_revision=0,
+                transcript_path='',reset_path='',preview_users='[]',preview_agent='',preview_revision=0,
                 preview_mtime=0,handoff_response='',handoff_revision=0
                 WHERE socket=? AND pane=? AND pid=?""",
                         (sock, pane, pid))
@@ -1782,6 +1790,12 @@ MAX_IMAGES = 30
 UPLOAD_TTL_SECONDS = 7 * 24 * 3600
 UPLOAD_MAX_FILES = 200
 UPLOAD_MAX_TOTAL_BYTES = 256 * 1024 * 1024
+# A zip upload is unpacked next to the uploads so the agent can read its files directly.
+EXTRACT_MAX_ENTRIES = 2000
+EXTRACT_MAX_BYTES = 128 * 1024 * 1024
+EXTRACT_MAX_TOTAL_BYTES = 512 * 1024 * 1024
+EXTRACT_MAX_DEPTH = 12
+EXTRACT_JUNK_NAMES = {'.DS_Store', 'Thumbs.db'}
 TEXT_EXTENSIONS = (
     'txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml',
     'py', 'js', 'ts', 'jsx', 'tsx', 'mjs', 'cjs', 'go', 'rs', 'java', 'kt', 'kts',
@@ -2009,6 +2023,133 @@ def compound_has_stream(data, names):
         return False
 
 
+def extract_dir():
+    return STATE / 'unzipped'
+
+
+def extracted_folder(upload_id):
+    """Directory a zip upload was unpacked into, or None when it was not (or no longer is)."""
+    if not isinstance(upload_id, str) or not upload_id.endswith('.zip') or not UPLOAD_ID_RE.match(upload_id):
+        return None
+    folder = extract_dir() / upload_id[:-len('.zip')]
+    return folder if folder.is_dir() else None
+
+
+def zip_member_parts(info):
+    """Safe relative path components of a zip entry, or None for names we refuse to write.
+
+    Zip stores no encoding for old archives: Python assumes cp437, so undo that and try UTF-8,
+    then GBK, before giving up and keeping what it decoded.
+    """
+    name = info.filename
+    if not info.flag_bits & 0x800:
+        for encoding in ('utf-8', 'gbk'):
+            try:
+                name = name.encode('cp437').decode(encoding)
+                break
+            except (UnicodeError, LookupError):
+                continue
+    parts = [part for part in name.replace('\\', '/').split('/') if part not in ('', '.')]
+    if (not parts or name.startswith(('/', '\\')) or '..' in parts or len(parts) > EXTRACT_MAX_DEPTH
+            or ':' in parts[0] or parts[0] == '__MACOSX' or parts[-1] in EXTRACT_JUNK_NAMES
+            or any(has_control_chars(part) or len(part.encode()) > 255 for part in parts)):
+        return None
+    return parts
+
+
+def extract_zip(data, folder):
+    """Unpack zip bytes into a fresh folder, refusing anything that could escape it or balloon.
+
+    Skips symlinks, devices, encrypted entries and nested-archive recursion. Declared sizes are
+    not trusted: bytes are counted as they are written. Returns the number of files written and
+    removes the folder on any failure.
+    """
+    files = total = 0
+    folder.mkdir(parents=True, mode=0o700)
+    root = folder.resolve()
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            infos = archive.infolist()
+            if len(infos) > EXTRACT_MAX_ENTRIES:
+                raise ValueError('too many entries')
+            for info in infos:
+                parts = zip_member_parts(info)
+                kind = stat.S_IFMT(info.external_attr >> 16)
+                if parts is None or info.flag_bits & 1 or kind not in (0, stat.S_IFREG, stat.S_IFDIR):
+                    continue
+                target = root.joinpath(*parts)
+                if root not in target.resolve().parents and target.resolve() != root:
+                    continue
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                try:
+                    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                except FileExistsError:
+                    continue
+                with os.fdopen(fd, 'wb') as out, archive.open(info) as source:
+                    while chunk := source.read(1 << 16):
+                        total += len(chunk)
+                        if total > EXTRACT_MAX_BYTES:
+                            raise ValueError('extracted size too large')
+                        out.write(chunk)
+                files += 1
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    if not files:
+        shutil.rmtree(folder, ignore_errors=True)
+    return files
+
+
+def prune_extracted():
+    """Drop folders whose zip is gone, then the oldest ones past the total-size cap."""
+    try:
+        folders = [entry for entry in os.scandir(extract_dir()) if entry.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    sizes, keep = {}, []
+    for entry in folders:
+        if not (upload_dir() / f'{entry.name}.zip').is_file():
+            shutil.rmtree(entry.path, ignore_errors=True)
+            continue
+        size = 0
+        for base, _, names in os.walk(entry.path):
+            for name in names:
+                try:
+                    size += os.lstat(os.path.join(base, name)).st_size
+                except OSError:
+                    pass
+        sizes[entry.path] = size
+        keep.append((entry.stat().st_mtime, entry.path))
+    keep.sort()
+    total = sum(sizes.values())
+    while keep and total > EXTRACT_MAX_TOTAL_BYTES:
+        total -= sizes[keep[0][1]]
+        shutil.rmtree(keep.pop(0)[1], ignore_errors=True)
+
+
+def describe_extracted(folder):
+    """(file count, bytes) of an extracted folder."""
+    count = size = 0
+    for base, _, names in os.walk(folder):
+        for name in names:
+            try:
+                size += os.lstat(os.path.join(base, name)).st_size
+                count += 1
+            except OSError:
+                pass
+    return count, size
+
+
+def zip_note(folder):
+    """The line pasted in place of a zip's own path: where its files are and what to do with them."""
+    count, size = describe_extracted(folder)
+    return (f'(A zip archive was attached and extracted to the temporary folder {shlex.quote(str(folder))} '
+            f'with {count} file{"s" if count != 1 else ""}, {size} bytes. Read the files in that folder.)')
+
+
 def store_upload(data, filename=''):
     """Persist validated attachment bytes under a server-chosen name."""
     kind = 'file' if filename else 'image'
@@ -2032,6 +2173,17 @@ def store_upload(data, filename=''):
     except BaseException:
         path.unlink(missing_ok=True)
         raise
+    if ext == 'zip':
+        # Best effort: a zip we cannot unpack safely is still attached as the plain file it always was.
+        try:
+            extract_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(extract_dir(), 0o700)
+            try:
+                extract_zip(data, extract_dir() / image_id[:-len('.zip')])
+            finally:
+                prune_extracted()
+        except (OSError, ValueError, RuntimeError, EOFError, zlib.error, zipfile.BadZipFile):
+            pass
     return image_id, None
 
 
@@ -2078,7 +2230,8 @@ def send_to_pane(pane, pid, text, submit=True, sock=None, images=(), files=()):
         path = upload_path(file_id)
         if not path:
             return 'file not found'
-        paths.append(shlex.quote(str(path)))
+        folder = extracted_folder(file_id)
+        paths.append(zip_note(folder) if folder else shlex.quote(str(path)))
     if not live_pane_meta(pane, pid, sock):
         return 'pane not found or pid mismatch'
     # Verify again at paste time — pane ids are reused.
@@ -2101,6 +2254,38 @@ def send_to_pane(pane, pid, text, submit=True, sock=None, images=(), files=()):
     except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         return f'paste failed: {exc}'
     return None
+
+
+# Typing one of these in an agent CLI discards its conversation and starts a fresh one.
+NEW_SESSION_COMMANDS = frozenset({'/new', '/clear', '/reset'})
+
+
+def is_new_session_command(text, images=(), files=()):
+    return not images and not files and str(text).strip().lower() in NEW_SESSION_COMMANDS
+
+
+def reset_pane_conversation(sock, pane, pid):
+    """Forget the cached conversation of a pane whose agent session was just replaced.
+
+    Not every CLI tells us (Claude Code's SessionStart source=clear is the exception), and the old
+    transcript would otherwise keep feeding the card. The ended transcript is remembered in
+    reset_path and ignored until a hook reports it again, which means the session did continue.
+    A working or waiting agent did not take the command, so its pane is left alone.
+    """
+    with closing(db()) as con:
+        row = con.execute('SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid)).fetchone()
+        if not row or row['state'] in ('RUNNING', 'WAIT'):
+            return False
+        item = dict(row) | (live_panes(sock).get((pane, pid)) or {})
+        ended = resolve_transcript_path(con, item, item)
+        revision = record(con, sock, pane, pid, row['agent'], 'IDLE', 'New session; no work yet',
+                          event_key=row['event_key'] or '', replace_identity=True)
+        with con:
+            return bool(con.execute(
+                """UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,preview_revision=0,
+                   handoff_response='',handoff_revision=0,reset_path=?
+                   WHERE socket=? AND pane=? AND pid=? AND revision=?""",
+                (ended or row['reset_path'] or '', sock, pane, pid, revision)).rowcount)
 
 
 RETRY_AGENTS = {'agy', 'claude', 'codex'}
@@ -3218,7 +3403,7 @@ def event_command(agent, event):
                         # record() leaves the revision alone when the state did not change, so bump it here:
                         # a poll that read the row before the reset must not be able to write the old cache back.
                         con.execute('''UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,
-                            preview_revision=0,handoff_response='',handoff_revision=0,transcript_path=?,revision=revision+1
+                            preview_revision=0,handoff_response='',handoff_revision=0,reset_path='',transcript_path=?,revision=revision+1
                             WHERE socket=? AND pane=? AND pid=? AND revision=?''',
                             (clean(transcript, 500), sock, pane, pid, recorded_revision))
                 elif user_text or agent_text or (transcript and not (is_start_event and existing_unread and (existing['transcript_path'] or ''))):
@@ -6961,7 +7146,8 @@ def peer_upload_reply(data):
     """The part of a peer's /api/upload reply we relay, or None if it is malformed."""
     if (isinstance(data, dict) and data.get('ok') is True and isinstance(data.get('id'), str)
             and UPLOAD_ID_RE.match(data['id'])):
-        return {'ok': True, 'id': data['id']}
+        extracted = data.get('extracted')
+        return {'ok': True, 'id': data['id'], **({'extracted': extracted} if type(extracted) is int and extracted > 0 else {})}
     return None
 
 
@@ -7031,6 +7217,13 @@ def dispatch_send(payload):
         if error:
             return 409, {'ok': False, 'error': error}
         error = send_to_pane(pane, pid, text, submit=bool(submit), images=images, **({'files': files} if files else {}))
+        if not error and submit and is_new_session_command(text, images, files):
+            try:
+                reset_pane_conversation(resolve_socket(), pane, str(pid))
+            except Exception as exc:
+                STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+                with (STATE / 'hook-errors.log').open('a') as log:
+                    log.write(f'{time.time():.0f} web/new-session reset: {type(exc).__name__}: {exc}\n')
     if error:
         return 409, {'ok': False, 'error': error}
     return 200, {'ok': True, 'pane': pane, 'pid': pid, 'host': local}
@@ -7166,7 +7359,10 @@ def dispatch_upload(payload):
         return 500, {'ok': False, 'error': f'upload failed: {type(exc).__name__}'}
     if error:
         return (413 if error in ('image too large', 'file too large') else 400), {'ok': False, 'error': error}
-    return 200, {'ok': True, 'id': image_id, 'bytes': len(raw), 'pane': pane, 'pid': pid, 'host': local}
+    folder = extracted_folder(image_id)
+    extracted = describe_extracted(folder)[0] if folder else 0
+    return 200, {'ok': True, 'id': image_id, 'bytes': len(raw), 'pane': pane, 'pid': pid, 'host': local,
+                 **({'extracted': extracted} if extracted else {})}
 
 
 def dispatch_kill(payload):
