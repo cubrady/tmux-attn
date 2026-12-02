@@ -1698,6 +1698,37 @@
       max-height: none;
       overflow: visible;
     }
+    .preview-line > .sent-attachments {
+      grid-column: 2;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px;
+    }
+    .sent-attachment {
+      display: block;
+      flex: 0 0 auto;
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      color: var(--fg);
+      text-decoration: none;
+      overflow: hidden;
+    }
+    .sent-attachment.image { width: 72px; height: 72px; }
+    .sent-attachment.image img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .sent-attachment.file {
+      width: 160px;
+      max-width: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      padding: 6px 8px;
+    }
+    .sent-attachment.file strong { color: var(--muted); font-size: 10px; }
+    .sent-attachment.file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+    .sent-attachment:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .preview-line .text.md {
       font-size: inherit;
       line-height: 1.45;
@@ -4857,9 +4888,24 @@
       } catch (_) { /* fall through */ }
       return escapeHtml(raw).replace(/\n/g, '<br>');
     }
-    function previewLineHtml(role, text, attrs = '', hint = '', fileContext = null) {
+    function previewLineHtml(role, text, attrs = '', hint = '', fileContext = null, extra = '') {
       const label = role === 'user' ? '你' : '結果';
-      return `<div class="preview-line ${role}"${attrs}><span class="who">${label}</span><span class="text md">${renderMarkdown(text, fileContext)}</span>${hint}</div>`;
+      return `<div class="preview-line ${role}"${attrs}><span class="who">${label}</span><span class="text md">${renderMarkdown(text, fileContext)}</span>${extra}${hint}</div>`;
+    }
+    // Files a web send carried, shown under the user message they belong to (see preview.attachments).
+    function sentAttachmentsHtml(items, agent) {
+      if (!Array.isArray(items) || !items.length || !agent || !agent.pane) return '';
+      const chips = items.map(item => {
+        const name = String(item.name || item.id || '附件');
+        const label = escapeHtml(name);
+        const url = escapeHtml(attachmentPreviewUrl(agent, item.id));
+        if (item.kind === 'image') {
+          return `<a class="sent-attachment image" href="${url}" target="_blank" rel="noopener noreferrer" title="${label}"><img src="${url}" alt="${label}" loading="lazy"></a>`;
+        }
+        const ext = escapeHtml(name.includes('.') ? name.split('.').pop().toUpperCase() : 'FILE');
+        return `<a class="sent-attachment file" href="${url}" target="_blank" rel="noopener noreferrer" title="${label}"><strong>${ext}</strong><span>${label}</span></a>`;
+      }).join('');
+      return `<div class="sent-attachments" aria-label="已附上的檔案">${chips}</div>`;
     }
     // Sheet transcript: older prompts fold into one line; the latest prompt then the result keep their order.
     let sheetEarlierOpen = false;
@@ -4870,7 +4916,10 @@
       if (!users.length && !agentLine) return '';
       const target = (role, index) => actionable ? ` data-role="${role}" data-index="${index}"` : '';
       const openFull = actionable ? '<button type="button" class="open-full">全文</button>' : '';
-      const lines = users.map((text, i) => previewLineHtml('user', text, target('user', i), openFull));
+      const sentFiles = Array.isArray(preview?.attachments) ? preview.attachments : [];
+      const agent = fileContext?.agent;
+      const lines = users.map((text, i) => previewLineHtml('user', text, target('user', i), openFull, null,
+        sentAttachmentsHtml(sentFiles[i], agent)));
       const latest = lines.pop() || '';
       const earlier = lines.length
         ? `<button type="button" class="earlier-toggle" data-earlier aria-expanded="${sheetEarlierOpen}">較早的 ${lines.length} 則訊息</button>` +
@@ -7253,7 +7302,9 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ host: agent.host || '', pane: agent.pane, pid: agent.pid, text, submit: true, images,
-            ...(files.length ? { files } : {}) }),
+            ...(files.length ? { files } : {}),
+            // Names let the history label each attachment; the server only trusts ids it issued.
+            ...(attachments.length ? { attachments: attachments.filter(item => item.uploadId).map(item => ({ id: item.uploadId, name: item.name, kind: item.kind })) } : {}) }),
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));

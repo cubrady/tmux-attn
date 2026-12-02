@@ -241,7 +241,18 @@ def backup_current(runtime, state, plan):
     }
     backup.mkdir(parents=True, exist_ok=True)
     (backup / 'meta.json').write_text(json.dumps(meta, indent=2) + '\n')
+    prune_old_backups(Path(state) / 'backups', keep=BACKUP_KEEP)
     return backup
+
+
+BACKUP_KEEP = 10
+
+
+def prune_old_backups(directory, keep=BACKUP_KEEP):
+    """Keep the newest update backups; --rollback always uses the newest one."""
+    found = sorted(Path(directory).glob('update-*'))
+    for old in found[:-keep] if keep else found:
+        shutil.rmtree(old, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- services

@@ -10,7 +10,7 @@ import shutil
 import shlex
 import subprocess
 import sys
-from attention import VIEW_HOOKS, VIEW_HOOK_INDEX, codex_home, view_hooks_config
+from attention import VIEW_HOOKS, VIEW_HOOK_INDEX, codex_home, prune_backups, view_hooks_config
 try:
     import update
 except ImportError:  # an older export without update.py still installs
@@ -98,6 +98,7 @@ for name in VIEW_HOOKS:
         raise SystemExit('Hook index 91 already used: ' + name)
 
 BACKUP.mkdir(parents=True)
+prune_backups(BACKUP.parent, '[0-9]*')  # install folders are timestamps; keep the newest ones
 DEST.mkdir(parents=True, exist_ok=True)
 python = sys.executable
 app = DEST / 'attention.py'

@@ -957,6 +957,28 @@ test('failed acknowledgement stays unread and retries only on explicit refresh o
   assert.match(ui.elements.get('summary').innerHTML, /💤 1/);
 });
 
+test('history shows a message\'s attachments under that message only', async () => {
+  const ui = dashboard({ globals: { URLSearchParams }, fetchRequest: async url => {
+    if (url !== '/api/preview') return response({ ok: true });
+    return response({ ok: true, revision: 1, viewable: false, preview: {
+      users: ['看這張', '另一則'],
+      attachments: [[{ id: 'id-a.jpg', name: 'a.jpg', kind: 'image' }], []],
+      agent: 'ok',
+    } });
+  } });
+  const current = review('task', 2, 0);
+  ui.render({ agents: [current] });
+  ui.open(current);
+  await new Promise(resolve => setImmediate(resolve));
+  const html = ui.elements.get('sheet-preview').innerHTML;
+  const chip = html.indexOf('class="sent-attachment image"');
+  assert.ok(chip > html.indexOf('看這張'), 'chip sits in the first message');
+  assert.ok(chip < html.indexOf('另一則'), 'and before the second message, not under it');
+  assert.match(html, /class="sent-attachment image"[^>]*href="\/api\/upload-file\?[^"]*id=id-a\.jpg/);
+  assert.equal((html.match(/class="sent-attachments"/g) || []).length, 1);
+  ui.close();
+});
+
 test('failed, cached, empty or action-needed previews never acknowledge', async () => {
   for (const data of [
     { ok: false, error: 'changed', revision: 2, viewable: true },
@@ -1274,7 +1296,8 @@ test('attached images upload to the pane host and their ids ride along with the 
   await t.submit();
   assert.equal(t.sends().length, 1);
   assert.deepEqual(t.sends()[0].body,
-    { host: 'lab', pane: '%1', pid: '123', text: 'look at these', submit: true, images: ['id-a.jpg', 'id-b.png'] });
+    { host: 'lab', pane: '%1', pid: '123', text: 'look at these', submit: true, images: ['id-a.jpg', 'id-b.png'],
+      attachments: [{ id: 'id-a.jpg', name: 'a.jpg', kind: 'image' }, { id: 'id-b.png', name: 'b.png', kind: 'image' }] });
   assert.equal(t.chipKeys().length, 0);
   assert.deepEqual(t.revoked.sort(), ['blob:a.jpg', 'blob:b.png']);
 });

@@ -107,6 +107,53 @@ def observer_lock_path(sock):
     return STATE / ('codex-observer-' + hashlib.sha256(sock.encode()).hexdigest()[:12] + '.lock')
 
 
+# Diagnostic logs keep roughly their newest half once they pass this size, so they cannot grow without bound.
+LOG_MAX_BYTES = 1024 * 1024
+
+
+def _trim_log_handle(log, incoming, max_bytes=None):
+    """Make room for `incoming` bytes at the end of an open append-mode log by dropping its oldest lines."""
+    if max_bytes is None:
+        max_bytes = LOG_MAX_BYTES
+    size = log.seek(0, os.SEEK_END)
+    if size + incoming <= max_bytes:
+        return
+    keep = max_bytes // 2
+    log.seek(max(0, size - keep))
+    tail = log.read()
+    if size > keep:
+        newline = tail.find(b'\n')
+        tail = tail[newline + 1:] if newline >= 0 else b''
+    log.seek(0)
+    log.truncate()
+    log.write(tail)
+
+
+def append_capped_log(path, text, max_bytes=None):
+    """Append one diagnostic line, trimming the oldest lines first when the file is full."""
+    data = text.encode('utf-8', errors='replace')
+    if not data.endswith(b'\n'):
+        data += b'\n'
+    with open(path, 'a+b') as log:
+        fcntl.flock(log, fcntl.LOCK_EX)
+        _trim_log_handle(log, len(data), max_bytes)
+        log.seek(0, os.SEEK_END)
+        log.write(data)
+
+
+BACKUP_KEEP = 10
+
+
+def prune_backups(directory, pattern, keep=BACKUP_KEEP):
+    """Keep the newest `keep` backup folders matching `pattern`. Names sort by their timestamp."""
+    try:
+        found = sorted(Path(directory).glob(pattern))
+    except OSError:
+        return
+    for old in found[:-keep] if keep else found:
+        shutil.rmtree(old, ignore_errors=True)
+
+
 def log_observer_error(exc):
     """Persist diagnostics without repeating the same failure on each status tick."""
     try:
@@ -130,7 +177,10 @@ def log_observer_error(exc):
                 stamp, _, previous = line.partition(' ')
                 if previous == message and now - float(stamp) < 60:
                     return
-            log.write(f'{now:.0f} {message}\n'.encode('utf-8'))
+            line = f'{now:.0f} {message}\n'.encode('utf-8')
+            _trim_log_handle(log, len(line))
+            log.seek(0, os.SEEK_END)
+            log.write(line)
     except (OSError, ValueError):
         pass
 
@@ -316,6 +366,20 @@ def content_to_text(content):
     return ''
 
 
+ATTACHMENT_ONLY_TEXT = '[附件]'
+_IMAGE_PART_TYPES = ('image', 'input_image')
+
+
+def user_content_to_text(content):
+    """User turn text. A turn that only carries pasted images keeps a placeholder so the sheet still shows it."""
+    text = content_to_text(content)
+    if text.strip():
+        return text
+    if isinstance(content, list) and any(isinstance(p, dict) and p.get('type') in _IMAGE_PART_TYPES for p in content):
+        return ATTACHMENT_ONLY_TEXT
+    return text
+
+
 def clean_agy_user_text(text):
     text = str(text or '').strip()
     if not text:
@@ -471,7 +535,7 @@ def _parse_claude_lines(lines):
         kind = row.get('type')
         if kind == 'user' and not row.get('isMeta'):
             message = row.get('message') or {}
-            text = content_to_text(message.get('content') if isinstance(message, dict) else message)
+            text = user_content_to_text(message.get('content') if isinstance(message, dict) else message)
             if not user_text_is_noise(text):
                 users.append(text.strip())
                 agent = ''
@@ -507,7 +571,8 @@ def _parse_codex_lines(lines):
                     agent = text
         elif row.get('type') == 'response_item' and payload.get('type') == 'message':
             role = payload.get('role')
-            text = content_to_text(payload.get('content')).strip()
+            raw = payload.get('content')
+            text = (user_content_to_text(raw) if role == 'user' else content_to_text(raw)).strip()
             if not text:
                 continue
             if role == 'user' and not user_text_is_noise(text):
@@ -543,7 +608,10 @@ def _parse_cursor_lines(lines):
             continue
         role = row.get('role') or ''
         message = row.get('message') if isinstance(row.get('message'), dict) else {}
-        text = content_to_text(message.get('content')).strip() if message else ''
+        text = ''
+        if message:
+            content = message.get('content')
+            text = (user_content_to_text(content) if role == 'user' else content_to_text(content)).strip()
         if not text and isinstance(row.get('message'), str):
             text = row.get('message').strip()
         if not text:
@@ -575,7 +643,7 @@ def _parse_pi_lines(lines):
         message = row.get('message') if isinstance(row.get('message'), dict) else {}
         role = message.get('role')
         if role == 'user':
-            text = content_to_text(message.get('content')).strip()
+            text = user_content_to_text(message.get('content')).strip()
             if text and not user_text_is_noise(text):
                 users.append(text)
                 agent = ''
@@ -602,7 +670,7 @@ def _parse_agy_lines(lines):
             continue
         kind = row.get('type')
         if kind == 'USER_INPUT':
-            text = clean_agy_user_text(content_to_text(row.get('content')))
+            text = clean_agy_user_text(user_content_to_text(row.get('content')))
             if text and not user_text_is_noise(text):
                 users.append(text)
                 agent = ''
@@ -1779,8 +1847,7 @@ def maybe_notify_wait(agent, reason, pane):
         urlopen(request, timeout=2).read()
     except Exception as exc:
         STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with (STATE / 'notify-errors.log').open('a') as log:
-            log.write(f'{time.time():.0f} ntfy: {type(exc).__name__}: {exc}\n')
+        append_capped_log(STATE / 'notify-errors.log', f'{time.time():.0f} ntfy: {type(exc).__name__}: {exc}\n')
 
 
 MAX_BODY_BYTES = 256 * 1024
@@ -3351,8 +3418,7 @@ def event_command(agent, event):
                     target = valid[0]
         if state and not target and os.environ.get('TMUX'):
             STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with (STATE / 'hook-errors.log').open('a') as f:
-                f.write(f'{time.time():.0f} {agent}/{event}: no tmux pane in hook process ancestry; ignored stale environment\n')
+            append_capped_log(STATE / 'hook-errors.log', f'{time.time():.0f} {agent}/{event}: no tmux pane in hook process ancestry; ignored stale environment\n')
         if target:
             sock,pane,pid = target
             with closing(db()) as con:
@@ -3419,8 +3485,7 @@ def event_command(agent, event):
                 remember_hints(con, sock, pane, pid, hints, session_key, agent=agent)
     except Exception as exc:
         STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with (STATE / 'hook-errors.log').open('a') as f:
-            f.write(f'{time.time():.0f} {agent}/{event}: {type(exc).__name__}: {exc}\n')
+        append_capped_log(STATE / 'hook-errors.log', f'{time.time():.0f} {agent}/{event}: {type(exc).__name__}: {exc}\n')
     # Cursor and Antigravity hooks require schema-valid decisions; never block agent work.
     if agent == 'cursor' and event in (
         'beforeShellExecution', 'beforeMCPExecution',
@@ -3795,6 +3860,7 @@ def install_view_hooks(sock=None):
         prior.append(value)
     backup = STATE / 'backups' / f'view-hooks-{time.time_ns()}'
     backup.mkdir(parents=True)
+    prune_backups(STATE / 'backups', 'view-hooks-*')
     (backup / 'sidebar.conf').write_text(original)
     (backup / 'runtime-hooks.conf').write_text('\n'.join(prior) + '\n')
     launch = shlex.join(['env', 'TMUX_ATTN_STATE_DIR=' + str(STATE), sys.executable, str(ROOT / 'attention.py')])
@@ -5440,12 +5506,21 @@ def web_later_db():
             label TEXT NOT NULL, PRIMARY KEY(host,pane,pid))''')
         con.execute('''CREATE TABLE IF NOT EXISTS handled_actions (
             host TEXT NOT NULL, pane TEXT NOT NULL, pid TEXT NOT NULL,
-            revision INTEGER NOT NULL, item_id TEXT NOT NULL,
+            revision INTEGER NOT NULL, item_id TEXT NOT NULL, handled_at INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(host,pane,pid,revision,item_id))''')
+        columns = {row[1] for row in con.execute('PRAGMA table_info(handled_actions)')}
+        if 'handled_at' not in columns:
+            con.execute('ALTER TABLE handled_actions ADD COLUMN handled_at INTEGER NOT NULL DEFAULT 0')
+            # Rows from before the column existed start their offline window now, not expired on sight.
+            con.execute('UPDATE handled_actions SET handled_at=? WHERE handled_at=0', (int(time.time()),))
         con.execute('''CREATE TABLE IF NOT EXISTS drafts (
             host TEXT NOT NULL, pane TEXT NOT NULL, pid TEXT NOT NULL,
             text TEXT NOT NULL, attachments TEXT NOT NULL, updated_at INTEGER NOT NULL,
             PRIMARY KEY(host,pane,pid))''')
+        con.execute('''CREATE TABLE IF NOT EXISTS sent_attachments (
+            pane TEXT NOT NULL, pid TEXT NOT NULL, sent_at INTEGER NOT NULL,
+            text TEXT NOT NULL, items TEXT NOT NULL)''')
+        con.execute('CREATE INDEX IF NOT EXISTS sent_attachments_pane ON sent_attachments(pane, pid, sent_at)')
         return con
     except Exception:
         con.close()
@@ -5505,6 +5580,106 @@ def read_web_draft(host, pane, pid):
 def clear_web_draft(host, pane, pid):
     with closing(web_later_db()) as con, con:
         con.execute('DELETE FROM drafts WHERE host=? AND pane=? AND pid=?', (host, pane, pid))
+
+
+# Attachments of web sends, so the history can show them next to the matching user message.
+# The transcript only keeps the text (and pasted paths), so this ledger is the source of names and thumbnails.
+SENT_ATTACHMENTS_PER_PANE = 50
+SENT_TEXT_MAX = 4000
+
+
+def sent_attachment_items(images, files, attachments):
+    """[{id, name, kind}] for the ids a send carried, named from the client's attachment list."""
+    names = {item['id']: item for item in (attachments or [])}
+    items = []
+    for kind, ids in (('image', images), ('file', files)):
+        for upload_id in ids or []:
+            known = names.get(upload_id) or {}
+            items.append({'id': upload_id, 'name': known.get('name') or upload_id, 'kind': kind})
+    return items
+
+
+def record_sent_attachments(pane, pid, text, items, now=None):
+    if not items:
+        return
+    now = int(time.time() if now is None else now)
+    pid = str(pid)
+    payload = json.dumps(items, ensure_ascii=False, separators=(',', ':'))
+    with closing(web_later_db()) as con, con:
+        con.execute('DELETE FROM sent_attachments WHERE sent_at < ?', (now - UPLOAD_TTL_SECONDS,))
+        con.execute('INSERT INTO sent_attachments(pane,pid,sent_at,text,items) VALUES(?,?,?,?,?)',
+                    (pane, pid, now, normalize_preview(text)[:SENT_TEXT_MAX], payload))
+        con.execute('''DELETE FROM sent_attachments WHERE pane=? AND pid=? AND rowid NOT IN (
+            SELECT rowid FROM sent_attachments WHERE pane=? AND pid=? ORDER BY rowid DESC LIMIT ?)''',
+                    (pane, pid, pane, pid, SENT_ATTACHMENTS_PER_PANE))
+
+
+def prune_sent_attachments(now=None):
+    """Drop ledger rows whose uploads have expired. Runs at web start, so idle panes do not keep them."""
+    now = int(time.time() if now is None else now)
+    with closing(web_later_db()) as con, con:
+        con.execute('DELETE FROM sent_attachments WHERE sent_at < ?', (now - UPLOAD_TTL_SECONDS,))
+
+
+def sent_attachment_records(pane, pid, now=None):
+    """Recent web sends for a pane, newest first: [{'text', 'items'}]."""
+    now = int(time.time() if now is None else now)
+    with closing(web_later_db()) as con:
+        rows = con.execute(
+            'SELECT text, items FROM sent_attachments WHERE pane=? AND pid=? AND sent_at>=? ORDER BY rowid DESC LIMIT ?',
+            (pane, str(pid), now - UPLOAD_TTL_SECONDS, SENT_ATTACHMENTS_PER_PANE)).fetchall()
+    records = []
+    for text, raw in rows:
+        try:
+            items = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(items, list) and items:
+            records.append({'text': text, 'items': items})
+    return records
+
+
+def sent_text_matches(user, sent):
+    """Does a transcript user message (normalised, maybe clipped to '…') come from a send with this text?"""
+    key = sent or ATTACHMENT_ONLY_TEXT
+    if user == key:
+        return True
+    if not sent or not user:
+        return False
+    if user.endswith('…'):
+        prefix = user[:-1].rstrip()
+        return bool(prefix) and sent.startswith(prefix)
+    # The agent may append text of its own (for example a pasted path it kept as text).
+    return user.startswith(sent)
+
+
+def match_sent_attachments(users, records):
+    """Per user message, in the same order as `users`, the items of the send it came from ([] if none)."""
+    free = list(records)
+    matched = [[] for _ in users]
+    for index in reversed(range(len(users))):
+        user = normalize_preview(users[index])
+        for position, record in enumerate(free):
+            if sent_text_matches(user, record['text']):
+                matched[index] = record['items']
+                del free[position]
+                break
+    return matched
+
+
+def preview_with_sent_attachments(preview, pane, pid):
+    """Add `attachments`, aligned with `users`, to a sheet preview. Never fails the preview itself."""
+    users = preview.get('users') or []
+    if not users:
+        return preview
+    try:
+        records = sent_attachment_records(pane, pid)
+        preview['attachments'] = match_sent_attachments(users, records) if records else [[] for _ in users]
+    except sqlite3.Error as exc:
+        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        append_capped_log(STATE / 'hook-errors.log', f'{time.time():.0f} sent attachments: {type(exc).__name__}: {exc}\n')
+        preview['attachments'] = [[] for _ in users]
+    return preview
 
 
 def write_web_draft(host, pane, pid, text, attachments, updated_at):
@@ -5738,15 +5913,15 @@ def web_inbox_fleet(fleet):
                 con.execute('DELETE FROM workstreams WHERE host=? AND pane=? AND pid=?', key)
             elif key in agents:
                 agents[key]['workstream_label'] = clean(label[:80], 80)
-        for host, pane, pid, revision, item_id in con.execute(
-                'SELECT host,pane,pid,revision,item_id FROM handled_actions').fetchall():
+        for host, pane, pid, revision, item_id, handled_at in con.execute(
+                'SELECT host,pane,pid,revision,item_id,handled_at FROM handled_actions').fetchall():
             key = host, pane, pid
             agent = agents.get(key)
             current_revision = agent.get('revision') if agent else None
             superseded = (type(current_revision) is int and
                           (current_revision > revision or
                            (current_revision == revision and agent.get('state') != 'IDLE')))
-            if host in online and (not agent or superseded):
+            if (host in online and (not agent or superseded)) or handled_action_expired(host, online, handled_at):
                 con.execute('DELETE FROM handled_actions WHERE host=? AND pane=? AND pid=? AND revision=? AND item_id=?',
                             (*key, revision, item_id))
             elif agent and agent.get('revision') == revision:
@@ -5793,8 +5968,8 @@ def dispatch_web_inbox(payload, include_local=True, fleet=None):
             else:
                 con.execute('DELETE FROM workstreams WHERE host=? AND pane=? AND pid=?', identity)
         elif action == 'handle':
-            con.execute('INSERT OR IGNORE INTO handled_actions(host,pane,pid,revision,item_id) VALUES(?,?,?,?,?)',
-                        (*identity, revision, item_id))
+            con.execute('INSERT OR IGNORE INTO handled_actions(host,pane,pid,revision,item_id,handled_at) VALUES(?,?,?,?,?,?)',
+                        (*identity, revision, item_id, int(time.time())))
         else:
             con.execute('DELETE FROM handled_actions WHERE host=? AND pane=? AND pid=? AND revision=? AND item_id=?',
                         (*identity, revision, item_id))
@@ -6927,6 +7102,9 @@ def start_local_update(ref):
                 return 200, {'ok': True, 'started': False, 'running': True, 'ref': previous.get('ref')}
         log_path = STATE / 'remote-update.log'
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        if log_path.is_file() and log_path.stat().st_size > LOG_MAX_BYTES:
+            # Each attempt's output is only needed until the next attempt starts.
+            log_path.write_bytes(b'')
         log = open(log_path, 'ab')
         try:
             # Publish before spawning: polling must never see an earlier
@@ -7191,6 +7369,7 @@ def dispatch_send(payload):
                 'pane': pane, 'pid': pid, 'text': text, 'submit': submit, 'images': images,
                 '_local_only': True,
                 **({'files': files} if files else {}),
+                **({'attachments': payload['attachments']} if payload.get('attachments') else {}),
             }).encode()
             request = Request(
                 peer['url'].rstrip('/') + '/api/send',
@@ -7217,13 +7396,19 @@ def dispatch_send(payload):
         if error:
             return 409, {'ok': False, 'error': error}
         error = send_to_pane(pane, pid, text, submit=bool(submit), images=images, **({'files': files} if files else {}))
+        if not error and submit and (images or files):
+            try:
+                record_sent_attachments(pane, pid, text, sent_attachment_items(
+                    images, files, sanitize_draft_attachments(payload.get('attachments') or []) or []))
+            except sqlite3.Error as exc:
+                STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+                append_capped_log(STATE / 'hook-errors.log', f'{time.time():.0f} web/send attachments: {type(exc).__name__}: {exc}\n')
         if not error and submit and is_new_session_command(text, images, files):
             try:
                 reset_pane_conversation(resolve_socket(), pane, str(pid))
             except Exception as exc:
                 STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-                with (STATE / 'hook-errors.log').open('a') as log:
-                    log.write(f'{time.time():.0f} web/new-session reset: {type(exc).__name__}: {exc}\n')
+                append_capped_log(STATE / 'hook-errors.log', f'{time.time():.0f} web/new-session reset: {type(exc).__name__}: {exc}\n')
     if error:
         return 409, {'ok': False, 'error': error}
     return 200, {'ok': True, 'pane': pane, 'pid': pid, 'host': local}
@@ -7435,6 +7620,7 @@ def dispatch_preview(payload):
     files = readable_output_files(snapshot['preview'].get('agent', ''))
     if files:
         snapshot['preview']['output_files'] = files
+    preview_with_sent_attachments(snapshot['preview'], pane, pid)
     return 200, {'ok': True, 'pane': pane, 'pid': pid, 'host': local, **snapshot}
 
 
@@ -8469,6 +8655,12 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
         def log_message(self, format, *args):
             sys.stderr.write("%s - %s\n" % (self.address_string(), format % args))
 
+        def log_request(self, code='-', size='-'):
+            # Dashboard polls succeed all day; only failed requests belong in the service's error log.
+            if str(code).isdigit() and int(code) < 400:
+                return
+            super().log_request(code, size)
+
         def _send(self, code, body, content_type, headers=None):
             payload = body if isinstance(body, bytes) else body.encode()
             self.send_response(code)
@@ -8772,8 +8964,120 @@ class BoundedHTTPServer(ThreadingHTTPServer):
             self.slots.release()
 
 
+STORAGE_MAINTENANCE_SECONDS = 3600
+WORK_REQUESTS_KEEP = 1000
+WORK_PROJECTS_KEEP = 200
+HANDLED_OFFLINE_TTL_SECONDS = 30 * 24 * 3600
+SQLITE_COMPACT_MIN_FREE_BYTES = 16 * 1024 * 1024
+
+
+class CappedLogStream:
+    """Stands in for sys.stderr in the web process so launchd's error log stays bounded.
+
+    Whole lines go through append_capped_log; a partial line waits for its newline.
+    """
+
+    def __init__(self, path, max_bytes=None):
+        self.path = Path(path)
+        self.max_bytes = max_bytes
+        self._pending = ''
+        self._lock = threading.Lock()
+
+    def write(self, text):
+        text = str(text)
+        with self._lock:
+            *lines, self._pending = (self._pending + text).split('\n')
+        for line in lines:
+            append_capped_log(self.path, line, self.max_bytes)
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+
+def handled_action_expired(host, online, handled_at, now=None):
+    """Online hosts clear their own handled rows; rows for offline hosts expire after 30 days."""
+    now = time.time() if now is None else now
+    return host not in online and now - int(handled_at or 0) > HANDLED_OFFLINE_TTL_SECONDS
+
+
+def prune_work_db():
+    """Keep the newest launch-idempotency records and the most recent unpinned projects."""
+    with closing(work_db()) as con, con:
+        con.execute('DELETE FROM requests WHERE rowid NOT IN '
+                    '(SELECT rowid FROM requests ORDER BY rowid DESC LIMIT ?)', (WORK_REQUESTS_KEEP,))
+        con.execute('DELETE FROM projects WHERE pinned=0 AND path NOT IN '
+                    '(SELECT path FROM projects WHERE pinned=0 ORDER BY last_used DESC LIMIT ?)', (WORK_PROJECTS_KEEP,))
+
+
+def compact_databases(min_free_bytes=SQLITE_COMPACT_MIN_FREE_BYTES):
+    """VACUUM state databases with lots of free pages; SQLite never shrinks its files on its own.
+
+    A busy database just fails the lock and is retried at the next maintenance pass.
+    """
+    for name in ('inbox.sqlite3', 'web-later.sqlite3', 'work.sqlite3'):
+        path = STATE / name
+        if not path.exists():
+            continue
+        try:
+            with closing(sqlite3.connect(path, timeout=3, isolation_level=None)) as con:
+                page_size = con.execute('PRAGMA page_size').fetchone()[0]
+                free_pages = con.execute('PRAGMA freelist_count').fetchone()[0]
+                if free_pages * page_size >= min_free_bytes:
+                    con.execute('VACUUM')
+        except sqlite3.Error:
+            continue
+
+
+def cap_remote_update_log():
+    """Keep the newest half of remote-update.log once it outgrows its cap; the updater appends, so this is safe mid-run."""
+    path = STATE / 'remote-update.log'
+    if not path.is_file():
+        return
+    with open(path, 'a+b') as log:
+        fcntl.flock(log, fcntl.LOCK_EX)
+        _trim_log_handle(log, 0)
+
+
+def log_maintenance_error(error):
+    append_capped_log(STATE / 'maintenance-errors.log', f'{time.time():.0f} {type(error).__name__}: {error}')
+
+
+def run_storage_maintenance(now=None):
+    """Bound everything that grows: uploads, extracted zips, ledger rows, work records, free SQLite pages.
+
+    Each step is isolated so one failure does not skip the rest.
+    """
+    now = time.time() if now is None else now
+    steps = (
+        lambda: prune_uploads(now),
+        prune_extracted,
+        lambda: prune_sent_attachments(now),
+        prune_work_db,
+        cap_remote_update_log,
+        compact_databases,
+    )
+    for step in steps:
+        try:
+            step()
+        except Exception as error:
+            log_maintenance_error(error)
+
+
+def storage_maintenance_loop(stop):
+    while not stop.wait(STORAGE_MAINTENANCE_SECONDS):
+        run_storage_maintenance()
+
+
 def serve_web(host='127.0.0.1', port=7788, fleet_only=False):
-    prune_uploads()
+    run_storage_maintenance()
+    stop = threading.Event()
+    threading.Thread(target=storage_maintenance_loop, args=(stop,), name='storage-maintenance', daemon=True).start()
+    real_stderr = sys.stderr
+    sys.stderr = CappedLogStream(STATE / 'web.err.log')
     feeds = FeedSnapshots(include_local=not fleet_only)
     handler = make_web_handler(fleet_only=fleet_only, bind=host, port=port, snapshots=feeds)
     server = BoundedHTTPServer((host, port), handler)
@@ -8790,8 +9094,10 @@ def serve_web(host='127.0.0.1', port=7788, fleet_only=False):
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
         feeds.stop()
         server.server_close()
+        sys.stderr = real_stderr
 
 
 def ensure_sidebars(target=None):
