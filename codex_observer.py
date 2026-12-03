@@ -1575,6 +1575,41 @@ def sync_attention_overlay(con, sock, pane, pid, key, screen, previous, overlays
     return False
 
 
+def codex_welcome_screen(screen, cwd, home):
+    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    if not cwd or len(lines) < 5:
+        return False
+    prompt, footer, shortcuts = lines[-3:]
+    if prompt != f'› {_CODEX_IDLE_PLACEHOLDER}' or not shortcuts.startswith('← for agents · ? for shortcuts'):
+        return False
+    fields = footer.split(' · ')
+    paths = {cwd}
+    if Path(cwd).is_relative_to(home):
+        paths.add(str(Path('~') / Path(cwd).relative_to(home)))
+    if len(fields) != 2 or fields[1] not in paths:
+        return False
+    # The welcome panel can contain several rows of Braille artwork. Walk back
+    # through that artwork only, so a transcript under the banner can't pass.
+    end = len(lines) - 3
+    while end > 2 and re.fullmatch(r'[\u2800-\u28ff ]+', lines[end - 1]):
+        end -= 1
+    return lines[end - 1] in paths and bool(re.fullmatch(r'>_ OpenAI Codex \(v[^()]+\)', lines[end - 2]))
+
+
+def detach_exited_codex(con, mapping):
+    sock, pane, pid, cli_pid, thread, path, origin = (
+        mapping[key] for key in ('socket', 'pane', 'pid', 'cli_pid', 'thread_id', 'rollout_path', 'origin')
+    )
+    with con:
+        removed = con.execute("""DELETE FROM codex_sessions
+            WHERE socket=? AND pane=? AND pid=? AND cli_pid=? AND thread_id=? AND rollout_path=? AND origin=?
+            AND EXISTS (SELECT 1 FROM panes WHERE socket=? AND pane=? AND pid=? AND agent='codex' AND state='IDLE')""",
+            (sock, pane, pid, cli_pid, thread, path, origin, sock, pane, pid))
+        if removed.rowcount:
+            record(con, sock, pane, pid, 'codex', 'IDLE', 'Waiting for next task',
+                   replace_identity=True, source='observer', clear_source=True)
+
+
 def discover(con, sock, live, table, attempted):
     for (pane,pane_pid),meta in live.items():
         candidates = native_codex_pids(pane_pid,table)
@@ -1582,7 +1617,8 @@ def discover(con, sock, live, table, attempted):
             continue
         cli_pid = candidates[0]
         existing = con.execute('SELECT * FROM codex_sessions WHERE socket=? AND pane=? AND pid=?',(sock,pane,pane_pid)).fetchone()
-        resumed = 'resume' in table[cli_pid][1].split()
+        args = table[cli_pid][1].split()
+        resumed = 'resume' in args
         same_cli = bool(existing and existing['cli_pid'] == cli_pid)
         if not existing and cli_pid in attempted and time.monotonic()-attempted[cli_pid] < 60:
             continue
@@ -1600,6 +1636,12 @@ def discover(con, sock, live, table, attempted):
                 screen = tmux('capture-pane','-p','-J','-t',pane,check=False,sock=sock)
                 match = resumed_match(state_db,cwd,screen,home=home)
                 origin = 'resume'
+                if (not match and not resumed and 'fork' not in args and existing
+                    and existing['cli_pid'] and existing['cli_pid'] not in table
+                    and codex_welcome_screen(screen, cwd, home)):
+                    detach_exited_codex(con, existing)
+                    attempted.pop(cli_pid, None)
+                    continue
             if not match and not resumed and not same_cli:
                 match = startup_match(state_db,cwd,process_start(cli_pid))
                 origin = 'startup'
