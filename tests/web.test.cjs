@@ -5591,3 +5591,140 @@ test('stale retry snapshots hide their countdown and cannot send actions', async
   }
   assert.deepEqual(requests, []);
 });
+
+test('phone layout sticks only the slim status bar while filters scroll away and desktop is untouched', () => {
+  const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
+  const barStart = html.indexOf('id="topbar"');
+  const barEnd = html.indexOf('id="hosts"', barStart);
+  const bar = html.slice(barStart, barEnd);
+  for (const id of ['work-open', 'clock', 'more-toggle', 'more-panel', 'font-size-ctrl', 'notify-toggle', 'info-wrap', 'meta', 'summary', 'refresh-bar']) {
+    assert.ok(bar.includes(`id="${id}"`), `${id} belongs to the status bar`);
+  }
+  // Controls folded into the menu keep their ids, so existing handlers keep working.
+  const panel = bar.slice(bar.indexOf('id="more-panel"'));
+  for (const id of ['font-size-ctrl', 'notify-toggle', 'info-wrap']) assert.ok(panel.includes(`id="${id}"`), `${id} lives in the menu`);
+  assert.ok(!bar.includes('id="agent-filters"') && !bar.includes('id="agent-usage"'), 'filters and usage are not in the sticky bar');
+
+  const marker = html.indexOf('/* Phones (<= 600px)');
+  assert.ok(marker > 0, 'phone block exists');
+  const desktop = html.slice(0, marker);
+  const phone = html.slice(marker, html.indexOf('</style>', marker));
+  assert.match(phone, /@media \(max-width: 600px\) \{/);
+  assert.match(phone, /\n\s+header \{ display: contents; \}/);
+  assert.match(phone, /\.topbar \{[^}]*position: sticky;[^}]*top: 0;/);
+  assert.match(phone, /\.brand-actions > \.work-open \{[^}]*position: fixed;/);
+  assert.match(phone, /\.host-pill\.empty:not\(\.active\):not\(\.bad\) \{ display: none; \}/);
+  assert.match(phone, /\.card \.preview-line\.agent ~ \.preview-line\.user \{ display: none; \}/);
+  assert.doesNotMatch(desktop, /header \{ display: contents/, 'header is only flattened on phones');
+  assert.match(desktop, /\.more-wrap, \.more-panel \{ display: contents; \}/);
+  assert.match(desktop, /\.more-btn, \.more-meta \{ display: none; \}/);
+  // Tab order follows the screen: status chips, then the menu, then the new-work button.
+  const order = id => bar.indexOf(`id="${id}"`);
+  assert.ok(order('summary') < order('more-toggle') && order('more-toggle') < order('work-open'));
+});
+
+test('the phone menu opens, closes on Escape and outside taps, and a dismissing tap never opens the card below', () => {
+  const removed = [];
+  const ui = dashboard({ document: { removeEventListener: (type, fn, capture) => removed.push([type, fn, capture]) } });
+  const toggle = ui.elements.get('more-toggle');
+  const opened = () => toggle.getAttribute('aria-expanded') === 'true';
+  assert.equal(opened(), false);
+  toggle.listeners.click();
+  assert.equal(opened(), true);
+  toggle.listeners.click();
+  assert.equal(opened(), false);
+
+  // Escape closes one layer at a time: the open server-info panel first, then the menu.
+  toggle.listeners.click();
+  ui.elements.get('info-toggle').listeners.click();
+  assert.equal(ui.elements.get('info-panel').hidden, false);
+  ui.document.listeners.keydown({ key: 'Escape' });
+  assert.equal(ui.elements.get('info-panel').hidden, true);
+  assert.equal(opened(), true);
+  ui.document.listeners.keydown({ key: 'Escape' });
+  assert.equal(opened(), false);
+
+  // A tap inside the menu keeps it open; a tap outside closes it and swallows exactly that one click.
+  toggle.listeners.click();
+  ui.document.listeners.pointerdown({ target: ui.elements.get('more-wrap') });
+  assert.equal(opened(), true);
+  assert.equal(ui.document.listeners.click, undefined, 'no guard while the menu stays open');
+  ui.document.listeners.pointerdown({ target: {} });
+  assert.equal(opened(), false);
+  const swallow = ui.document.listeners.click;
+  const click = { prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  swallow(click);
+  assert.equal(click.prevented && click.stopped, true);
+  assert.deepEqual(removed.at(-1), ['click', swallow, true], 'the guard removes itself after one click');
+
+  // If the touch became a scroll no click arrives; the next gesture disarms the stale guard.
+  toggle.listeners.click();
+  ui.document.listeners.pointerdown({ target: {} });
+  const stale = ui.document.listeners.click;
+  ui.document.listeners.pointerdown({ target: {} });
+  assert.deepEqual(removed.at(-1), ['click', stale, true]);
+
+  // Closing the menu also closes server info, so no stale panel is left open inside it.
+  toggle.listeners.click();
+  ui.elements.get('info-toggle').listeners.click();
+  assert.equal(ui.elements.get('info-panel').hidden, false);
+  toggle.listeners.click();
+  assert.equal(ui.elements.get('info-panel').hidden, true);
+});
+
+test('the phone menu repeats the status line and the pending-restart cue that the bar no longer shows', async () => {
+  const ui = dashboard({ allowInfoFetch: true, fetchRequest: async () => jsonReply({
+    ok: true, version: 'new', started_version: 'old', host: 'h', peers: [], fleet_only: false,
+  }) });
+  ui.render({ hosts: [{ name: 'alpha', ok: true }], agents: [agent('alpha', 'RUNNING')], summary: { tracked: 1, untracked: 0 } });
+  assert.equal(ui.elements.get('more-meta').textContent, ui.elements.get('meta').textContent);
+  assert.match(ui.elements.get('more-meta').textContent, /追蹤 1/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.elements.get('more-dot').hidden, false);
+  assert.match(ui.elements.get('more-toggle').getAttribute('aria-label'), /程式已更新，需要重啟/);
+});
+
+test('section jumps clear the slim phone bar and fall back to the header elsewhere', () => {
+  const ui = dashboard();
+  const group = { open: false, style: {}, scrollIntoView() { this.scrolled = true; } };
+  const rect = height => ({ getBoundingClientRect: () => ({ height }) });
+  ui.document.getElementById = id => (id === 'group-later' || id === 'group-wait') ? group : ui.elements.get(id);
+  const hosts = [{ name: 'alpha', ok: true }];
+  ui.render({ hosts, agents: [{ ...review('one', 2, 2), host: 'alpha', later: true }, filterSession('codex', 'alpha', 'WAIT')] });
+  assert.match(ui.elements.get('summary').innerHTML, /<span class="later-word"> 稍後<\/span>/);
+  const jumpLater = () => ui.elements.get('summary').listeners.click({ target: { closest: s => s === '[data-later-jump]' ? {} : null } });
+  const jumpWait = () => ui.elements.get('summary').listeners.click({ target: { closest: s => s === '.stat[data-group]' ? { dataset: { group: 'wait' } } : null } });
+
+  // Phone: header is display: contents (height 0), so the sticky .topbar is what must be cleared.
+  ui.context.window.getComputedStyle = () => ({ position: 'sticky' });
+  ui.document.querySelector = selector => selector === '.topbar' ? rect(55.2) : selector === 'header' ? rect(0) : null;
+  jumpLater();
+  assert.equal(group.style.scrollMarginTop, '64px');
+  group.style.scrollMarginTop = '';
+  jumpWait();
+  assert.equal(group.style.scrollMarginTop, '64px');
+
+  // Wider screens: the header sticks, as before, and wait jumps keep using the stylesheet margin.
+  ui.context.window.getComputedStyle = () => ({ position: 'static' });
+  ui.document.querySelector = selector => selector === 'header' ? rect(292) : null;
+  group.style.scrollMarginTop = '';
+  jumpLater();
+  assert.equal(group.style.scrollMarginTop, '300px');
+  group.style.scrollMarginTop = '';
+  jumpWait();
+  assert.equal(group.style.scrollMarginTop, '');
+});
+
+test('widening past the phone layout drops a stale open menu without losing preview re-measuring', () => {
+  const browser = fakeBrowser();
+  let phone = true;
+  browser.window.matchMedia = query => ({ matches: phone && query === '(max-width: 600px)' });
+  const ui = dashboard({ window: browser.window });
+  const toggle = ui.elements.get('more-toggle');
+  toggle.listeners.click();
+  browser.listeners.resize();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true', 'still a phone: stays open');
+  phone = false;
+  browser.listeners.resize();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+});

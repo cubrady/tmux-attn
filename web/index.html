@@ -167,6 +167,27 @@
       flex-shrink: 1;
       min-width: 0;
     }
+    /* The ⋯ menu only exists on phones. Elsewhere its wrappers vanish and the controls keep their old order. */
+    .more-wrap, .more-panel { display: contents; }
+    .more-btn, .more-meta { display: none; }
+    .more-dot {
+      position: absolute;
+      top: -2px;
+      right: -2px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--wait);
+      box-shadow: 0 0 0 2px var(--bg);
+    }
+    .more-dot[hidden] { display: none; }
+    /* work-open is last in the DOM (phone tab order) but first on screen. */
+    .topbar { display: flex; flex-direction: column; }
+    .brand { order: -1; }
+    .brand-actions > .work-open { order: -1; }
+    .brand-actions .font-size-ctrl, .brand-actions .notify-btn { order: 1; }
+    .brand-actions > .live { order: 2; }
+    .brand-actions .info-wrap { order: 3; }
     .notify-btn {
       appearance: none;
       position: relative;
@@ -3046,15 +3067,168 @@
     .work-submit:disabled { opacity: .45; cursor: default; }
     .work-panel button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     @media (max-width: 480px) { .brand > h1 { flex-shrink: 0; } .brand-actions { flex-wrap: wrap; } .brand-actions > * { flex-shrink: 0; } .work-overlay { padding: 8px; } .work-panel { padding: 18px; max-height: calc(100dvh - 16px); } .work-open { padding-inline: 8px; font-size: .75rem; } }
+
+    /* Phones (<= 600px): only a slim status bar sticks; filters scroll away, secondary controls fold into ⋯, new work is a FAB. */
+    @media (max-width: 600px) {
+      body { padding: 0 12px calc(88px + env(safe-area-inset-bottom)); }
+      header { display: contents; }
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 5;
+        display: flex;
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 8px;
+        margin: 0 -12px;
+        padding: max(6px, env(safe-area-inset-top)) 12px 6px;
+        background: var(--bg);
+        border-bottom: 1px solid var(--line);
+      }
+      .brand, .brand-actions, .topbar-live { display: contents; }
+      .brand > h1, .meta { display: none; }
+      .summary { order: 1; flex: 1 1 0; min-width: 0; grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-radius: 10px; }
+      .stat { display: flex; align-items: center; justify-content: center; min-height: 40px; padding: 4px 2px; }
+      .stat .n { font-size: 0.95rem; }
+      .stat .l, .later-word {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: 0;
+        min-height: 0;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+      .stat { position: relative; }
+      .summary-later { grid-column: auto; min-height: 40px; padding: 4px 6px; justify-content: center; font-size: 0.72rem; }
+      .live { order: 2; }
+      .live[data-state="loading"], .live[data-state="live"], .live[data-state="updating"] { font-size: 0; gap: 0; padding: 7px; max-width: none; }
+      .live[data-state="offline"], .live[data-state="stale"] { order: 4; flex: 1 0 100%; justify-content: center; max-width: none; }
+      .more-wrap { order: 3; display: block; position: relative; }
+      .more-btn {
+        appearance: none;
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--card);
+        color: var(--fg);
+        font: 700 1.15rem/1 var(--font);
+        cursor: pointer;
+      }
+      .more-btn[aria-expanded="true"] { border-color: var(--accent); }
+      .more-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .more-panel {
+        display: none;
+        position: absolute;
+        top: calc(100% + 8px);
+        right: 0;
+        z-index: 30;
+        flex-direction: column;
+        gap: 8px;
+        width: min(320px, calc(100vw - 24px));
+        max-height: calc(100dvh - 96px);
+        overflow: auto;
+        padding: 10px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--card);
+        box-shadow: 0 12px 32px rgba(15, 23, 42, 0.28);
+      }
+      .more-btn[aria-expanded="true"] + .more-panel { display: flex; }
+      .more-panel > * { order: 0; }
+      .more-panel .more-meta { display: block; padding: 2px 4px 0; color: var(--muted); font-size: 0.74rem; font-variant-numeric: tabular-nums; }
+      .more-panel .font-size-ctrl { display: flex; justify-content: flex-end; border-radius: 12px; padding: 3px; gap: 4px; }
+      .more-panel .font-size-ctrl::before { content: "字型大小"; margin-right: auto; padding-left: 8px; align-self: center; color: var(--muted); font-size: 0.8rem; font-weight: 600; }
+      .more-panel .font-btn { width: 44px; height: 36px; border-radius: 9px; font-size: 0.95rem; }
+      .more-panel .notify-btn { width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 12px; font-size: 0.8rem; }
+      .more-panel .info-wrap { display: block; width: 100%; }
+      .more-panel .info-btn { width: 100%; height: 40px; justify-content: flex-start; gap: 8px; padding: 0 12px; border-radius: 12px; }
+      .more-panel .info-btn::after { content: "連線資訊"; font-size: 0.8rem; font-weight: 600; }
+      .more-panel .info-dot { top: 6px; right: 8px; }
+      .more-panel .info-pop { position: static; padding-top: 8px; }
+      .more-panel .info-card { width: auto; max-height: none; box-shadow: none; background: var(--bg); }
+      /* New work: a thumb-reach FAB instead of a header button. */
+      .brand-actions > .work-open {
+        position: fixed;
+        right: 16px;
+        bottom: calc(16px + env(safe-area-inset-bottom));
+        z-index: 10;
+        display: grid;
+        place-items: center;
+        width: 52px;
+        height: 52px;
+        min-height: 0;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: var(--accent);
+        color: var(--accent-fg);
+        font-size: 1.6rem;
+        line-height: 1;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+      }
+      .brand-actions > .work-open .work-open-label {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+      body.sheet-open .brand-actions > .work-open { display: none; }
+      /* Filters: one swipeable row each instead of wrapping into four. */
+      .hosts {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        margin: 5px -12px 0;
+        padding: 3px 12px;
+        scrollbar-width: none;
+        overscroll-behavior-x: contain;
+      }
+      .hosts::-webkit-scrollbar, .agent-filters::-webkit-scrollbar { display: none; }
+      .host-pill { flex: 0 0 auto; padding: 6px 10px; font-size: 0.72rem; }
+      .host-pill.empty:not(.active):not(.bad) { display: none; }
+      .filter-bar { flex-wrap: wrap; gap: 6px 8px; margin-top: 8px; }
+      .agent-filters { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding: 3px 2px; margin: -3px -2px; scrollbar-width: none; overscroll-behavior-x: contain; }
+      .agent-filter-label, .agent-filter { flex: 0 0 auto; white-space: nowrap; }
+      .agent-filter { padding: 6px 10px; font-size: 0.72rem; }
+      .usage-toggle { padding: 6px 8px; }
+      /* "usage unavailable / retry" is a notice, not a control: give it its own quiet row. */
+      .usage-bar-head:has(> .usage-panel-title) { flex: 0 0 100%; justify-content: space-between; margin-left: 0; font-size: 0.72rem; }
+      .usage-bar-head > .usage-panel-title { color: var(--muted); font-size: 0.72rem; font-weight: 500; }
+      .section { scroll-margin-top: 4.75rem; }
+      /* Cards: show more of them per screen. */
+      .card { padding: 10px 10px 10px 12px; }
+      .card .preview { padding-top: 10px; }
+      .card .preview-line .text.md { max-height: calc(1.45em * 2); }
+      .card .preview-line.agent ~ .preview-line.user { display: none; }
+    }
   </style>
 </head>
 <body class="is-loading">
   <div class="wrap">
     <header>
+      <div class="topbar" id="topbar">
+      <div class="live-content topbar-live">
+        <div class="meta" id="meta"></div>
+        <div class="summary" id="summary" aria-live="polite"></div>
+      </div>
       <div class="brand">
         <h1>Attention</h1>
         <div class="brand-actions">
-          <button type="button" class="work-open" id="work-open">＋ 開新工作</button>
+          <div class="live" id="clock" data-state="loading">…</div>
+          <div class="more-wrap" id="more-wrap">
+            <button type="button" class="more-btn" id="more-toggle" aria-expanded="false" aria-controls="more-panel" aria-label="更多設定">⋯<span class="more-dot" id="more-dot" hidden aria-hidden="true"></span></button>
+            <div class="more-panel" id="more-panel">
+          <div class="more-meta" id="more-meta"></div>
           <div class="font-size-ctrl" id="font-size-ctrl" role="group" aria-label="調整字型大小">
             <button type="button" class="font-btn" id="font-dec" aria-label="縮小字型" title="縮小字型">−</button>
             <button type="button" class="font-btn font-reset" id="font-reset" aria-label="重設字型大小" title="重設字型大小 (100%)">A</button>
@@ -3065,7 +3239,6 @@
             <span id="notify-label">通知</span>
             <span class="notify-dot" id="notify-dot" hidden aria-hidden="true"></span>
           </button>
-          <div class="live" id="clock" data-state="loading">…</div>
           <div class="info-wrap" id="info-wrap">
             <button type="button" class="info-btn" id="info-toggle" aria-label="伺服器連線資訊" aria-expanded="false" aria-controls="info-panel">
               ?
@@ -3111,11 +3284,14 @@
               </div>
             </div>
           </div>
+            </div>
+          </div>
+          <button type="button" class="work-open" id="work-open"><span class="work-open-plus" aria-hidden="true">＋</span><span class="work-open-label"> 開新工作</span></button>
         </div>
       </div>
+      <div class="refresh-bar" id="refresh-bar" hidden aria-hidden="true"></div>
+      </div>
       <div class="live-content">
-        <div class="meta" id="meta"></div>
-        <div class="summary" id="summary" aria-live="polite"></div>
         <div class="hosts" id="hosts"></div>
         <div class="filter-bar">
           <div class="agent-filters" id="agent-filters" role="group" aria-label="依 coding agent 篩選" hidden></div>
@@ -3136,7 +3312,6 @@
           <div class="skel skel-host"></div>
         </div>
       </div>
-      <div class="refresh-bar" id="refresh-bar" hidden aria-hidden="true"></div>
     </header>
     <div class="update-hint" id="update-hint" hidden></div>
     <div class="live-content">
@@ -6419,7 +6594,7 @@
       }).join('');
       const later = counts.later || 0;
       document.getElementById('summary').innerHTML = stats + (later
-        ? `<button type="button" class="summary-later" data-later-jump aria-label="稍後 ${later}，展開並跳到稍後">🗃️ 稍後 <span class="count">${later}</span><span aria-hidden="true">›</span></button>`
+        ? `<button type="button" class="summary-later" data-later-jump aria-label="稍後 ${later}，展開並跳到稍後">🗃️<span class="later-word"> 稍後</span> <span class="count">${later}</span><span class="later-chev" aria-hidden="true">›</span></button>`
         : '');
     }
     function visibleSummaryCounts(agents) {
@@ -6644,11 +6819,13 @@
       const okHosts = hosts.filter(h => h.ok).length;
       const filterNote = (filtered ? `，篩選 ${[...hostFilters].join('、')}` : '') +
         (agentFilter ? `，Agent ${AGENT_LABELS[agentFilter]}` : '');
-      document.getElementById('meta').textContent =
+      const metaText =
         `追蹤 ${s.tracked || 0}，其他 ${s.untracked || 0}` +
         (hosts.length ? `，主機 ${okHosts}/${hosts.length}` : '') +
         filterNote +
         '，約 20 秒更新';
+      document.getElementById('meta').textContent = metaText;
+      document.getElementById('more-meta').textContent = metaText;
       paintNotifyButton();
       updateAttentionIndicators(latestAgents);
       notifyAttentionTransitions(latestAgents, hosts);
@@ -6730,9 +6907,20 @@
       markClippedPreviews();
       syncSheetFromData();
     }
+    // On phones only the slim .topbar sticks (the header around it is display: contents and measures 0).
+    function mobileStickyBar() {
+      const bar = document.querySelector('.topbar');
+      const style = bar && typeof window.getComputedStyle === 'function' ? window.getComputedStyle(bar) : null;
+      return style && style.position === 'sticky' ? bar : null;
+    }
+    function stickyOffset() {
+      const el = mobileStickyBar() || document.querySelector('header');
+      return Math.ceil(el?.getBoundingClientRect().height || 0) + 8;
+    }
     function jumpToGroup(key) {
       const el = document.getElementById(`group-${key}`);
       if (!el) return;
+      if (mobileStickyBar()) el.style.scrollMarginTop = `${stickyOffset()}px`;
       activeGroup = key;
       document.querySelectorAll('.stat[data-group]').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.group === key);
@@ -6746,8 +6934,7 @@
       document.querySelectorAll('.stat[data-group]').forEach(btn => btn.classList.remove('active'));
       laterExpanded = true;
       group.open = true;
-      const header = document.querySelector('header');
-      group.style.scrollMarginTop = `${Math.ceil(header?.getBoundingClientRect().height || 0) + 8}px`;
+      group.style.scrollMarginTop = `${stickyOffset()}px`;
       group.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     function escapeHtml(value) {
@@ -6949,6 +7136,7 @@
       if (event.key !== 'Escape') return;
       if (workOpen) closeWork();
       else if (infoOpen) closeInfo({ focusToggle: true });
+      else if (moreOpen()) { setMoreOpen(false); moreToggle.focus(); }
       else if (tableViewerOpen) closeTableViewer();
       else if (readerOpen && readerComposeExpanded) setReaderComposeExpanded(false);
       else if (readerOpen) closeReader();
@@ -6963,7 +7151,7 @@
     });
     window.addEventListener('hashchange', () => { routeSettled = applyRoute(); });
     // Line wraps change when the web font arrives or the window resizes, so the clipped marks must follow.
-    window.addEventListener('resize', markClippedPreviews);
+    window.addEventListener('resize', () => { markClippedPreviews(); dismissMoreOutsidePhone(); });
     if (document.fonts) document.fonts.addEventListener('loadingdone', markClippedPreviews);
     document.getElementById('sheet-env').addEventListener('click', (event) => {
       const toggle = event.target.closest('[data-toggle-path]');
@@ -7746,6 +7934,8 @@
       if (info) {
         const stale = !!info.version && !!info.started_version && info.version !== info.started_version;
         document.getElementById('info-dot').hidden = !stale;
+        document.getElementById('more-dot').hidden = !stale;
+        moreToggle.setAttribute('aria-label', stale ? '更多設定（程式已更新，需要重啟）' : '更多設定');
         document.getElementById('info-stale').hidden = !stale;
         infoToggle.setAttribute('aria-label', stale ? '伺服器連線資訊（程式已更新，需要重啟）' : '伺服器連線資訊');
         setText(document.getElementById('info-host'), info.host || '未知');
@@ -7775,6 +7965,19 @@
       }
       renderServerInfo();
     }
+    // Phones fold font size, notifications and server info into this menu; on wider screens it is inert.
+    const moreWrap = document.getElementById('more-wrap');
+    const moreToggle = document.getElementById('more-toggle');
+    function moreOpen() { return moreToggle.getAttribute('aria-expanded') === 'true'; }
+    function setMoreOpen(open) {
+      moreToggle.setAttribute('aria-expanded', String(open));
+      if (!open && infoOpen) closeInfo();
+    }
+    moreToggle.addEventListener('click', () => setMoreOpen(!moreOpen()));
+    // Rotating or widening past the phone layout leaves nothing to dismiss, so drop the stale open state.
+    function dismissMoreOutsidePhone() {
+      if (moreOpen() && typeof window.matchMedia === 'function' && !window.matchMedia('(max-width: 600px)').matches) setMoreOpen(false);
+    }
     function setInfoOpen(open) {
       infoOpen = open;
       infoToggle.setAttribute('aria-expanded', String(open));
@@ -7798,8 +8001,25 @@
       infoPinned = true;
       if (!infoOpen) setInfoOpen(true);
     });
+    // The tap that dismisses the menu must not also open the card underneath it. The guard lasts for that one
+    // click; if no click follows (the touch became a scroll), the next gesture's pointerdown disarms it.
+    let swallowNextClick = null;
     document.addEventListener('pointerdown', (event) => {
+      if (swallowNextClick) {
+        document.removeEventListener('click', swallowNextClick, true);
+        swallowNextClick = null;
+      }
       if (infoOpen && !infoWrap.contains(event.target)) closeInfo();
+      if (moreOpen() && !moreWrap.contains(event.target)) {
+        setMoreOpen(false);
+        swallowNextClick = (clickEvent) => {
+          clickEvent.preventDefault();
+          clickEvent.stopPropagation();
+          document.removeEventListener('click', swallowNextClick, true);
+          swallowNextClick = null;
+        };
+        document.addEventListener('click', swallowNextClick, true);
+      }
     });
     infoPeerName.addEventListener('input', renderJoin);
     infoPanel.addEventListener('click', async (event) => {
