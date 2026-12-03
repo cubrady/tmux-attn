@@ -1,4 +1,5 @@
 from test_http_support import domain_web_handler
+from tmux_test_support import kill_server
 import importlib.util
 import json
 from contextlib import closing
@@ -2656,6 +2657,6 @@ class IntegrationTests(unittest.TestCase):
             finally:
                 unrelated.terminate()
                 unrelated.wait(timeout=5)
-                subprocess.run(command+['kill-server'],check=False)
+                kill_server(command)
 
 if __name__=='__main__': unittest.main(verbosity=2)

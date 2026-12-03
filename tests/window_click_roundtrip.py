@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import attention as a
+from tmux_test_support import kill_server
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -220,4 +221,4 @@ with tempfile.TemporaryDirectory() as directory:
             client.wait()
         os.close(master)
         os.close(slave)
-        subprocess.run(command + ['kill-server'], capture_output=True)
+        kill_server(command)

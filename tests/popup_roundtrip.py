@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root))
+from tmux_test_support import kill_server
 spec = importlib.util.spec_from_file_location('attention', root/'attention.py')
 a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)
@@ -130,7 +131,7 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(
     finally:
         if popup and popup.poll() is None:
             popup.terminate()
-        subprocess.run(command+['kill-server'],check=False)
+        kill_server(command)
         client.wait(timeout=3)
         os.close(master)
         os.close(slave)

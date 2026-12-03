@@ -10,6 +10,8 @@ import tempfile
 import tomllib
 import unittest
 
+from tmux_test_support import kill_server
+
 ROOT = Path(__file__).resolve().parent
 
 
@@ -91,7 +93,7 @@ class MigrationTests(unittest.TestCase):
                 self.assertFalse(config.exists())
                 self.assertFalse(target_aliases.exists())
             finally:
-                subprocess.run(tmux+['kill-server'],check=False,capture_output=True)
+                kill_server(tmux)
 
 
 if __name__ == '__main__':

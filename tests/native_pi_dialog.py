@@ -1,5 +1,7 @@
-import os,shlex,sqlite3,subprocess,tempfile,time
+import os,shlex,sqlite3,subprocess,sys,tempfile,time
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
+from tmux_test_support import kill_server
 with tempfile.TemporaryDirectory(prefix='attn-pi-') as directory:
  label='attn-pi-validation-'+str(os.getpid())
  tmux=['tmux','-L',label]
@@ -23,4 +25,4 @@ with tempfile.TemporaryDirectory(prefix='attn-pi-') as directory:
   subprocess.run(tmux+['send-keys','-t','validation','Enter'],check=True)
   wait('IDLE')
  finally:
-  subprocess.run(tmux+['kill-server'],check=False)
+  kill_server(tmux)

@@ -1,6 +1,8 @@
-import json,os,shlex,sqlite3,subprocess,tempfile,threading,time
+import json,os,shlex,sqlite3,subprocess,sys,tempfile,threading,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
+from tmux_test_support import kill_server
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def do_POST(self):
@@ -39,5 +41,5 @@ with tempfile.TemporaryDirectory(prefix='attn-codex-roundtrip-') as directory:
    print(subprocess.check_output(tmux+['capture-pane','-p','-t','validation'],text=True))
    raise RuntimeError('No native Codex completed event received')
  finally:
-  subprocess.run(tmux+['kill-server'],check=False)
+  kill_server(tmux)
   server.shutdown()

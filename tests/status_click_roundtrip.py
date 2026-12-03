@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
 import attention as a
+from tmux_test_support import kill_server
 ROOT=Path(__file__).resolve().parent.parent
 with tempfile.TemporaryDirectory() as directory, patch.dict(
     os.environ,
@@ -131,4 +132,4 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(
         try:client.wait(timeout=3)
         except subprocess.TimeoutExpired:client.kill();client.wait()
         os.close(master);os.close(slave)
-        subprocess.run(command+['kill-server'],capture_output=True)
+        kill_server(command)

@@ -3174,6 +3174,28 @@ def answer_pane_questions(pane, pid, group, answers, sock=None):
         PANE_INPUT_LOCK.release()
 
 
+TMUX_SOCKET_BASES = (Path('/tmp'), Path('/private/tmp'))
+
+
+def socket_is_dead(path):
+    """True only when nothing can be listening there.
+
+    A crashed server or a test run leaves its socket file behind, and asking tmux about it costs a
+    process (~17 ms) to learn nothing; a connect() probe costs ~0.02 ms. Anything short of a definite
+    refusal (busy, timed out, not ours) is not "dead": let tmux decide."""
+    probe = socket_mod.socket(socket_mod.AF_UNIX, socket_mod.SOCK_STREAM)
+    probe.settimeout(0.5)
+    try:
+        probe.connect(str(path))
+    except (FileNotFoundError, ConnectionRefusedError):
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+    return False
+
+
 def hook_target(origin_pid=None):
     # Codex may construct a hook environment from an older shell snapshot.
     # Prefer the live process tree over TMUX_PANE (which can be stale).
@@ -3196,7 +3218,7 @@ def hook_target(origin_pid=None):
     env_socket = os.environ.get('TMUX','').split(',')[0]
     if env_socket:
         candidates.add(str(Path(env_socket).resolve()))
-    for base in [Path('/tmp'),Path('/private/tmp')]:
+    for base in TMUX_SOCKET_BASES:
         directory = base / f'tmux-{os.getuid()}'
         if directory.exists():
             for path in directory.iterdir():
@@ -3207,6 +3229,8 @@ def hook_target(origin_pid=None):
                     pass
     matches = []
     for candidate in candidates:
+        if socket_is_dead(candidate):
+            continue
         output = tmux('list-panes','-a','-F','#{pane_id} #{pane_pid}',check=False,sock=candidate)
         for line in output.splitlines():
             fields = line.split()
