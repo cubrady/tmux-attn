@@ -36,6 +36,9 @@ class InlineTestFeeds:
     def invalidate(self, _host=''):
         pass
 
+    def wait_fresh(self, _host='', _timeout=0.0):
+        pass
+
 
 def domain_web_handler(app=a, **kwargs):
     return app.make_web_handler(**kwargs, security=DomainTestSecurity(),

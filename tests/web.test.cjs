@@ -2780,6 +2780,67 @@ test('a confirmed close stays on "closing" until a render no longer lists the pa
   assert.doesNotMatch(t.list(), /busy/);
 });
 
+// The server rebuilds its snapshot in the background after a kill, so the first read afterwards can still list
+// the pane. The page owes the user a quick re-read, not a wait for the next regular 20 s poll.
+async function recheckSetup({ staysListed = false } = {}) {
+  const timers = [];
+  const row = { ...agent('lab', 'WAIT'), project: 'demo', pane: '%1', pid: '100' };
+  let killed = false;
+  let readsAfterKill = 0;
+  const ui = dashboard({
+    allowFleetFetch: true,
+    globals: { setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {} },
+    fetchRequest: async url => {
+      if (url === '/api/kill') { killed = true; return response({ ok: true }); }
+      if (url === '/api/fleet/plan') return response({ ok: true, hosts: [{ name: 'lab' }] });
+      if (url.startsWith('/api/fleet/host')) {
+        if (killed) readsAfterKill++;
+        const stale = staysListed || !killed || readsAfterKill === 1;
+        return response({ ok: true, hosts: [{ name: 'lab', ok: true }], agents: stale ? [row] : [] });
+      }
+      return response({ ok: true });
+    },
+  });
+  const pump = async (rounds = 30) => {
+    for (let i = 0; i < rounds; i++) {
+      for (let j = 0; j < 6; j++) await settle();
+      // Only timers a short re-read can use; the 5 s arm window and 35 s busy cap stay pending.
+      const due = timers.filter(timer => timer.ms <= 3000);
+      for (const timer of due) timers.splice(timers.indexOf(timer), 1);
+      for (const timer of due) timer.fn();
+    }
+  };
+  await pump(3);
+  const tap = () => ui.elements.get('list').listeners.click({
+    target: { closest: selector => (selector === '[data-kill]' ? {}
+      : selector === '[data-later]' || selector === '[data-quick-reply]' || selector === '[data-shell-input]'
+        ? null : { dataset: { key: ui.context.agentKey(row) } }) },
+  });
+  const reads = () => readsAfterKill;
+  return { ui, tap, pump, reads };
+}
+
+test('a confirmed close re-reads shortly until the pane is gone instead of idling until the next poll', async () => {
+  const t = await recheckSetup();
+  assert.match(t.ui.elements.get('list').innerHTML, /demo/);
+  await t.tap();
+  await t.tap();
+  await t.pump();
+  assert.doesNotMatch(t.ui.elements.get('list').innerHTML, /card-kill busy/, 'the pane left the list within the short re-reads');
+  assert.doesNotMatch(t.ui.elements.get('list').innerHTML, /demo/);
+  assert.equal(t.reads(), 2, 'one stale read, then the fresh one, and no more once the pane is gone');
+});
+
+test('the short re-reads are bounded when the server keeps listing the pane', async () => {
+  const t = await recheckSetup({ staysListed: true });
+  await t.tap();
+  await t.tap();
+  await t.pump(60);
+  assert.ok(t.reads() >= 2, 'it did try again');
+  assert.ok(t.reads() <= 8, `bounded re-reads, got ${t.reads()}`);
+  assert.match(t.ui.elements.get('list').innerHTML, /card-kill busy/, 'busy waits for the regular poll or the busy cap');
+});
+
 test('taps during an in-flight close are ignored', async () => {
   let release;
   const t = killSetup({ names: ['alpha', 'beta'], kill: () => new Promise(resolve => { release = () => resolve(jsonReply({ ok: true })); }) });

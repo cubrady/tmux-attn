@@ -4088,6 +4088,12 @@ def kill_pane(pane, pid, sock=None):
 
 
 PEER_FETCH_TIMEOUT = 3.5
+# After a successful kill the response waits this long for the rebuilt snapshot, so the
+# browser's next read no longer lists the pane it just closed. A slow collector only delays
+# the response by this much; it never fails the kill. A hub forwarding a kill to a peer allows
+# for the peer's wait on top of the usual socket timeout, so it does not report a pane that is
+# already gone as a failed close.
+KILL_FRESH_WAIT_S = 2.0
 _FLEET_HOST_CACHE = {}
 _FLEET_STALE_TTL = 35.0
 
@@ -4436,6 +4442,15 @@ class FeedSnapshots:
         for peer in self._sync_peers():
             if not host or host == peer['name']:
                 self.peers.invalidate(self._peer_key(peer))
+
+    def wait_fresh(self, host='', timeout=0.0):
+        """Wait for the rebuild after ``invalidate(host)`` of the host a writer changed."""
+        deadline = time.monotonic() + timeout
+        if self.include_local and (not host or host == local_host_name()):
+            self.local.wait_fresh('local', timeout)
+        for peer in self._sync_peers():
+            if host == peer['name']:
+                self.peers.wait_fresh(self._peer_key(peer), deadline - time.monotonic())
 
     def status(self):
         return {'local': self.local.status(), 'peers': self.peers.status()}
@@ -7587,7 +7602,7 @@ def dispatch_kill(payload):
                 headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
                 method='POST',
             )
-            with peer_urlopen(request, timeout=3) as response:
+            with peer_urlopen(request, timeout=3 + KILL_FRESH_WAIT_S) as response:
                 data = json.loads(response.read().decode())
             return (200 if data.get('ok') else 502), data
         except Exception as exc:
@@ -8938,6 +8953,8 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                 code, body = action(payload)
                 if body.get('ok') and path in ('/api/send', '/api/kill', '/api/ack', '/api/answer', '/api/work/start', '/api/retry'):
                     snapshots.invalidate(payload.get('host', ''))
+                    if path == '/api/kill':
+                        snapshots.wait_fresh(payload.get('host', ''), KILL_FRESH_WAIT_S)
                 if body.get('ok') and path == '/api/send':
                     clear_web_draft(clean(str(payload.get('host') or '')),
                                    clean(payload.get('pane') or ''),

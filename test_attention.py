@@ -967,6 +967,20 @@ class StoreTests(unittest.TestCase):
             saved = json.loads(peers.read_text())
             self.assertEqual(saved['peers'][0]['url'], 'http://100.64.1.3:7789')
 
+    def test_forwarded_kill_outlasts_the_peers_own_wait_for_a_fresh_snapshot(self):
+        # The peer answers only after its snapshot is rebuilt (up to KILL_FRESH_WAIT_S); a hub that gave up
+        # sooner would report a failed close for a pane that is already gone.
+        with patch.object(a, 'local_host_name', return_value='home'), \
+             patch.object(a, 'load_peers', return_value=[{'name': 'lab', 'url': 'http://lab:7788'}]), \
+             patch.object(a, 'peer_urlopen') as urlopen_mock:
+            class FakeResp:
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def read(self): return json.dumps({'ok': True, 'killed': True}).encode()
+            urlopen_mock.return_value = FakeResp()
+            a.dispatch_kill({'host': 'lab', 'pane': '%9', 'pid': '999'})
+            self.assertGreaterEqual(urlopen_mock.call_args.kwargs['timeout'], 3 + a.KILL_FRESH_WAIT_S)
+
     def test_send_to_pane_rejects_pid_mismatch(self):
 
         live = {('%1', '123'): {'pane': '%1', 'pid': '123', 'session': 'work', 'window': 'one', 'window_id': '@1', 'path': '/proj'}}

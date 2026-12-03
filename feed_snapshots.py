@@ -49,6 +49,7 @@ class SnapshotCache:
         self._entries = OrderedDict()
         self._active = {}
         self._lock = threading.Lock()
+        self._changed = threading.Condition(self._lock)  # wakes wait_fresh() when a collection ends
         self._stop = threading.Event()
         self._scheduler = None
         self._failures = 0
@@ -67,6 +68,7 @@ class SnapshotCache:
             if oldest is None:
                 return None
             del self._entries[oldest]
+            self._changed.notify_all()
         entry = _Entry(loader=loader)
         self._entries[key] = entry
         return entry
@@ -92,6 +94,7 @@ class SnapshotCache:
             entry.last_error = 'thread_start_failed'
             entry.next_refresh = now + self.retry_delay
             self._failures += 1
+            self._changed.notify_all()
 
     def get(self, key, loader=None):
         """Return immediately, optionally registering a loader and refreshing it."""
@@ -149,6 +152,7 @@ class SnapshotCache:
             with self._lock:
                 if self._active.get(key) is entry:
                     self._active.pop(key, None)
+                self._changed.notify_all()
 
     def invalidate(self, key):
         """Mark a value stale after a mutation, coalescing concurrent refreshes."""
@@ -162,6 +166,29 @@ class SnapshotCache:
             self._schedule_locked(key, entry, entry.next_refresh)
             return True
 
+    def wait_fresh(self, key, timeout):
+        """Wait up to ``timeout`` seconds for the rebuild that follows ``invalidate``.
+
+        Returns True once the value reflects a collection that started after the
+        invalidation (or the key is unknown). Returns False on timeout, and as soon as
+        waiting is pointless: the rebuild failed (the next attempt is retry_delay away)
+        or the cache stopped. Only a writer that must read its own change calls this;
+        ``get`` still never waits.
+        """
+        def current():
+            entry = self._entries.get(key)
+            return entry is None or (not entry.invalidated and key not in self._active)
+
+        def settled():
+            entry = self._entries.get(key)
+            if entry is None or self._stop.is_set():
+                return True
+            return key not in self._active and (not entry.invalidated or entry.last_error is not None)
+
+        with self._lock:
+            self._changed.wait_for(settled, max(0.0, timeout))
+            return current()
+
     def retain(self, keys):
         """Unregister removed hosts; their running loaders retain worker slots."""
         wanted = set(keys)
@@ -169,6 +196,7 @@ class SnapshotCache:
             for key in list(self._entries):
                 if key not in wanted:
                     del self._entries[key]
+            self._changed.notify_all()
 
     def _run_scheduler(self):
         while not self._stop.is_set():
@@ -201,6 +229,7 @@ class SnapshotCache:
         self._stop.set()
         with self._lock:
             scheduler = self._scheduler
+            self._changed.notify_all()
         if scheduler is not None and scheduler is not threading.current_thread():
             scheduler.join(max(0.0, timeout))
 

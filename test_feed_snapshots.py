@@ -273,6 +273,115 @@ class SnapshotCacheTests(unittest.TestCase):
         self.assertEqual(final['snapshot']['revision'], 2)
         self.assertFalse(final['snapshot']['stale'])
 
+    def test_wait_fresh_returns_once_the_rebuild_after_an_invalidation_has_published(self):
+        calls = []
+
+        def collect():
+            calls.append(1)
+            return {'value': len(calls)}
+
+        self.cache.get('local', collect)
+        self.wait_idle()
+        self.assertTrue(self.cache.invalidate('local'))
+        self.assertTrue(self.cache.wait_fresh('local', 2))
+        fresh = self.cache.get('local')
+        self.assertEqual(fresh['payload'], {'value': 2})
+        self.assertFalse(fresh['snapshot']['stale'])
+
+    def test_wait_fresh_ignores_a_collection_that_started_before_the_change(self):
+        release, entered = threading.Event(), threading.Event()
+        calls, results = [], []
+
+        def collect():
+            calls.append(1)
+            if len(calls) == 1:
+                entered.set()
+                release.wait(30)
+            return {'value': len(calls)}
+
+        self.cache.start()
+        try:
+            self.cache.get('local', collect)
+            self.assertTrue(entered.wait(1))
+            self.cache.invalidate('local')
+            waiter = threading.Thread(target=lambda: results.append(self.cache.wait_fresh('local', 5)))
+            waiter.start()
+            time.sleep(.05)
+            self.assertEqual(results, [], 'the in-flight collection predates the change, so it must not count')
+        finally:
+            release.set()
+        waiter.join(3)
+        self.assertEqual(results, [True])
+        self.assertEqual(self.cache.get('local')['payload'], {'value': 2})
+
+    def test_wait_fresh_gives_up_after_the_timeout_while_collection_is_blocked(self):
+        release = threading.Event()
+
+        def collect():
+            release.wait(30)
+            return {'value': 1}
+
+        try:
+            self.cache.get('local', collect)
+            started = time.monotonic()
+            self.assertFalse(self.cache.wait_fresh('local', .05))
+            self.assertLess(time.monotonic() - started, 1)
+        finally:
+            release.set()
+            self.wait_idle()
+
+    def test_wait_fresh_stops_waiting_when_the_rebuild_fails(self):
+        calls = []
+
+        def collect():
+            calls.append(1)
+            if len(calls) > 1:
+                raise OSError('collector down')
+            return {'value': 1}
+
+        self.cache.get('local', collect)
+        self.wait_idle()
+        self.cache.invalidate('local')
+        started = time.monotonic()
+        self.assertFalse(self.cache.wait_fresh('local', 5), 'the value is not fresh')
+        self.assertLess(time.monotonic() - started, 1, 'but nothing will rebuild soon, so do not sit out the timeout')
+
+    def test_wait_fresh_wakes_when_the_source_is_removed_or_the_cache_stops(self):
+        release = threading.Event()
+
+        def collect():
+            release.wait(30)
+            return {'value': 1}
+
+        results = []
+        try:
+            self.cache.get('local', collect)
+            waiter = threading.Thread(target=lambda: results.append(self.cache.wait_fresh('local', 5)))
+            started = time.monotonic()
+            waiter.start()
+            time.sleep(.05)
+            self.cache.retain([])
+            waiter.join(2)
+            self.assertEqual(results, [True], 'a removed source has nothing left to wait for')
+            self.assertLess(time.monotonic() - started, 1)
+
+            self.cache.get('again', collect)
+            waiter = threading.Thread(target=lambda: results.append(self.cache.wait_fresh('again', 5)))
+            started = time.monotonic()
+            waiter.start()
+            time.sleep(.05)
+            self.cache.stop()
+            waiter.join(2)
+            self.assertEqual(results[-1], False)
+            self.assertLess(time.monotonic() - started, 1)
+        finally:
+            release.set()
+
+    def test_wait_fresh_has_nothing_to_wait_for_on_an_unknown_source(self):
+        started = time.monotonic()
+        self.assertTrue(self.cache.wait_fresh('unknown', 5))
+        self.assertLess(time.monotonic() - started, 1)
+
     def test_thread_start_failure_cools_down_and_releases_capacity(self):
         with patch.object(threading.Thread, 'start', side_effect=RuntimeError('no threads')):
             response = self.cache.get('local', lambda: {})

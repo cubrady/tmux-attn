@@ -246,6 +246,54 @@ class ArchitectureHttpTests(unittest.TestCase):
             self.assertFalse(updated['agents'][0]['unread'])
             self.assertEqual(updated['snapshot']['revision'], 2)
 
+    def test_successful_kill_waits_for_the_fresh_snapshot_so_the_next_read_omits_the_pane(self):
+        def kill(_payload):
+            self.source['agents'].clear()
+            return 200, {'ok': True, 'killed': True}
+
+        with patch.object(a, 'dispatch_kill', side_effect=kill):
+            self.start()
+            self.wait_local()
+            self.assertEqual(len(self.request('/api/agents')[1]['agents']), 1)
+            self.local_loader = lambda: (time.sleep(.15), deepcopy(self.source))[1]
+            status, _, _, _ = self.request('/api/kill', body={'host': 'local', 'pane': '%1', 'pid': '123'})
+            self.assertEqual(status, 200)
+            # No polling: the kill response itself already waited for the rebuilt snapshot.
+            self.assertEqual(self.request('/api/agents')[1]['agents'], [])
+
+    def test_successful_kill_on_a_peer_waits_for_that_peers_fresh_snapshot(self):
+        self.peers = [{'name': 'peer1', 'url': 'http://127.0.0.2:7788', 'token': 'p' * 43}]
+        remote = self.payload(pane='%2')
+        self.peer_loader = lambda _url: deepcopy(remote)
+
+        def kill(_payload):
+            remote['agents'].clear()
+            return 200, {'ok': True, 'killed': True}
+
+        with patch.object(a, 'dispatch_kill', side_effect=kill):
+            self.start()
+            self.wait_for(lambda: self.request('/api/fleet/host?name=peer1')[1].get('agents'))
+            self.wait_for(lambda: self.feeds.peers.status()['active'] == 0)
+            self.peer_loader = lambda _url: (time.sleep(.15), deepcopy(remote))[1]
+            status, _, _, _ = self.request('/api/kill', body={'host': 'peer1', 'pane': '%2', 'pid': '123'})
+            self.assertEqual(status, 200)
+            self.assertEqual(self.request('/api/fleet/host?name=peer1')[1]['agents'], [])
+
+    def test_kill_response_is_not_held_longer_than_the_bound_when_collection_is_blocked(self):
+        release = threading.Event()
+        self.releases.append(release)
+
+        def kill(_payload):
+            return 200, {'ok': True, 'killed': True}
+
+        with patch.object(a, 'dispatch_kill', side_effect=kill), patch.object(a, 'KILL_FRESH_WAIT_S', .1):
+            self.start()
+            self.wait_local()
+            self.local_loader = lambda: (release.wait(30), deepcopy(self.source))[1]
+            status, body, _, elapsed = self.request('/api/kill', body={'host': 'local', 'pane': '%1', 'pid': '123'})
+            self.assertEqual((status, body['ok']), (200, True))
+            self.assertLess(elapsed, 1.5)
+
     def test_blocked_peer_does_not_starve_local_or_other_peers(self):
         entered, release = threading.Event(), threading.Event()
         self.releases.append(release)

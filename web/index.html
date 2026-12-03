@@ -5870,6 +5870,9 @@
     const KILL_ARM_MS = 5000;
     const KILL_NOTE_MS = 6000;
     const KILL_BUSY_MAX_MS = 35000; // outlasts the server's 30s handler timeout
+    // After a kill the server rebuilds its snapshot in the background, so the first read can still list the pane.
+    // Re-read on a short backoff (about 6 s in all) rather than idling until the next regular poll.
+    const KILL_RECHECK_MS = [150, 300, 600, 1000, 1600, 2500];
     const KILL_IDLE = { key: '', until: 0, busy: false, note: '' };
     const TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
     let killState = KILL_IDLE;
@@ -5915,6 +5918,16 @@
       // aria-disabled, not disabled: a disabled button would drop keyboard focus mid-close.
       return `<button type="button" class="card-kill${phase ? ' ' + phase : ''}" data-kill aria-label="${escapeHtml(aria)}" title="${tip}"${phase === 'busy' ? ' aria-disabled="true"' : ''}>${TRASH_SVG}${label ? `<span class="card-kill-label">${label}</span>` : ''}</button>`;
     }
+    async function recheckAfterKill(busy) {
+      for (const delay of KILL_RECHECK_MS) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        // refresh() skips while a poll is in flight, and that poll may predate the kill.
+        while (refreshInFlight) await new Promise(resolve => setTimeout(resolve, 50));
+        // A render dropped the pane (possibly the poll just waited on), or the busy cap or a newer close took over.
+        if (killState !== busy) return;
+        await refresh();
+      }
+    }
     async function onCardKill(key) {
       const agent = latestAgents.find(a => agentKey(a) === key && canKill(a));
       if (!agent || killState.busy) return;
@@ -5934,7 +5947,7 @@
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
         // Stay on "closing" until a render no longer lists the pane; a poll already in flight may still show it.
-        refresh();
+        recheckAfterKill(busy); // not awaited: the tap handler must return while the re-reads run
       } catch (e) {
         if (killState !== busy && killState !== KILL_IDLE) return;
         setKillState({ key, until: 0, busy: false, note: e.message }, KILL_NOTE_MS);
