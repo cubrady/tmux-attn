@@ -1850,7 +1850,8 @@ def maybe_notify_wait(agent, reason, pane):
         append_capped_log(STATE / 'notify-errors.log', f'{time.time():.0f} ntfy: {type(exc).__name__}: {exc}\n')
 
 
-MAX_BODY_BYTES = 256 * 1024
+MAX_BODY_BYTES = 2 * 1024 * 1024
+MAX_SEND_CHARS = 200000
 MAX_UPLOAD_BODY_BYTES = 12 * 1024 * 1024
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_IMAGES = 30
@@ -1889,6 +1890,7 @@ PEER_OUTDATED = 'peer is running an older tmux-attn without this feature'
 # TUIs can process a paste asynchronously (including Claude's image paths). Give
 # them time to finish handling it before sending the separate submit key.
 PASTE_SETTLE_SECONDS = 0.4
+PASTE_SETTLE_MAX_SECONDS = 1.5
 
 
 def image_extension(data):
@@ -2258,14 +2260,24 @@ def live_pane_meta(pane, pid, sock=None):
     return next((row for row in live_panes(sock).values() if row['pane'] == pane and row['pid'] == str(pid)), None)
 
 
+def paste_settle_seconds(text):
+    """Short pastes settle in PASTE_SETTLE_SECONDS; larger pastes get extra time for the TUI to drain the PTY."""
+    extra = max(0, len(text) - 8000) / 100000
+    return min(PASTE_SETTLE_MAX_SECONDS, PASTE_SETTLE_SECONDS + extra)
+
+
 def paste_to_pane(pane, content, sock=None):
     """Bracketed-paste content into a pane through a throwaway tmux buffer."""
     buf = f'tmux-attn-{os.getpid()}-{time.time_ns()}'
     subprocess.run(
         ['tmux'] + (['-S', sock] if sock else []) + ['load-buffer', '-b', buf, '-'],
-        input=content.encode(), capture_output=True, timeout=3, check=True,
+        input=content.encode(), capture_output=True, timeout=10, check=True,
     )
-    tmux('paste-buffer', '-b', buf, '-t', pane, '-p', '-d', sock=sock)
+    try:
+        tmux('paste-buffer', '-b', buf, '-t', pane, '-p', '-d', sock=sock)
+    except BaseException:
+        tmux('delete-buffer', '-b', buf, check=False, sock=sock)
+        raise
 
 
 def has_control_chars(text, allowed=''):
@@ -2283,8 +2295,8 @@ def send_to_pane(pane, pid, text, submit=True, sock=None, images=(), files=()):
     text = str(text)
     if not text.strip() and not images and not files:
         return 'empty message'
-    if len(text) > 8000:
-        return 'message too long'
+    if len(text) > MAX_SEND_CHARS:
+        return f'message too long (max {MAX_SEND_CHARS} characters)'
     if has_control_chars(text, '\n\r\t'):
         return 'message contains control characters'
     paths = []
@@ -2316,7 +2328,7 @@ def send_to_pane(pane, pid, text, submit=True, sock=None, images=(), files=()):
             paste_to_pane(pane, path, sock)
             pasted = True
         if submit:
-            time.sleep(PASTE_SETTLE_SECONDS)
+            time.sleep(paste_settle_seconds(text))
             tmux('send-keys', '-t', pane, 'Enter', sock=sock)
     except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         return f'paste failed: {exc}'
@@ -5489,7 +5501,7 @@ def usage_snapshot_payload(providers, force_refresh=False, now=None):
     return {'ok': True, 'providers': wanted, 'accounts': accounts, 'provider_status': statuses,
             'updated_at': int(max((r['observed_at'] for r in accounts), default=now))}
 
-DRAFT_MAX_TEXT = 8000
+DRAFT_MAX_TEXT = MAX_SEND_CHARS
 DRAFT_MAX_NAME = 255
 
 
@@ -5725,7 +5737,7 @@ def dispatch_web_draft(payload):
     updated_at = payload.get('updated_at')
     attachments = sanitize_draft_attachments(payload.get('attachments') or [])
     if not isinstance(text, str) or len(text) > DRAFT_MAX_TEXT:
-        return 400, {'ok': False, 'error': 'text must be at most 8000 characters'}
+        return 400, {'ok': False, 'error': f'text must be at most {DRAFT_MAX_TEXT} characters'}
     if has_control_chars(text, '\n\r\t'):
         return 400, {'ok': False, 'error': 'text contains control characters'}
     if type(updated_at) is not int or updated_at < 1:
@@ -7353,6 +7365,9 @@ def dispatch_send(payload):
     files = payload.get('files', [])
     if not pane or not pid or text is None:
         return 400, {'ok': False, 'error': 'pane, pid, and text are required'}
+    text = str(text)
+    if len(text) > MAX_SEND_CHARS:
+        return 409, {'ok': False, 'error': f'message too long (max {MAX_SEND_CHARS} characters)'}
     if (not isinstance(images, list) or len(images) > MAX_IMAGES
             or not all(isinstance(i, str) and IMAGE_ID_RE.match(i) for i in images)):
         return 400, {'ok': False, 'error': 'invalid images'}
@@ -7370,15 +7385,15 @@ def dispatch_send(payload):
                 '_local_only': True,
                 **({'files': files} if files else {}),
                 **({'attachments': payload['attachments']} if payload.get('attachments') else {}),
-            }).encode()
+            }, ensure_ascii=False).encode()
             request = Request(
                 peer['url'].rstrip('/') + '/api/send',
                 data=body,
                 headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
                 method='POST',
             )
-            # Each image costs the peer several tmux calls; a timeout after delivery would invite a duplicate send.
-            with peer_urlopen(request, timeout=PEER_UPLOAD_TIMEOUT if images or files else 3) as response:
+            # Each image or large paste costs the peer more time; a timeout after delivery would invite a duplicate send.
+            with peer_urlopen(request, timeout=PEER_UPLOAD_TIMEOUT if (images or files or len(text) > 8000) else 3) as response:
                 data = json.loads(response.read().decode())
             return (200 if data.get('ok') else 502), data
         except HTTPError as exc:

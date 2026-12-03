@@ -93,6 +93,17 @@ class WebDraftTests(unittest.TestCase):
             with self.subTest(attachments=attachments):
                 self.assertEqual(self.save('x', attachments, 5)[0], 400)
 
+    def test_long_draft_matches_send_limit(self):
+        long_text = '長草稿' * 20000  # 60,000 chars (> old 8,000 limit)
+        code, body = self.save(long_text, updated_at=11)
+        self.assertEqual(code, 200)
+        self.assertEqual(body['draft']['text'], long_text)
+        self.assertEqual(a.read_web_draft(**self.target)['text'], long_text)
+
+        code, body = self.save('x' * (a.DRAFT_MAX_TEXT + 1), updated_at=12)
+        self.assertEqual(code, 400)
+        self.assertIn(str(a.DRAFT_MAX_TEXT), body['error'])
+
     def test_prune_drops_drafts_for_closed_online_panes_only(self):
         self.save('keep-while-offline', updated_at=2)
         a.web_later_fleet(deepcopy(fleet(live=False, online=False)))

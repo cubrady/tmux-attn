@@ -2078,6 +2078,25 @@ test('a failed reader send preserves the draft and can be retried in place', asy
   assert.equal(t.el('sheet-root').hidden, true);
 });
 
+test('composer sends long messages past 8,000 chars and rejects text over MAX_SEND_CHARS without posting', async () => {
+  const t = readerSetup({ send: () => jsonReply({ ok: true }) });
+  await openSheetWithPreview(t);
+  const longText = '長'.repeat(50000);
+  t.el('sheet-text').value = longText;
+  await t.el('sheet-form').listeners.submit(submitEvent());
+  await t.settle();
+  const sent = t.calls.find(call => call.url === '/api/send');
+  assert.equal(sent.body.text, longText);
+
+  await openSheetWithPreview(t);
+  const hugeText = 'x'.repeat(200001);
+  t.el('sheet-text').value = hugeText;
+  await t.el('sheet-form').listeners.submit(submitEvent());
+  assert.equal(t.calls.filter(call => call.url === '/api/send').length, 1);
+  assert.match(t.el('sheet-status').textContent, /200,000/);
+  assert.equal(t.el('sheet-text').value, hugeText);
+});
+
 test('typing the next draft during a reader send preserves the new text', async () => {
   let release;
   const t = readerSetup({ send: () => new Promise(resolve => { release = () => resolve(jsonReply({ ok: true })); }) });

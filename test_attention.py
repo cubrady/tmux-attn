@@ -989,6 +989,78 @@ class StoreTests(unittest.TestCase):
             self.assertIsNone(a.send_to_pane('%1', '123', 'line one\r\nline two\ttabbed'))
             paste.assert_called_once_with('%1', 'line one\r\nline two\ttabbed', None)
 
+    def test_send_to_pane_allows_long_messages_up_to_cap_and_scales_settle(self):
+        long_text = '長文測試' * 12500  # 50,000 chars (> old 8,000 limit)
+        error, events = self._send_events(long_text, [])
+        self.assertIsNone(error)
+        self.assertEqual(events[0], ('load', long_text))
+        self.assertEqual(events[1], ('paste', True))
+        self.assertEqual(events[2][0], 'wait')
+        self.assertGreater(events[2][1], a.PASTE_SETTLE_SECONDS)
+        self.assertLessEqual(events[2][1], a.PASTE_SETTLE_MAX_SECONDS)
+        self.assertEqual(events[3], ('key', 'Enter'))
+
+        at_limit = 'x' * a.MAX_SEND_CHARS
+        error, events = self._send_events(at_limit, [])
+        self.assertIsNone(error)
+        self.assertEqual(events[2], ('wait', a.PASTE_SETTLE_MAX_SECONDS))
+
+        over_limit = 'x' * (a.MAX_SEND_CHARS + 1)
+        error, events = self._send_events(over_limit, [])
+        self.assertIn('message too long', error)
+        self.assertIn(str(a.MAX_SEND_CHARS), error)
+        self.assertEqual(events, [])
+
+    def test_paste_to_pane_deletes_buffer_when_paste_fails(self):
+        calls = []
+
+        def fake_tmux(*args, **kwargs):
+            calls.append(args)
+            if args[0] == 'paste-buffer':
+                raise RuntimeError('paste boom')
+            return ''
+
+        with patch.object(a.subprocess, 'run') as run_mock, patch.object(a, 'tmux', side_effect=fake_tmux):
+            with self.assertRaises(RuntimeError):
+                a.paste_to_pane('%1', 'hello', sock='s')
+        self.assertGreaterEqual(run_mock.call_args.kwargs['timeout'], 10)
+        self.assertEqual([c[0] for c in calls], ['paste-buffer', 'delete-buffer'])
+
+    def test_dispatch_send_forwards_long_utf8_with_extended_timeout_and_rejects_over_cap_early(self):
+        long_cjk = '測試' * 25000  # 50,000 chars (~150 KB UTF-8, would be 300 KB if ASCII-escaped)
+        captured = {}
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def read(self):
+                return json.dumps({'ok': True}).encode()
+
+        def fake_peer(request, timeout=None):
+            captured['data'] = request.data
+            captured['timeout'] = timeout
+            return FakeResp()
+
+        with patch.object(a, 'local_host_name', return_value='hub'), \
+             patch.object(a, 'load_peers', return_value=[{'name': 'lab', 'url': 'http://lab:7788'}]), \
+             patch.object(a, 'peer_urlopen', side_effect=fake_peer) as peer_mock:
+            code, body = a.dispatch_send({'host': 'lab', 'pane': '%1', 'pid': '123', 'text': long_cjk})
+            self.assertEqual((code, body['ok']), (200, True))
+            self.assertEqual(captured['timeout'], a.PEER_UPLOAD_TIMEOUT)
+            # Sent as raw UTF-8 rather than bloated \uXXXX escapes.
+            self.assertIn('測試'.encode(), captured['data'])
+            self.assertLess(len(captured['data']), 200 * 1024)
+
+            peer_mock.reset_mock()
+            code, body = a.dispatch_send({'host': 'lab', 'pane': '%1', 'pid': '123', 'text': 'x' * (a.MAX_SEND_CHARS + 1)})
+            self.assertEqual(code, 409)
+            self.assertIn('message too long', body['error'])
+            peer_mock.assert_not_called()
+
     PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 24
     LIVE = {('%1', '123'): {'pane': '%1', 'pid': '123', 'session': 'work', 'window': 'one', 'window_id': '@1', 'path': '/proj'}}
 
@@ -1411,6 +1483,11 @@ class StoreTests(unittest.TestCase):
                     body = json.loads(post(port, '/api/message', {'pane': '%1', 'pid': '123', 'role': 'agent'}).read())
                 self.assertEqual((body['ok'], body['text']), (True, 'full'))
                 self.assertEqual(full_mock.call_args.args[1:], ('%1', '123', 'agent', 0, ''))
+                with patch.object(a, 'send_to_pane', return_value=None) as send_mock:
+                    big_cjk = '字' * 100000  # ~300 KB UTF-8 (> old 256 KiB MAX_BODY_BYTES and 8,000 char limit)
+                    body = json.loads(post(port, '/api/send', {'pane': '%1', 'pid': '123', 'text': big_cjk}).read())
+                    self.assertTrue(body['ok'])
+                    self.assertEqual(send_mock.call_args.args[2], big_cjk)
                 with patch.object(a, 'MAX_BODY_BYTES', 64), self.assertRaises(HTTPError) as caught:
                     post(port, '/api/send', {'pane': '%1', 'pid': '123', 'text': 'x' * 200})
                 self.assertEqual(caught.exception.code, 413)

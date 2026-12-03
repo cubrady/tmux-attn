@@ -3804,6 +3804,7 @@
     let draftSyncTimer = 0;
     let draftSyncSeq = 0;
     let sheetDraftToken = 0;
+    const MAX_SEND_CHARS = 200000;
     const MAX_ATTACHMENTS = 30;
     const MAX_IMAGE_EDGE = 2048;
     const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
@@ -3969,6 +3970,7 @@
       const agent = latestAgents.find(a => agentKey(a) === key && a.tracked);
       if (!agent) return;
       const draft = readReplyDraft(key);
+      if (draft.text.length > MAX_SEND_CHARS) return;
       const seq = ++draftSyncSeq;
       const pushedAt = draft.updated_at || 0;
       try {
@@ -6897,6 +6899,11 @@
       const agent = latestAgents.find(a => agentKey(a) === key);
       const text = (shellDrafts.get(key) || '').trim();
       if (!agent || !canKill(agent) || !text || shellSend.get(key)?.busy) return;
+      if (text.length > MAX_SEND_CHARS) {
+        shellSend.set(key, { error: `文字過長（上限 ${MAX_SEND_CHARS.toLocaleString()} 字）` });
+        replaceCard(key);
+        return;
+      }
       shellSend.set(key, { busy: true });
       replaceCard(key);
       try {
@@ -7288,6 +7295,10 @@
       }
       if (attachments.some(item => item.status === 'error')) {
         setSheetStatus('有附件上傳失敗，請移除後再送出', 'bad');
+        return;
+      }
+      if (text.length > MAX_SEND_CHARS) {
+        setSheetStatus(`文字過長（上限 ${MAX_SEND_CHARS.toLocaleString()} 字），建議改以檔案附件傳送`, 'bad');
         return;
       }
       const images = attachments.filter(item => item.kind === 'image').map(item => item.uploadId);
