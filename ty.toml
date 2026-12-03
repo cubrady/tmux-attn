@@ -1,18 +1,12 @@
+# Ratchet: the diagnostics that existed when ty was adopted live in ty-baseline.json and are skipped;
+# anything new fails the check. After fixing some, shrink the baseline with
+#   ty check --update-baseline
+# (review `ty check` first: --update-baseline also records every NEW violation as accepted).
+baseline = "ty-baseline.json"
+
 [environment]
 python-version = "3.11"
 extra-paths = ["."]
 
-[rules]
-# Gradual adoption: existing diagnostics surface as warnings; remove lines as they are fixed.
-incompatible-method-override = "warn"
-invalid-argument-type = "warn"
-invalid-assignment = "warn"
-lost-keyword-for-regular-parameter = "warn"
-missing-attribute = "warn"
-missing-union-attribute = "warn"
-no-matching-overload = "warn"
-not-iterable = "warn"
-unsupported-operator = "warn"
-
 [terminal]
-error-on-warning = false
+error-on-warning = true
