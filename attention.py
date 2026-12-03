@@ -7115,7 +7115,7 @@ _SHA7 = re.compile(r'[0-9a-f]{7,40}')
 _SHA40 = re.compile(r'[0-9a-f]{40}')
 _UPDATE_LOCK = threading.Lock()
 _UPDATE_PROC = None
-# The supervisor survives a web restart and records the updater's actual exit,
+# The supervisor survives a web restart (see detached_update_argv) and records the updater's actual exit,
 # including rollback or failures after INSTALL.json has already been written.
 _UPDATE_SUPERVISOR = '''
 import json, os, subprocess, sys
@@ -7133,6 +7133,53 @@ except BaseException:
 save(dict(running=False, exit_code=code))
 sys.exit(code)
 '''
+
+
+_SECRET_ENV_NAME = re.compile(r'(?:KEY|TOKEN|SECRET|PASSWORD)$')
+SYSTEMD_RUN_TIMEOUT = 15
+
+
+def detached_update_argv(src, ref, log_path):
+    """systemd-run command that runs the supervisor outside the web unit's cgroup, or None.
+
+    `KillMode=control-group` kills everything in the web unit when update.py
+    restarts it, a detached session included; a transient unit of its own is
+    the only place the supervisor outlives that restart.
+    """
+    tool = shutil.which('systemd-run') if sys.platform.startswith('linux') else None
+    if not tool or not os.environ.get('XDG_RUNTIME_DIR'):
+        return None
+    # Environment is inherited by name so a secret never lands in another user's `ps`.
+    inherited = [name for name in sorted(os.environ)
+                 if name in ('PATH', 'HOME') or (name.startswith('TMUX_ATTN_') and not _SECRET_ENV_NAME.search(name))]
+    return [
+        tool, '--user', '--quiet', '--collect',
+        f'--unit=tmux-attn-update-{ref[:12]}-{int(time.time())}',
+        f'--working-directory={src}',
+        f'--property=StandardOutput=append:{log_path}', '--property=StandardError=inherit',
+        *[f'--setenv={name}' for name in inherited],
+        '--', sys.executable, '-c', _UPDATE_SUPERVISOR,
+        str(STATE / 'remote-update-status.json'), str(src / 'update.py'), ref,
+    ]
+
+
+def spawn_update_supervisor(src, ref, log_path, log):
+    """Start the supervisor detached from this process; returns the Popen to track, or None once handed to systemd."""
+    argv = detached_update_argv(src, ref, log_path)
+    if argv:
+        try:
+            if subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                              timeout=SYSTEMD_RUN_TIMEOUT).returncode == 0:
+                return None
+        except (OSError, subprocess.SubprocessError):
+            pass
+        # No user manager reachable (or the unit could not start): a detached session is the best remaining option.
+    return subprocess.Popen(
+        [sys.executable, '-c', _UPDATE_SUPERVISOR,
+         str(STATE / 'remote-update-status.json'), str(src / 'update.py'), ref],
+        cwd=str(src), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
 
 
 def local_update_status():
@@ -7234,12 +7281,7 @@ def start_local_update(ref):
             # Publish before spawning: polling must never see an earlier
             # attempt's terminal result. Only the supervisor writes after this.
             _save_update_status({'ref': ref, 'running': True})
-            proc = subprocess.Popen(
-                [sys.executable, '-c', _UPDATE_SUPERVISOR,
-                 str(STATE / 'remote-update-status.json'), str(src / 'update.py'), ref],
-                cwd=str(src), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            proc = spawn_update_supervisor(src, ref, log_path, log)
         except OSError as exc:
             _save_update_status({'ref': ref, 'running': False, 'exit_code': 1})
             return 500, {'ok': False, 'error': type(exc).__name__}

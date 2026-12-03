@@ -12,6 +12,9 @@ from urllib.request import Request, urlopen
 import attention as a
 from test_http_support import domain_web_handler
 
+# setUp stubs the attribute out, so the direct tests keep the real function.
+real_detached_update_argv = a.detached_update_argv
+
 
 def git(repo, *args, check=True):
     return subprocess.run(['git', '-C', str(repo), *args], check=check, capture_output=True, text=True)
@@ -24,6 +27,10 @@ class FleetUpdateTests(unittest.TestCase):
         self.addCleanup(publication.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        # Never reach a real systemd on a Linux CI host; the detach tests opt in explicitly.
+        detach = patch.object(a, 'detached_update_argv', return_value=None)
+        detach.start()
+        self.addCleanup(detach.stop)
         self.previous_state = a.STATE
         self.previous_proc = a._UPDATE_PROC
         a.STATE = Path(self.tmp.name)
@@ -79,6 +86,68 @@ class FleetUpdateTests(unittest.TestCase):
         self.assertTrue(popen.call_args.kwargs['start_new_session'])
         self.assertEqual(a.local_update_status(), {'ref': second, 'running': True})
         self.assertEqual(popen.call_args.kwargs['cwd'], str(root))
+
+    def test_detached_argv_needs_linux_systemd_run_and_a_user_bus(self):
+        log = Path(self.tmp.name) / 'remote-update.log'
+        env = {'XDG_RUNTIME_DIR': '/run/user/1000'}
+        for platform, tool, environ in (('darwin', '/usr/bin/systemd-run', env),
+                                        ('linux', None, env),
+                                        ('linux', '/usr/bin/systemd-run', {})):
+            with patch.object(a.sys, 'platform', platform), patch.object(a.shutil, 'which', return_value=tool), \
+                    patch.dict(a.os.environ, environ, clear=True):
+                self.assertIsNone(real_detached_update_argv(Path('/src'), 'e' * 40, log), (platform, tool, environ))
+
+    def test_detached_argv_runs_the_supervisor_in_its_own_cgroup_without_leaking_secrets(self):
+        log = Path(self.tmp.name) / 'remote-update.log'
+        ref = 'e' * 40
+        environ = {'XDG_RUNTIME_DIR': '/run/user/1000', 'PATH': '/usr/bin', 'HOME': '/home/x',
+                   'TMUX_ATTN_STATE_DIR': '/state', 'TMUX_ATTN_AUTH_KEY': 'hunter2',
+                   'TMUX_ATTN_AUTH_KEY_FILE': '/key', 'TMUX_ATTN_API_TOKEN': 'tok', 'UNRELATED': 'x'}
+        with patch.object(a.sys, 'platform', 'linux'), \
+                patch.object(a.shutil, 'which', return_value='/usr/bin/systemd-run'), \
+                patch.dict(a.os.environ, environ, clear=True):
+            argv = real_detached_update_argv(Path('/src'), ref, log)
+        self.assertEqual(argv[:2], ['/usr/bin/systemd-run', '--user'])
+        for flag in ('--collect', '--quiet', '--working-directory=/src',
+                     f'--property=StandardOutput=append:{log}', '--property=StandardError=inherit',
+                     '--setenv=PATH', '--setenv=HOME', '--setenv=TMUX_ATTN_STATE_DIR',
+                     '--setenv=TMUX_ATTN_AUTH_KEY_FILE'):
+            self.assertIn(flag, argv)
+        self.assertTrue(any(item.startswith(f'--unit=tmux-attn-update-{ref[:12]}-') for item in argv))
+        # Values are inherited by name: a secret must never reach another user's `ps`.
+        self.assertNotIn('hunter2', ' '.join(argv))
+        self.assertFalse([item for item in argv if item in ('--setenv=TMUX_ATTN_AUTH_KEY', '--setenv=TMUX_ATTN_API_TOKEN',
+                                                            '--setenv=UNRELATED')])
+        separator = argv.index('--')
+        self.assertEqual(argv[separator + 1:separator + 4], [a.sys.executable, '-c', a._UPDATE_SUPERVISOR])
+        self.assertEqual(argv[-2:], [str(Path('/src') / 'update.py'), ref])
+
+    def test_local_update_hands_the_supervisor_to_systemd_run_and_falls_back_when_it_fails(self):
+        root, _first, second = self.repo()
+        argv = ['systemd-run', '--user', '--', 'python']
+        for returncode, expected_popen in ((0, 0), (1, 1)):
+            a._UPDATE_PROC = None
+            (a.STATE / 'remote-update-status.json').unlink(missing_ok=True)
+            with patch.object(a, 'install_source', return_value=root), \
+                    patch.object(a, 'install_commit', return_value='a' * 40), \
+                    patch.object(a, 'detached_update_argv', return_value=argv), \
+                    patch.object(a.subprocess, 'run', return_value=Mock(returncode=returncode)) as run, \
+                    patch.object(a.subprocess, 'Popen', return_value=Mock(**{'poll.return_value': None})) as popen:
+                code, body = a.start_local_update(second)
+            self.assertEqual((code, body['started']), (200, True), returncode)
+            self.assertEqual(run.call_args.args[0], argv)
+            self.assertEqual(popen.call_count, expected_popen, returncode)
+            self.assertEqual(a.local_update_status(), {'ref': second, 'running': True})
+
+    def test_local_update_falls_back_when_systemd_run_cannot_be_executed(self):
+        root, _first, second = self.repo()
+        with patch.object(a, 'install_source', return_value=root), \
+                patch.object(a, 'install_commit', return_value='a' * 40), \
+                patch.object(a, 'detached_update_argv', return_value=['systemd-run']), \
+                patch.object(a.subprocess, 'run', side_effect=subprocess.TimeoutExpired('systemd-run', 15)), \
+                patch.object(a.subprocess, 'Popen', return_value=Mock(**{'poll.return_value': None})) as popen:
+            self.assertEqual(a.start_local_update(second)[1]['started'], True)
+        self.assertEqual(popen.call_count, 1)
 
     def test_fleet_update_starts_only_outdated_peers_with_the_hub_commit(self):
         target = 'c' * 40
