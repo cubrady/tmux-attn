@@ -325,6 +325,55 @@ class ObserverTests(unittest.TestCase):
    finally:a.STATE=previous
 
 class RepairTests(unittest.TestCase):
+ def test_fresh_cli_in_reused_pane_clears_old_conversation_in_feed(self):
+  self.assert_reused_pane_conversation(expected={'users':[],'agent':''})
+
+ def test_reused_pane_keeps_conversation_when_replacement_is_unproven(self):
+  for case in ('same_process', 'resume', 'active', 'native_registration'):
+   with self.subTest(case=case):
+    self.assert_reused_pane_conversation(case=case,expected={'users':['Old request'],'agent':'Old response'})
+
+ def assert_reused_pane_conversation(self, *, expected, case='fresh'):
+  with tempfile.TemporaryDirectory() as directory:
+   home=Path(directory)
+   rollout=home/'previous.jsonl'
+   rollout.write_text('\n'.join(map(json.dumps, [
+    {'type':'session_meta','payload':{'id':'old-thread','cwd':'/work/old-project'}},
+    {'type':'event_msg','payload':{'type':'user_message','message':'Old request'}},
+    {'type':'event_msg','payload':{'type':'agent_message','message':'Old response'}},
+   ]))+'\n')
+   live={('%1','123'):{'pane':'%1','pid':'123','session':'work','window':'shell',
+                       'window_id':'@1','path':'/work/awesome-studio','command':'codex'}}
+   table={123:(1,'zsh'),456:(123,'codex resume' if case == 'resume' else 'codex --sandbox workspace-write')}
+   screen='  >_ OpenAI Codex (v0.173.0)\n  /work/awesome-studio\n\n  ⠠⠤⠤⠄\n  ⠈⠉⠁\n\n› Ask Codex to do anything\n\n  GPT-6.2-Sol high · /work/awesome-studio\n  ← for agents · ? for shortcuts              2 warnings'
+   if case == 'active':
+    screen=screen.replace('› Ask','• Working (2s • esc to interrupt)\n› Ask')
+   with patch.object(a,'STATE',home/'inbox'),patch.object(a,'load_project_aliases',return_value={}),closing(a.db()) as con:
+    a.register_codex_session(con,'sock','%1','123',{'session_id':'old-thread','transcript_path':str(rollout)})
+    with con:
+     con.execute('UPDATE codex_sessions SET cli_pid=?',(456 if case == 'same_process' else 321,))
+    a.record(con,'sock','%1','123','codex','IDLE','Agent exited')
+    a.remember_preview(con,'sock','%1','123',user='Old request',agent='Old response',transcript_path=str(rollout))
+    self.assertEqual(a.agents_payload(con,'sock',live)['agents'][0]['preview']['agent'],'Old response')
+    def capture(*args, **kwargs):
+     if case == 'native_registration':
+      with closing(a.db()) as hook:
+       a.register_codex_session(hook,'sock','%1','123',{'session_id':'new-thread'})
+     return screen
+    with patch('codex_observer.process_codex_environment',return_value={'HOME':str(home)}), \
+         patch('codex_observer.process_cwd',return_value=live[('%1','123')]['path']), \
+         patch('codex_observer.process_start',return_value=1), \
+         patch('codex_observer.tmux',side_effect=capture):
+     discover(con,'sock',live,table,{})
+     observe_codex_unmapped(con,'sock',live,table)
+    card=a.agents_payload(con,'sock',live)['agents'][0]
+    self.assertEqual(card['project'],'awesome-studio')
+    self.assertEqual(card['preview'],expected)
+    if case == 'fresh':
+     self.assertEqual((card['state'],card['reason'],card['needs_review']),('IDLE','閒置，等待新任務',False))
+    elif case == 'native_registration':
+     self.assertEqual(con.execute('SELECT thread_id FROM codex_sessions').fetchone()[0],'new-thread')
+
  def test_resumed_foreground_repairs_same_pid_native_root_once(self):
   self.assert_foreground_repairs_same_pid('/vendor/bin/codex resume')
 
