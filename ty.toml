@@ -1,0 +1,18 @@
+[environment]
+python-version = "3.11"
+extra-paths = ["."]
+
+[rules]
+# Gradual adoption: existing diagnostics surface as warnings; remove lines as they are fixed.
+incompatible-method-override = "warn"
+invalid-argument-type = "warn"
+invalid-assignment = "warn"
+lost-keyword-for-regular-parameter = "warn"
+missing-attribute = "warn"
+missing-union-attribute = "warn"
+no-matching-overload = "warn"
+not-iterable = "warn"
+unsupported-operator = "warn"
+
+[terminal]
+error-on-warning = false

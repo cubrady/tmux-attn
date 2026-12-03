@@ -26,7 +26,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential libevent-dev libncurses-dev shellcheck
-          python -m pip install ruff
+          python -m pip install ruff ty==1.0.0
           curl --fail --location --retry 3 https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz -o /tmp/tmux.tar.gz
           tar -xzf /tmp/tmux.tar.gz -C /tmp
           cd /tmp/tmux-3.8
@@ -35,7 +35,9 @@ jobs:
           sudo make install
           tmux -V
       - name: Python static checks
-        run: ruff check --select F .
+        run: |
+          ruff check --select F .
+          ty check --output-format github
       - name: Shell checks
         run: shellcheck bootstrap.sh install.sh install_web_service.sh update.sh
       - name: Python tests
