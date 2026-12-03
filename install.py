@@ -193,7 +193,10 @@ try:
 except Exception as error:  # a missing version record must never abort an install
     print('note: version not recorded:', error, file=sys.stderr)
 paths[6].parent.mkdir(parents=True, exist_ok=True)
-paths[6].write_text('#!/bin/sh\nif [ "$#" -eq 0 ]; then set -- popup; fi\nexec '+shlex.join([python,str(app)])+' "$@"\n')
+# `python attention.py` recompiles the ~9k-line script on every call (scripts never get a .pyc);
+# `-m attention` loads the cached bytecode. -P keeps a same-named file in the caller's cwd off sys.path.
+paths[6].write_text('#!/bin/sh\nif [ "$#" -eq 0 ]; then set -- popup; fi\nexec env PYTHONPATH='+shlex.quote(str(DEST))
+                    +'"${PYTHONPATH:+:$PYTHONPATH}" '+shlex.join([python,'-P','-m','attention'])+' "$@"\n')
 paths[6].chmod(0o755)
 pi = (ROOT/'pi-attention.ts').read_text().replace('__PYTHON__', python).replace('__ATTENTION__', str(app))
 paths[4].parent.mkdir(parents=True, exist_ok=True)
@@ -317,6 +320,10 @@ agy_hooks_path.parent.mkdir(parents=True, exist_ok=True)
 agy_hooks_path.write_text(json.dumps(agy, indent=2)+'\n')
 
 launch = shlex.join(['env', 'TMUX_ATTN_STATE_DIR='+str(HOME/'.local/state/tmux-attn'), python,str(app)])
+# Only the status refresh (every status-interval seconds, per client) takes the cached-bytecode form. Other
+# commands keep `python attention.py`: running processes and installed hooks are matched on that path.
+status_launch = shlex.join(['env', 'TMUX_ATTN_STATE_DIR='+str(HOME/'.local/state/tmux-attn'),
+                            'PYTHONPATH='+str(DEST), python, '-P', '-m', 'attention'])
 config.parent.mkdir(parents=True, exist_ok=True)
 alias_config.write_text(json.dumps(alias_data, ensure_ascii=False, indent=2)+'\n')
 
@@ -349,7 +356,7 @@ base = f'''# Managed tmux attention inbox.
 set -g mouse on
 set -g status-interval 2
 set -g status-right-length 110
-set -g status-right '#({launch} {status_cmd}) | %H:%M'
+set -g status-right '#({status_launch} {status_cmd}) | %H:%M'
 bind-key N run-shell -b "{launch} next '#{{client_name}}'"
 run-shell -b '{launch} observe'
 '''

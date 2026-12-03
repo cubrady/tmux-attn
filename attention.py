@@ -235,70 +235,84 @@ def enable_wal(con, timeout=3):
             con.execute('PRAGMA busy_timeout=3000')
 
 
+# Bump when migrate_schema() gains a step. Every step is idempotent, so a connection that
+# races the first migration (hooks are separate processes) is harmless, and an older
+# release that ignores user_version simply re-runs its own steps.
+SCHEMA_VERSION = 1
+
+
+def migrate_schema(con):
+    con.execute('''CREATE TABLE IF NOT EXISTS panes (
+        socket TEXT, pane TEXT, pid TEXT, agent TEXT, state TEXT, reason TEXT,
+        updated REAL, revision INTEGER, acknowledged INTEGER DEFAULT 0,
+        snoozed_revision INTEGER DEFAULT 0, snoozed_until REAL DEFAULT 0, needs_review INTEGER DEFAULT 0,
+        PRIMARY KEY(socket,pane,pid))''')
+    if 'needs_review' not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
+        try:
+            con.execute('ALTER TABLE panes ADD COLUMN needs_review INTEGER DEFAULT 0')
+        except sqlite3.OperationalError as exc:
+            if 'duplicate column' not in str(exc):
+                raise
+    if 'event_key' not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
+        try:
+            con.execute("ALTER TABLE panes ADD COLUMN event_key TEXT DEFAULT ''")
+        except sqlite3.OperationalError as exc:
+            if 'duplicate column' not in str(exc): raise
+    if 'last_event_time' not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
+        try:
+            con.execute('ALTER TABLE panes ADD COLUMN last_event_time REAL DEFAULT 0')
+        except sqlite3.OperationalError as exc:
+            if 'duplicate column' not in str(exc): raise
+    if 'source' not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
+        try:
+            con.execute("ALTER TABLE panes ADD COLUMN source TEXT DEFAULT 'hook'")
+        except sqlite3.OperationalError as exc:
+            if 'duplicate column' not in str(exc):
+                raise
+    for column, decl in [
+        ('transcript_path', "TEXT DEFAULT ''"),
+        ('preview_agent', "TEXT DEFAULT ''"),
+        ('preview_users', "TEXT DEFAULT '[]'"),
+        ('preview_mtime', 'REAL DEFAULT 0'),
+        ('preview_revision', 'INTEGER DEFAULT 0'),
+        ('handoff_response', "TEXT DEFAULT ''"),
+        ('handoff_revision', 'INTEGER DEFAULT 0'),
+        ('reset_path', "TEXT DEFAULT ''"),
+        ('hint_title', "TEXT DEFAULT ''"),
+        ('hint_model', "TEXT DEFAULT ''"),
+        ('hint_effort', "TEXT DEFAULT ''"),
+    ]:
+        if column not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
+            try:
+                con.execute(f'ALTER TABLE panes ADD COLUMN {column} {decl}')
+            except sqlite3.OperationalError as exc:
+                if 'duplicate column' not in str(exc):
+                    raise
+    con.execute('''CREATE TABLE IF NOT EXISTS codex_sessions (
+        socket TEXT, pane TEXT, pid TEXT, cli_pid INTEGER DEFAULT 0,
+        thread_id TEXT, rollout_path TEXT, origin TEXT,
+        PRIMARY KEY(socket,pane,pid))''')
+    con.execute('''CREATE TABLE IF NOT EXISTS cycle_cursors (
+        socket TEXT, client TEXT, category TEXT, pane TEXT, pid TEXT,
+        PRIMARY KEY(socket,client,category))''')
+    for table in ('agent_retries', 'agent_retry_hooks'):
+        con.execute(f'''CREATE TABLE IF NOT EXISTS {table} (
+            socket TEXT, pane TEXT, pid TEXT, data TEXT NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1, seen REAL NOT NULL,
+            PRIMARY KEY(socket,pane,pid))''')
+
+
 def db():
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     con = sqlite3.connect(STATE / 'inbox.sqlite3', timeout=3)
     try:
         con.row_factory = sqlite3.Row
         enable_wal(con)
-        con.execute('''CREATE TABLE IF NOT EXISTS panes (
-            socket TEXT, pane TEXT, pid TEXT, agent TEXT, state TEXT, reason TEXT,
-            updated REAL, revision INTEGER, acknowledged INTEGER DEFAULT 0,
-            snoozed_revision INTEGER DEFAULT 0, snoozed_until REAL DEFAULT 0, needs_review INTEGER DEFAULT 0,
-            PRIMARY KEY(socket,pane,pid))''')
-        if 'needs_review' not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
-            try:
-                con.execute('ALTER TABLE panes ADD COLUMN needs_review INTEGER DEFAULT 0')
-            except sqlite3.OperationalError as exc:
-                if 'duplicate column' not in str(exc):
-                    raise
-        if 'event_key' not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
-            try:
-                con.execute("ALTER TABLE panes ADD COLUMN event_key TEXT DEFAULT ''")
-            except sqlite3.OperationalError as exc:
-                if 'duplicate column' not in str(exc): raise
-        if 'last_event_time' not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
-            try:
-                con.execute('ALTER TABLE panes ADD COLUMN last_event_time REAL DEFAULT 0')
-            except sqlite3.OperationalError as exc:
-                if 'duplicate column' not in str(exc): raise
-        if 'source' not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
-            try:
-                con.execute("ALTER TABLE panes ADD COLUMN source TEXT DEFAULT 'hook'")
-            except sqlite3.OperationalError as exc:
-                if 'duplicate column' not in str(exc):
-                    raise
-        for column, decl in [
-            ('transcript_path', "TEXT DEFAULT ''"),
-            ('preview_agent', "TEXT DEFAULT ''"),
-            ('preview_users', "TEXT DEFAULT '[]'"),
-            ('preview_mtime', 'REAL DEFAULT 0'),
-            ('preview_revision', 'INTEGER DEFAULT 0'),
-            ('handoff_response', "TEXT DEFAULT ''"),
-            ('handoff_revision', 'INTEGER DEFAULT 0'),
-            ('reset_path', "TEXT DEFAULT ''"),
-            ('hint_title', "TEXT DEFAULT ''"),
-            ('hint_model', "TEXT DEFAULT ''"),
-            ('hint_effort', "TEXT DEFAULT ''"),
-        ]:
-            if column not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
-                try:
-                    con.execute(f'ALTER TABLE panes ADD COLUMN {column} {decl}')
-                except sqlite3.OperationalError as exc:
-                    if 'duplicate column' not in str(exc):
-                        raise
-        con.execute('''CREATE TABLE IF NOT EXISTS codex_sessions (
-            socket TEXT, pane TEXT, pid TEXT, cli_pid INTEGER DEFAULT 0,
-            thread_id TEXT, rollout_path TEXT, origin TEXT,
-            PRIMARY KEY(socket,pane,pid))''')
-        con.execute('''CREATE TABLE IF NOT EXISTS cycle_cursors (
-            socket TEXT, client TEXT, category TEXT, pane TEXT, pid TEXT,
-            PRIMARY KEY(socket,client,category))''')
-        for table in ('agent_retries', 'agent_retry_hooks'):
-            con.execute(f'''CREATE TABLE IF NOT EXISTS {table} (
-                socket TEXT, pane TEXT, pid TEXT, data TEXT NOT NULL,
-                revision INTEGER NOT NULL DEFAULT 1, seen REAL NOT NULL,
-                PRIMARY KEY(socket,pane,pid))''')
+        # Migrating costs ~1 ms (a dozen PRAGMA table_info scans); checking the version costs nothing.
+        # A database stamped by a newer release is used as-is and never downgraded.
+        if con.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
+            migrate_schema(con)
+            con.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
         return con
     except Exception:
         con.close()
@@ -7001,6 +7015,65 @@ def web_index_path():
     return ROOT / 'web' / 'index.html'
 
 
+class StaticPage:
+    """One file served gzipped and revalidated by ETag.
+
+    `tmux-attn update` swaps web/index.html under a running web service, so the file is
+    re-read (and re-compressed, ~30 ms) only when its mtime or size changes."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.lock = threading.Lock()
+        self.signature = None
+        self.entry = None
+
+    def current(self):
+        """(identity body, gzip body, identity ETag, gzip ETag) of the file as it is now."""
+        info = self.path.stat()
+        signature = (info.st_mtime_ns, info.st_size)
+        with self.lock:
+            if signature != self.signature:
+                body = self.path.read_bytes()
+                packer = zlib.compressobj(9, zlib.DEFLATED, 31)  # wbits 31 = gzip container, mtime 0
+                digest = hashlib.sha256(body).hexdigest()[:20]
+                self.entry = (body, packer.compress(body) + packer.flush(), f'"{digest}"', f'"{digest}-gzip"')
+                self.signature = signature
+            return self.entry
+
+
+def accepts_gzip(header):
+    """RFC 9110 Accept-Encoding: an explicit gzip entry beats `*`; q=0 refuses."""
+    explicit = star = None
+    for part in (header or '').split(','):
+        token, _, params = part.strip().partition(';')
+        token = token.strip().lower()
+        if token not in ('gzip', 'x-gzip', '*'):
+            continue
+        quality = 1.0
+        for param in params.split(';'):
+            key, _, value = param.partition('=')
+            if key.strip().lower() == 'q':
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0.0
+        if token == '*':
+            star = quality
+        else:
+            explicit = quality
+    quality = explicit if explicit is not None else star
+    return quality is not None and quality > 0
+
+
+def etag_matches(header, etag):
+    """If-None-Match uses weak comparison, so a W/ prefix is ignored."""
+    if not header:
+        return False
+    if header.strip() == '*':
+        return True
+    return any(candidate.strip().removeprefix('W/') == etag for candidate in header.split(','))
+
+
 def install_info():
     """What update.py recorded when it last deployed here; {} for installs that predate it."""
     try:
@@ -8668,6 +8741,7 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
     index = web_index_path()
     if not index.is_file():
         raise SystemExit(f'Missing web UI: {index}')
+    page_cache = StaticPage(index)
     security = security if security is not None else WebSecurity.from_environment(bind, port)
     snapshots = snapshots if snapshots is not None else FeedSnapshots(include_local=not fleet_only)
 
@@ -8703,6 +8777,28 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                 self.send_header(key, value)
             self.end_headers()
             self.wfile.write(payload)
+
+        def _send_page(self, page):
+            """The app shell holds no data (the API stays no-store), so the browser may keep it
+            but must revalidate; an unchanged page costs a 304 instead of ~370 KB."""
+            body, packed, etag, packed_etag = page.current()
+            use_gzip = accepts_gzip(self.headers.get('Accept-Encoding'))
+            if use_gzip:
+                body, etag = packed, packed_etag
+            headers = {'ETag': etag, 'Cache-Control': 'private, no-cache', 'Vary': 'Accept-Encoding',
+                       'Content-Security-Policy': "frame-ancestors 'none'",
+                       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
+            modified = not etag_matches(self.headers.get('If-None-Match'), etag)
+            self.send_response(200 if modified else 304)
+            if modified:
+                headers.update({'Content-Type': 'text/html; charset=utf-8', 'Content-Length': str(len(body))})
+                if use_gzip:
+                    headers['Content-Encoding'] = 'gzip'
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.end_headers()
+            if modified:
+                self.wfile.write(body)
 
         def _authorized(self, method, path):
             denied = security.authorize(method, path, self.headers,
@@ -8862,8 +8958,10 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                 self._send(404, json.dumps({'ok': False, 'error': 'not found'}), 'application/json; charset=utf-8')
                 return
             if path in ('/', '/index.html'):
-                page = index.read_bytes() if security.authenticated(self.headers) else login_html()
-                self._send(200, page, 'text/html; charset=utf-8', {'Content-Security-Policy': "frame-ancestors 'none'"})
+                if security.authenticated(self.headers):
+                    self._send_page(page_cache)
+                else:
+                    self._send(200, login_html(), 'text/html; charset=utf-8', {'Content-Security-Policy': "frame-ancestors 'none'"})
                 return
             self._send(404, json.dumps({'ok': False, 'error': 'not found'}), 'application/json; charset=utf-8')
 

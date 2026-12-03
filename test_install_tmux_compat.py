@@ -214,6 +214,17 @@ os.execv({command[0]!r}, {command!r} + args)
                         self.assertNotIn('Control', config)
                     self.assertIn('bind-key a display-popup', config)
                     self.assertIn('bind-key N ', config)
+                    # The 2-second status refresh and the CLI import the module so its bytecode is cached;
+                    # `python attention.py` recompiles all ~9k lines on every call.
+                    self.assertIn('-P -m attention status', config)
+                    runtime_dir = Path(directory) / '.local/share/tmux-attn'
+                    self.assertIn(f'PYTHONPATH={runtime_dir}', config)
+                    wrapper = Path(directory) / '.local/bin/tmux-attn'
+                    for _ in range(2):
+                        token = subprocess.run([str(wrapper), 'auth-token'], env=env, text=True,
+                                               capture_output=True, check=True).stdout.strip()
+                        self.assertTrue(token)
+                    self.assertTrue(list((runtime_dir / '__pycache__').glob('attention.*.pyc')))
                     subprocess.run(
                         [sys.executable, str(ROOT / 'rollback.py'), installed['backup']],
                         env=env, check=True, capture_output=True, text=True,
