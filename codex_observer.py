@@ -76,9 +76,19 @@ def grok_screen(screen, title):
     if not lines or not (title == 'grok' or title.endswith(' - grok')):
         return None
     footer = lines[-1]
-    if 'Ctrl+.:shortcuts' not in footer or not any(line.lstrip().startswith('│ ❯') for line in lines[-10:]):
+    prompt = next((i for i in reversed(range(max(0, len(lines) - 10), len(lines)))
+                   if lines[i].lstrip().startswith('│ ❯')), None)
+    if 'Ctrl+.:shortcuts' not in footer or prompt is None:
         return None
     if 'Ctrl+c:cancel' in footer:
+        return 'RUNNING', 'Working', False
+    # The Watchers panel sits one column inside the composer border.
+    if re.search(
+        r'(?m)^( *) ▾ Watchers [1-9][0-9]* *\n'
+        r'(?:\1 \S[^\n]*\n)+(?: *\n)*'
+        r'\1╭─[^\n]*\n(?:\1│[^\n]*\n)*\Z',
+        '\n'.join(lines[:prompt]) + '\n',
+    ):
         return 'RUNNING', 'Working', False
     if any(label in footer for label in ('Enter:send', 'Space:prompt', 'Shift+Tab:mode')):
         return 'IDLE', 'Waiting for next task', False
