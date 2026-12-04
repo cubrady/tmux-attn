@@ -110,6 +110,33 @@ class GrokTests(unittest.TestCase):
             self.assertIsNone(observer.grok_screen(running, 'shell'))
             self.assertIsNone(observer.grok_screen('Ctrl+c:cancel in some output', title))
 
+    def test_observe_live_watchers_until_the_panel_clears(self):
+        title = 'Review checks - grok'
+        live = {self.target[1:]: {'command': 'agent-host-2.0.', 'pane_title': title}}
+        composer = ('  ╭──────╮\n  │ ❯  │\n  ╰──────╯\n\n'
+                    '  Space:prompt │ Ctrl+.:shortcuts [unified]')
+        watchers = '   ▾ Watchers 1\n   : Poll checks\n\n'
+        with patch.object(observer, 'tmux', return_value=watchers + composer) as capture:
+            observer.observe_grok(self.db, 'sock', live)
+            self.assertEqual(self.row()['state'], 'RUNNING')
+            with self.db:
+                self.db.execute('UPDATE panes SET last_event_time=0')
+            capture.return_value = composer
+            observer.observe_grok(self.db, 'sock', live)
+            self.assertEqual((self.row()['state'], self.row()['needs_review']), ('IDLE', 1))
+            self.event('Notification', notificationType='permission_prompt')
+            with self.db:
+                self.db.execute('UPDATE panes SET last_event_time=0')
+            capture.return_value = watchers.replace(': Poll', '⁙ Poll') + composer
+            observer.observe_grok(self.db, 'sock', live)
+            self.assertEqual(self.row()['state'], 'WAIT')
+
+        for screen in (watchers.replace('Watchers 1', 'Watchers 0') + composer,
+                       watchers + '     The watcher cleared.\n\n' + composer,
+                       '   ▾ Watchers 1\n\n' + composer):
+            with self.subTest(screen=screen):
+                self.assertEqual(observer.grok_screen(screen, title)[0], 'IDLE')
+
     def test_shell_reclaim_settles_a_turn_after_the_client_disappears(self):
         self.event('UserPromptSubmit', promptId='first', prompt='Run checks')
         with self.db:
