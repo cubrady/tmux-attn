@@ -6706,10 +6706,25 @@ def pane_handoff(con, row):
     return {'revision': row['revision'], 'source': 'completed response', **extract_decision_inbox(text)}
 
 
+_NO_TMUX_SERVER = ('no server running', 'error connecting to')
+
+
+def _no_tmux_server(exc):
+    return any(marker in str(exc) for marker in _NO_TMUX_SERVER)
+
+
 def agents_payload(con, sock=None, live=None, now=None):
     """JSON-ready status for the mobile web panel and future clients."""
     now = time.time() if now is None else now
-    sock = resolve_socket() if sock is None else sock
+    if sock is None:
+        try:
+            sock = resolve_socket()
+        except RuntimeError as exc:
+            if not _no_tmux_server(exc):
+                raise
+            # A host without a tmux server has no agents. Raising here would make
+            # the snapshot collector fail forever and the hub show stale data.
+            return {'ok': True, 'summary': empty_summary(), 'agents': []}
     if live is None:
         live = live_panes(sock)
         if not live and con.execute('SELECT 1 FROM panes WHERE socket=? LIMIT 1', (sock,)).fetchone():

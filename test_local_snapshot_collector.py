@@ -278,3 +278,19 @@ assert p.read_text()==first
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NoTmuxServerTests(unittest.TestCase):
+    """A host whose tmux server is gone has zero agents; it is not a collector failure."""
+
+    def test_payload_is_empty_not_an_error_when_no_tmux_server_runs(self):
+        dead = RuntimeError('no server running on /tmp/tmux-1000/default')
+        with patch.object(a, 'resolve_socket', side_effect=dead), \
+                patch.dict(os.environ, {}, clear=False):
+            payload = a.agents_payload(None)
+        self.assertEqual(payload, {'ok': True, 'summary': a.empty_summary(), 'agents': []})
+
+    def test_other_tmux_failures_still_surface(self):
+        with patch.object(a, 'resolve_socket', side_effect=RuntimeError('protocol version mismatch')):
+            with self.assertRaises(RuntimeError):
+                a.agents_payload(None)
