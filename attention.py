@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 import tomllib
+import traceback
 import unicodedata
 import zipfile
 import zlib
@@ -6706,11 +6707,15 @@ def pane_handoff(con, row):
     return {'revision': row['revision'], 'source': 'completed response', **extract_decision_inbox(text)}
 
 
-_NO_TMUX_SERVER = ('no server running', 'error connecting to')
+# tmux words "nothing is listening" two ways. Other connect failures, such as
+# "(Permission denied)", mean a server may exist, so they must stay errors.
+_NO_TMUX_CONNECT_ERRORS = ('(No such file or directory)', '(Connection refused)')
 
 
 def _no_tmux_server(exc):
-    return any(marker in str(exc) for marker in _NO_TMUX_SERVER)
+    message = str(exc)
+    return message.startswith('no server running') or (
+        message.startswith('error connecting to') and message.endswith(_NO_TMUX_CONNECT_ERRORS))
 
 
 def agents_payload(con, sock=None, live=None, now=None):
@@ -9335,6 +9340,36 @@ def ensure_sidebars(target=None):
             tmux('wait-for', '-U', lock)
 
 
+SNAPSHOT_FAILURE_REPEAT_S = 3600
+
+
+def log_snapshot_failure(path, exc, now=None):
+    """Record where a snapshot scan crashed: exception type and stack, never its message.
+
+    Messages can embed parsed transcript text. An identical failure repeats on every
+    poll, so it is logged once per quiet period to keep the first occurrence in the file.
+    """
+    now = time.time() if now is None else now
+    frames = ''.join(traceback.format_tb(exc.__traceback__))
+    signature = hashlib.sha256((type(exc).__name__ + frames).encode()).hexdigest()[:12]
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'rb', closefd=False) as log:
+            log.seek(max(0, os.fstat(fd).st_size - 16384))
+            headers = [line.split() for line in log.read().decode('utf-8', 'replace').splitlines()
+                       if line.startswith('## ')]
+    finally:
+        os.close(fd)
+    if headers and len(headers[-1]) == 4 and headers[-1][3] == signature:
+        try:
+            if now - float(headers[-1][2]) < SNAPSHOT_FAILURE_REPEAT_S:
+                return
+        except ValueError:
+            pass
+    append_capped_log(path, f'## {type(exc).__name__} {now:.0f} {signature}\n{frames}')
+
+
 def snapshot_worker(trace_after=6):
     """Keep the last slow scan's Python stacks, without logging conversation data."""
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
@@ -9360,6 +9395,16 @@ def snapshot_worker(trace_after=6):
             try:
                 payload = {**local_agents_payload(), 'version': install_version()}
                 print(json.dumps(payload, ensure_ascii=False), flush=True)
+            except Exception as exc:
+                # The parent discards this worker's stderr and keeps only the
+                # exception type, so record the stack where an operator can read it.
+                # A closed pipe is the parent shutting down, not a scan failure.
+                if not isinstance(exc, BrokenPipeError):
+                    try:
+                        log_snapshot_failure(STATE / 'snapshot-error.log', exc)
+                    except OSError:
+                        pass
+                raise
             finally:
                 faulthandler.cancel_dump_traceback_later()
                 signal.alarm(0)

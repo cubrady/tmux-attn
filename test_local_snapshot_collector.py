@@ -276,21 +276,95 @@ assert p.read_text()==first
             self.assertEqual(result.returncode, 0, result.stderr)
 
 
-if __name__ == '__main__':
-    unittest.main()
+    def test_crashing_scan_leaves_its_traceback_in_a_capped_error_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = """import io,sys,pathlib
+import attention as a
+a.STATE=pathlib.Path(sys.argv[1])
+a.install_version=lambda:'test'
+def broken():
+ raise RuntimeError('tmux ' + 'exploded')
+a.local_agents_payload=broken
+sys.stdin=io.StringIO('{}\\n')
+try:
+ a.snapshot_worker(trace_after=1)
+except RuntimeError:
+ pass
+else:
+ raise SystemExit('worker must still fail so the collector restarts it')
+log=(a.STATE/'snapshot-error.log').read_text()
+assert 'RuntimeError' in log and 'broken' in log and 'tmux exploded' not in log, log
+"""
+            result = subprocess.run([sys.executable, '-c', script, directory], cwd=a.ROOT, capture_output=True, text=True, timeout=4)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class NoTmuxServerTests(unittest.TestCase):
     """A host whose tmux server is gone has zero agents; it is not a collector failure."""
 
-    def test_payload_is_empty_not_an_error_when_no_tmux_server_runs(self):
-        dead = RuntimeError('no server running on /tmp/tmux-1000/default')
-        with patch.object(a, 'resolve_socket', side_effect=dead), \
-                patch.dict(os.environ, {}, clear=False):
-            payload = a.agents_payload(None)
-        self.assertEqual(payload, {'ok': True, 'summary': a.empty_summary(), 'agents': []})
+    def payload_when(self, message):
+        with patch.object(a, 'resolve_socket', side_effect=RuntimeError(message)):
+            return a.agents_payload(None)
 
-    def test_other_tmux_failures_still_surface(self):
-        with patch.object(a, 'resolve_socket', side_effect=RuntimeError('protocol version mismatch')):
-            with self.assertRaises(RuntimeError):
-                a.agents_payload(None)
+    def test_empty_payload_when_tmux_reports_no_server(self):
+        expected = {'ok': True, 'summary': a.empty_summary(), 'agents': []}
+        for message in ('no server running on /tmp/tmux-1000/default',
+                        'error connecting to /tmp/tmux-1000/default (No such file or directory)',
+                        'error connecting to /tmp/tmux-1000/default (Connection refused)'):
+            with self.subTest(message=message):
+                self.assertEqual(self.payload_when(message), expected)
+
+    def test_real_connection_and_other_tmux_failures_still_surface(self):
+        for message in ('error connecting to /tmp/tmux-1000/default (Permission denied)',
+                        'protocol version mismatch'):
+            with self.subTest(message=message):
+                with self.assertRaises(RuntimeError):
+                    self.payload_when(message)
+
+
+class SnapshotFailureLogTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'snapshot-error.log'
+
+    @staticmethod
+    def failure(message='secret transcript text'):
+        try:
+            raise ValueError(message)
+        except ValueError as exc:
+            return exc
+
+    def test_log_is_private_and_omits_the_exception_message(self):
+        a.log_snapshot_failure(self.path, self.failure())
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        text = self.path.read_text()
+        self.assertIn('ValueError', text)
+        self.assertIn('failure', text)
+        self.assertNotIn('secret transcript text', text)
+
+    def test_repeated_identical_failure_is_logged_once(self):
+        exc = self.failure()
+        a.log_snapshot_failure(self.path, exc, now=1000)
+        a.log_snapshot_failure(self.path, exc, now=1010)
+        self.assertEqual(self.path.read_text().count('## ValueError'), 1)
+
+    def test_identical_failure_is_logged_again_after_the_quiet_period(self):
+        exc = self.failure()
+        a.log_snapshot_failure(self.path, exc, now=1000)
+        a.log_snapshot_failure(self.path, exc, now=1000 + a.SNAPSHOT_FAILURE_REPEAT_S + 1)
+        self.assertEqual(self.path.read_text().count('## ValueError'), 2)
+
+    def test_a_different_failure_is_always_logged(self):
+        a.log_snapshot_failure(self.path, self.failure(), now=1000)
+        try:
+            raise KeyError('x')
+        except KeyError as other:
+            a.log_snapshot_failure(self.path, other, now=1001)
+        text = self.path.read_text()
+        self.assertIn('ValueError', text)
+        self.assertIn('KeyError', text)
+
+
+if __name__ == '__main__':
+    unittest.main()
