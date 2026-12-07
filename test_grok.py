@@ -137,6 +137,31 @@ class GrokTests(unittest.TestCase):
             with self.subTest(screen=screen):
                 self.assertEqual(observer.grok_screen(screen, title)[0], 'IDLE')
 
+    def test_observe_foreground_wait_for_task_output(self):
+        title = 'Review checks - grok'
+        live = {self.target[1:]: {'command': 'agent-host-2.0.', 'pane_title': title}}
+        composer = ('  ╭──────╮\n  │ ❯  │\n  ╰──────╯\n\n'
+                    '  Shift+Tab:mode  │  Ctrl+.:shortcuts [unified]')
+        task = '   ▾ Tasks 1\n   ⁙ Run checks 39s\n\n'
+        waiting = '   ⠹ Waiting on task output… 15s      25s ⇣191k [stop]\n\n'
+        with patch.object(observer, 'tmux', return_value=waiting + task + composer) as capture:
+            observer.observe_grok(self.db, 'sock', live)
+            self.assertEqual(self.row()['state'], 'RUNNING')
+            with self.db:
+                self.db.execute('UPDATE panes SET last_event_time=0')
+            capture.return_value = task.replace('⁙', '✓') + composer
+            observer.observe_grok(self.db, 'sock', live)
+            self.assertEqual((self.row()['state'], self.row()['needs_review']), ('IDLE', 1))
+
+        for marker in '⋅:⁙⸬':
+            with self.subTest(marker=marker):
+                screen = task.replace('⁙', marker) + composer
+                self.assertEqual(observer.grok_screen(screen, title)[0], 'RUNNING')
+        mixed = task.replace('Tasks 1', 'Tasks 2\n   ✓ Finished command')
+        self.assertEqual(observer.grok_screen(mixed + composer, title)[0], 'RUNNING')
+        self.assertEqual(observer.grok_screen(waiting + composer, title)[0], 'RUNNING')
+        self.assertEqual(observer.grok_screen(waiting + '  Task completed\n\n' + composer, title)[0], 'IDLE')
+
     def test_shell_reclaim_settles_a_turn_after_the_client_disappears(self):
         self.event('UserPromptSubmit', promptId='first', prompt='Run checks')
         with self.db:
