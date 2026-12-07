@@ -82,11 +82,15 @@ def grok_screen(screen, title):
         return None
     if 'Ctrl+c:cancel' in footer:
         return 'RUNNING', 'Working', False
-    # The Watchers panel sits one column inside the composer border.
+    # Grok aligns the activity line and dock one column inside the composer border.
+    # The Tasks dock can include completed rows, so require a running spinner.
     if re.search(
-        r'(?m)^( *) ▾ Watchers [1-9][0-9]* *\n'
-        r'(?:\1 \S[^\n]*\n)+(?: *\n)*'
-        r'\1╭─[^\n]*\n(?:\1│[^\n]*\n)*\Z',
+        r'(?m)^( *) (?:'
+        r'[\u2800-\u28ff] \S[^\n]* \[stop\] *\n(?: *\n)*'
+        r'(?:\1 ▾ Tasks [1-9][0-9]* *\n(?:\1 \S[^\n]*\n)+)?'
+        r'|▾ Watchers [1-9][0-9]* *\n(?:\1 \S[^\n]*\n)+'
+        r'|▾ Tasks [1-9][0-9]* *\n(?:\1 \S[^\n]*\n)*\1 [⋅:⁙⸬] \S[^\n]*\n(?:\1 \S[^\n]*\n)*'
+        r')(?: *\n)*\1╭─[^\n]*\n(?:\1│[^\n]*\n)*\Z',
         '\n'.join(lines[:prompt]) + '\n',
     ):
         return 'RUNNING', 'Working', False
