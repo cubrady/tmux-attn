@@ -4139,7 +4139,8 @@
     const MAX_SEND_CHARS = 200000;
     const MAX_ATTACHMENTS = 30;
     const MAX_IMAGE_EDGE = 2048;
-    const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+    const MAX_ATTACHMENT_MB = 50;
+    const MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024;
     const UPLOADING_NOTICE = '附件上傳中，請稍候再送出';
     let attachments = []; // { key, name, kind, previewUrl, status, uploadId, error }
     let attachmentSeq = 0;
@@ -6209,7 +6210,7 @@
         const isImage = attachmentKind(file) === 'image';
         const blob = isImage ? await prepareImage(file) : file;
         if (!stillWanted()) return;
-        if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error('附件太大（上限 8MB）');
+        if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error(`附件太大（上限 ${MAX_ATTACHMENT_MB}MB）`);
         const data = await blobToBase64(blob);
         if (!stillWanted()) return;
         const res = await fetch('/api/upload', {

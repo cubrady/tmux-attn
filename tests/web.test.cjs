@@ -1483,14 +1483,17 @@ test('all listed text and Office extensions accept empty browser MIME types', as
   }
 });
 
-test('oversized documents fail before reading or uploading and block sending', async () => {
+test('documents upload at 50 MB and larger ones block sending', async () => {
   const t = uploader();
-  await t.pick([{ name: 'huge.docx', type: '', size: 9 * 1024 * 1024 }]);
-  assert.equal(t.uploads().length, 0);
+  const limit = 50 * 1024 * 1024;
+  await t.pick([{ name: 'max.docx', type: '', size: limit }]);
+  await t.pick([{ name: 'huge.docx', type: '', size: limit + 1 }]);
+  assert.deepEqual(t.uploads().map(call => call.body.filename), ['max.docx']);
   assert.match(t.chips(), /attachment error file/);
+  assert.match(t.chips(), /附件太大（上限 50MB）/);
   await t.submit();
   assert.equal(t.sends().length, 0);
-  t.remove(t.chipKeys()[0]);
+  t.remove(t.chipKeys()[1]);
   assert.deepEqual(t.revoked, []);
 });
 
@@ -1526,7 +1529,7 @@ test('closing the sheet discards attachments and ignores late upload results', a
 
 test('an image that is still too large after downscaling is rejected before any upload', async () => {
   const t = uploader();
-  await t.pick([imageFile('huge.png', 'image/png', 9 * 1024 * 1024)]);
+  await t.pick([imageFile('huge.png', 'image/png', 50 * 1024 * 1024 + 1)]);
   assert.equal(t.uploads().length, 0);
   assert.match(t.chips(), /attachment error/);
   t.ui.elements.get('sheet-text').value = 'hi';

@@ -1316,6 +1316,7 @@ class StoreTests(unittest.TestCase):
              patch.object(a, 'peer_urlopen', return_value=Reply()) as request:
             self.assertEqual(a.dispatch_upload(payload | {'host': 'lab'})[0], 200)
             self.assertEqual(json.loads(request.call_args.args[0].data)['filename'], '筆記.txt')
+            self.assertEqual(request.call_args.kwargs['timeout'], a.PEER_ATTACHMENT_UPLOAD_TIMEOUT)
             self.assertEqual(a.dispatch_send({'host': 'lab', 'pane': '%1', 'pid': '123', 'text': '', 'files': ['a' * 32 + '.txt']})[0], 200)
             self.assertEqual(json.loads(request.call_args.args[0].data)['files'], ['a' * 32 + '.txt'])
             self.assertEqual(request.call_args.kwargs['timeout'], a.PEER_UPLOAD_TIMEOUT)

@@ -247,7 +247,7 @@ pane 所在主機處理。進階預設可於該主機的 `~/.config/tmux-attn/re
 以及 `.py`／`.js`／`.ts`／`.go`／`.rs`／`.java`／`.sql`／`.html`／`.css` 等常見原始碼與設定副檔名；文字檔需為 UTF-8／含 BOM 的 UTF-16），
 Word（`.doc`、`.docx`）、Excel（`.xls`、`.xlsx`）、PowerPoint（`.ppt`、`.pptx`），
 以及短影片（`.mp4`、`.m4v`、`.mov`、`.webm`、`.mkv`、`.avi`、`.ogv`）。
-每檔上限 8MB，一次最多 30 個附件（圖片與檔案合計）；仍不接受執行檔與未列在允許清單的格式。
+每檔上限 50MB，一次最多 30 個附件（圖片與檔案合計）；仍不接受執行檔與未列在允許清單的格式。
 伺服器會檢查文字編碼／控制字元、Office／OpenDocument 容器結構，或 PDF／壓縮檔／影片等的 magic bytes；檔案保留原始內容，以隨機名稱及原格式副檔名儲存。
 
 **`.zip` 自動解壓縮**：上傳 zip 時，所在主機會同時把內容解到 `~/.local/state/tmux-attn/unzipped/<id>/`

@@ -2259,8 +2259,9 @@ def maybe_notify_wait(agent, reason, pane):
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_SEND_CHARS = 200000
-MAX_UPLOAD_BODY_BYTES = 12 * 1024 * 1024
-MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# Padded Base64 uses four bytes per three input bytes, plus room for JSON and metadata.
+MAX_UPLOAD_BODY_BYTES = 4 * ((MAX_UPLOAD_BYTES + 2) // 3) + 64 * 1024
 MAX_IMAGES = 30
 UPLOAD_TTL_SECONDS = 7 * 24 * 3600
 UPLOAD_MAX_FILES = 200
@@ -2292,6 +2293,7 @@ IMAGE_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|gif|webp)\Z')
 FILE_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:' + '|'.join(FILE_EXTENSIONS) + r')\Z')
 UPLOAD_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|gif|webp|' + '|'.join(FILE_EXTENSIONS) + r')\Z')
 PEER_UPLOAD_TIMEOUT = 20
+PEER_ATTACHMENT_UPLOAD_TIMEOUT = 125
 # A peer's 404 on a new route means that host has not been updated; say so instead of passing 'not found' on.
 PEER_OUTDATED = 'peer is running an older tmux-attn without this feature'
 # TUIs can process a paste asynchronously (including Claude's image paths). Give
@@ -8123,7 +8125,7 @@ def dispatch_upload(payload):
                 headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
                 method='POST',
             )
-            with peer_urlopen(request, timeout=PEER_UPLOAD_TIMEOUT) as response:
+            with peer_urlopen(request, timeout=PEER_ATTACHMENT_UPLOAD_TIMEOUT) as response:
                 result = json.loads(response.read().decode())
             reply = peer_upload_reply(result)
             return (200, reply) if reply else (502, {'ok': False, 'error': 'peer upload failed: bad reply'})
