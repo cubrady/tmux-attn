@@ -5789,3 +5789,91 @@ test('widening past the phone layout drops a stale open menu without losing prev
   browser.listeners.resize();
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
 });
+
+test('running agy cards and sheets render live activity and tasks when preview.agent is empty', () => {
+  const ui = dashboard();
+  const runningAgy = {
+    host: 'local',
+    pane: '%121696',
+    pid: '94058',
+    session: '0',
+    window: 'agy',
+    window_index: 1,
+    agent: 'agy',
+    cli: 'agy',
+    project: 'bb-mail-service',
+    title: 'Completing Domain Verification',
+    path: '/proj/bb-mail-service',
+    state: 'RUNNING',
+    category: 'running',
+    tracked: true,
+    pending: false,
+    needs_review: false,
+    unread: false,
+    reviewed: false,
+    revision: 4,
+    acknowledged: 0,
+    reason: '正在工作',
+    age: '10s',
+    preview: { users: ['確認 minday.com.tw resend key'], agent: '' },
+    tasks: {
+      total: 4,
+      completed: 1,
+      in_progress: 1,
+      pending: 2,
+      items: [
+        { id: 1, subject: 'Inspect current minday and nocory keys', status: 'completed', active_form: '', blocked_by: [] },
+        { id: 2, subject: 'Verify nocory key works for minday', status: 'in_progress', active_form: '', blocked_by: [] },
+        { id: 3, subject: 'Deploy key update on VPS and local', status: 'pending', active_form: '', blocked_by: [] },
+        { id: 4, subject: 'Verify end-to-end delivery', status: 'pending', active_form: '', blocked_by: [] },
+      ],
+    },
+    activity: {
+      title: 'Completing Domain Verification',
+      summary: 'Finalizing DNS records and rotating Resend key on VPS.',
+      action: 'Rotate minday Resend key on VPS',
+      tools: 14,
+    },
+  };
+  const runningWithAgentText = {
+    ...runningAgy,
+    pane: '%121693',
+    pid: '52786',
+    agent: 'codex',
+    cli: 'codex',
+    project: 'web-app-minday',
+    preview: { users: ['更新方案 UI'], agent: '已驗證三種測試帳號，準備部署到 staging。' },
+  };
+  const idleAgy = {
+    ...runningAgy,
+    pane: '%97908',
+    pid: '83343',
+    state: 'IDLE',
+    category: 'idle',
+    reason: '已完成，已查看',
+    preview: { users: ['銀行開戶調研'], agent: '已完成分析。' },
+  };
+
+  ui.render({ hosts: [{ name: 'local', ok: true }], agents: [runningAgy, runningWithAgentText, idleAgy] });
+  const cardsHtml = ui.elements.get('list').innerHTML;
+  // Running agy without preview.agent displays both tasks and live activity on its card.
+  assert.match(cardsHtml, /aria-label="任務進度 1\/4"/);
+  assert.match(cardsHtml, /card-activity/);
+  assert.match(cardsHtml, /14 次動作/);
+  assert.match(cardsHtml, /Finalizing DNS records and rotating Resend key on VPS\./);
+  assert.match(cardsHtml, /↳ Rotate minday Resend key on VPS/);
+  // Only the running agent without preview.agent renders card-activity (not the codex or idle cards).
+  assert.equal((cardsHtml.match(/class="card-activity"/g) || []).length, 1);
+
+  // Opening sheet shows both #sheet-tasks and #sheet-activity.
+  ui.open(runningAgy);
+  const sheetActivity = ui.elements.get('sheet-activity');
+  assert.equal(sheetActivity.hidden, false);
+  assert.match(sheetActivity.innerHTML, /目前進度/);
+  assert.match(sheetActivity.innerHTML, /Completing Domain Verification/);
+  assert.match(sheetActivity.innerHTML, /↳ Rotate minday Resend key on VPS/);
+
+  // Opening idle sheet hides #sheet-activity.
+  ui.open(idleAgy);
+  assert.equal(ui.elements.get('sheet-activity').hidden, true);
+});

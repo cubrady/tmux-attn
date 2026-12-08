@@ -2463,6 +2463,135 @@ class AgyTests(unittest.TestCase):
                 self.assertEqual(row['event_key'], 'conv-1:1')
                 self.assertEqual(row['preview_agent'], '已經完成支援！')
 
+    def test_agy_update_steps_activity_title_and_screen_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            brain = root / '.gemini/antigravity-cli/brain/conv-2/.system_generated/logs'
+            brain.mkdir(parents=True)
+            compact = brain / 'transcript.jsonl'
+            steps_turn1 = [
+                {'status': 'done', 'title': 'Inspect current minday and nocory keys'},
+                {'status': 'in_progress', 'title': 'Verify nocory key works for minday'},
+                {'status': 'pending', 'title': 'Deploy key update on VPS and local'},
+                {'status': 'skipped', 'title': 'Optional extra step'},
+            ]
+            entries = [
+                {'step_index': 0, 'type': 'USER_INPUT', 'content': '<USER_REQUEST>\n幫我確認 minday.com.tw 的 resend key\n</USER_REQUEST>'},
+                {
+                    'step_index': 1,
+                    'type': 'PLANNER_RESPONSE',
+                    'content': '',
+                    'thinking': '**Completing Domain Verification**\n\nMy focus has shifted to finalizing the domain verification process.',
+                    'tool_calls': [
+                        {'name': 'update_steps', 'args': {'steps': json.dumps(steps_turn1)}},
+                        {'name': 'run_command', 'args': {'toolSummary': 'Rotate minday Resend key on VPS', 'CommandLine': 'python3 rotate.py'}},
+                    ],
+                },
+            ]
+            compact.write_text('\n'.join(json.dumps(e) for e in entries) + '\n')
+
+            tasks = a.transcript_tasks(str(compact), 'agy')
+            self.assertIsNotNone(tasks)
+            self.assertEqual((tasks['total'], tasks['completed'], tasks['in_progress'], tasks['pending']), (4, 2, 1, 1))
+            self.assertEqual(tasks['items'][0]['subject'], 'Inspect current minday and nocory keys')
+            self.assertEqual(tasks['items'][1]['status'], 'in_progress')
+
+            act = a.transcript_activity(str(compact), 'agy')
+            self.assertIsNotNone(act)
+            self.assertEqual(act['title'], 'Completing Domain Verification')
+            self.assertIn('finalizing the domain verification process', act['summary'])
+            self.assertEqual(act['action'], 'Rotate minday Resend key on VPS')
+            self.assertEqual(act['tools'], 2)
+
+            # Turn 1 completes all steps, then Turn 2 starts fresh steps with positional IDs 1..2.
+            entries_done = entries + [
+                {
+                    'step_index': 2,
+                    'type': 'PLANNER_RESPONSE',
+                    'content': 'Done turn 1',
+                    'tool_calls': [
+                        {'name': 'update_steps', 'args': {'steps': [
+                            {'status': 'done', 'title': 'Inspect current minday and nocory keys'},
+                            {'status': 'done', 'title': 'Verify nocory key works for minday'},
+                        ]}},
+                    ],
+                },
+                {'step_index': 3, 'type': 'USER_INPUT', 'content': '<USER_REQUEST>\n整理本地 code 並 push\n</USER_REQUEST>'},
+            ]
+            compact.write_text('\n'.join(json.dumps(e) for e in entries_done) + '\n')
+            os.utime(compact, (2000, 2000))
+            # Completed Turn 1 steps retire on Turn 2 before Turn 2 defines new steps.
+            self.assertIsNone(a.transcript_tasks(str(compact), 'agy'))
+            self.assertIsNone(a.transcript_activity(str(compact), 'agy'))
+
+            entries_turn2 = entries_done + [
+                {
+                    'step_index': 4,
+                    'type': 'PLANNER_RESPONSE',
+                    'content': '',
+                    'thinking': '**Documenting Key Rotation**\n\nUpdating README and committing evidence.',
+                    'tool_calls': [
+                        {'name': 'update_steps', 'args': {'steps': [
+                            {'status': 'in_progress', 'title': 'Update README'},
+                            {'status': 'pending', 'title': 'Push to origin/main'},
+                        ]}},
+                        {'name': 'edit_file', 'args': {'Path': '/proj/README.md'}},
+                    ],
+                },
+            ]
+            compact.write_text('\n'.join(json.dumps(e) for e in entries_turn2) + '\n')
+            os.utime(compact, (3000, 3000))
+            tasks_t2 = a.transcript_tasks(str(compact), 'agy')
+            self.assertIsNotNone(tasks_t2)
+            self.assertEqual([item['subject'] for item in tasks_t2['items']], ['Update README', 'Push to origin/main'])
+            act_t2 = a.transcript_activity(str(compact), 'agy')
+            self.assertEqual(act_t2['action'], 'Edit README.md')
+
+            # agents_payload wires tasks, activity, and P2 fallback title without touching preview.agent.
+            with closing(a.db()) as con:
+                a.record(con, '/tmp/sock', '%42', '9999', 'agy', 'RUNNING', 'Working', source='hook')
+                with con:
+                    con.execute(
+                        'UPDATE panes SET transcript_path=? WHERE socket=? AND pane=? AND pid=?',
+                        (str(compact), '/tmp/sock', '%42', '9999'),
+                    )
+                live = {
+                    ('%42', '9999'): {
+                        'pane': '%42', 'pid': '9999', 'session': '0', 'window': 'agy',
+                        'window_id': '@1', 'window_index': 1, 'pane_index': 0,
+                        'command': 'agy', 'pane_title': 'agy --dangerously-skip-permissions',
+                        'path': str(root),
+                    }
+                }
+                payload = a.agents_payload(con, sock='/tmp/sock', live=live)
+            row = payload['agents'][0]
+            self.assertEqual(row['title'], 'Documenting Key Rotation')
+            self.assertEqual(row['preview']['agent'], '')
+            self.assertEqual(row['tasks']['total'], 2)
+            self.assertEqual(row['activity']['action'], 'Edit README.md')
+
+            # Peer sanitization strips activity on non-RUNNING panes and keeps valid RUNNING activity.
+            self.assertIsNotNone(a.sanitized_activity({'tracked': True, 'state': 'RUNNING', 'activity': act_t2}))
+            self.assertIsNone(a.sanitized_activity({'tracked': True, 'state': 'IDLE', 'activity': act_t2}))
+            self.assertIsNone(a.sanitized_activity({'tracked': False, 'state': 'RUNNING', 'activity': act_t2}))
+
+            # TUI screen fallback parses Antigravity CLI's steps block and spinner summary.
+            screen = (
+                '⣽  1/4 steps · Rotating Resend API key on VPS 33s\n'
+                '  ⎿  ✓ Inspect current minday and nocory keys\n'
+                '     ● Verify nocory key works for minday\n'
+                '     ○ Deploy key update on VPS and local\n'
+                '     ○ Verify end-to-end delivery and service health\n'
+            )
+            screen_tasks = a.parse_screen_tasks(screen)
+            self.assertIsNotNone(screen_tasks)
+            self.assertEqual((screen_tasks['total'], screen_tasks['completed'], screen_tasks['in_progress'], screen_tasks['pending']), (4, 1, 1, 2))
+            self.assertEqual(screen_tasks['items'][1]['subject'], 'Verify nocory key works for minday')
+            screen_act = a.parse_agy_screen_activity(screen)
+            self.assertIsNotNone(screen_act)
+            self.assertEqual(screen_act['summary'], 'Rotating Resend API key on VPS')
+
+
 
 class IntegrationTests(unittest.TestCase):
     def test_install_live_hooks_sidebars_navigation_and_rollback(self):

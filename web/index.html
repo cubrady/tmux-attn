@@ -1648,6 +1648,94 @@
       font-size: 0.75rem;
       color: var(--muted);
     }
+    .card-activity {
+      margin-top: 8px;
+      padding: 6px 9px;
+      border-radius: 6px;
+      border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+      background: color-mix(in srgb, var(--accent) 5%, var(--card));
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .card-activity-head,
+    .sheet-activity-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+    .activity-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-weight: 600;
+      color: var(--accent);
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+    .activity-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+    .activity-tools {
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .card-activity-summary {
+      font-size: 0.8125rem;
+      line-height: 1.4;
+      color: var(--fg);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .activity-action {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      line-height: 1.35;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sheet-activity {
+      flex: 0 0 auto;
+      margin: 0 0 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+      background: color-mix(in srgb, var(--accent) 6%, var(--sheet-bg));
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .sheet-activity[hidden] { display: none; }
+    .sheet-activity-title {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--fg);
+      line-height: 1.35;
+    }
+    .sheet-activity-summary {
+      font-size: 0.8125rem;
+      line-height: 1.45;
+      color: color-mix(in srgb, var(--fg) 88%, var(--muted));
+      overflow-wrap: anywhere;
+    }
+    .sheet-activity .activity-action {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
     .preview {
       margin-top: 10px;
       padding-top: 9px;
@@ -3458,6 +3546,7 @@
         <span class="sheet-retry-message" id="sheet-retry-message" role="status"></span>
       </section>
       <section class="sheet-tasks" id="sheet-tasks" aria-label="任務清單" hidden></section>
+      <section class="sheet-activity" id="sheet-activity" aria-label="目前進度" hidden></section>
       <div class="sheet-preview" id="sheet-preview" tabindex="0"></div>
       <section class="sheet-ask" id="sheet-ask" aria-label="待回答的問題" hidden></section>
       <form class="sheet-compose" id="sheet-form">
@@ -5508,6 +5597,56 @@
       box.hidden = !html;
       box.innerHTML = html;
     }
+    function normalizeActivity(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+      const summary = typeof raw.summary === 'string' ? raw.summary.trim() : '';
+      const action = typeof raw.action === 'string' ? raw.action.trim() : '';
+      const tools = Number.isInteger(raw.tools) && raw.tools > 0 ? raw.tools : 0;
+      if (!title && !summary && !action && !tools) return null;
+      return { title, summary, action, tools };
+    }
+    function cardActivityHtml(a) {
+      if (a?.state !== 'RUNNING' || a?.preview?.agent) return '';
+      const act = normalizeActivity(a.activity);
+      if (!act) return '';
+      const mainText = act.summary || (act.title && act.title !== a.title ? act.title : '');
+      const toolsChip = act.tools > 0 ? `<span class="activity-tools">${act.tools} 次動作</span>` : '';
+      const summaryHtml = mainText ? `<div class="card-activity-summary">${escapeHtml(mainText)}</div>` : '';
+      const actionHtml = act.action ? `<div class="activity-action" title="${escapeHtml(act.action)}">↳ ${escapeHtml(act.action)}</div>` : '';
+      if (!summaryHtml && !actionHtml && !toolsChip) return '';
+      return `<div class="card-activity" aria-label="目前進度">` +
+        `<div class="card-activity-head">` +
+          `<span class="activity-label"><span class="activity-dot" aria-hidden="true"></span>進行中</span>` +
+          toolsChip +
+        `</div>` +
+        summaryHtml +
+        actionHtml +
+      `</div>`;
+    }
+    function sheetActivityHtml(agent) {
+      if (agent?.state !== 'RUNNING') return '';
+      const act = normalizeActivity(agent.activity);
+      if (!act) return '';
+      const toolsChip = act.tools > 0 ? `<span class="activity-tools">${act.tools} 次動作</span>` : '';
+      const titleHtml = act.title ? `<div class="sheet-activity-title">${escapeHtml(act.title)}</div>` : '';
+      const summaryHtml = act.summary ? `<div class="sheet-activity-summary">${escapeHtml(act.summary)}</div>` : '';
+      const actionHtml = act.action ? `<div class="activity-action">↳ ${escapeHtml(act.action)}</div>` : '';
+      return `<div class="sheet-activity-bar">` +
+          `<span class="activity-label"><span class="activity-dot" aria-hidden="true"></span>目前進度</span>` +
+          toolsChip +
+        `</div>` +
+        titleHtml +
+        summaryHtml +
+        actionHtml;
+    }
+    function renderSheetActivity(agent) {
+      const box = document.getElementById('sheet-activity');
+      if (!box) return;
+      const html = sheetActivityHtml(agent);
+      box.hidden = !html;
+      box.innerHTML = html;
+    }
     function markClippedPreviews() {
       document.querySelectorAll('.card .preview-line .text.md, .sheet-preview .preview-line.user .text.md').forEach(el => {
         el.classList.toggle('clipped', el.scrollHeight > el.clientHeight + 1);
@@ -5854,6 +5993,7 @@
           : (showReason ? `<div class="reason">${escapeHtml(reason)}</div>` : '')}
         ${wantsContinueQuickReply(retry) ? `<div class="quick-replies">${continueQuickReplyHtml(a, retry)}</div>` : ''}
         ${cardTasksHtml(a.tasks)}
+        ${cardActivityHtml(a)}
         ${cat === 'shell' ? shellPreviewHtml(a) + shellInputHtml(a) : cardPreviewHtml(a.preview, a)}
       </article>`;
     }
@@ -6428,6 +6568,7 @@
       const current = latestAgents.find(row => agentKey(row) === agentKey(agent)) || agent;
       renderSheetRetry(current);
       renderSheetTasks(current);
+      renderSheetActivity(current);
       updateSheetLater(current);
     }
     function setRefreshLabel(newer) {
@@ -6667,6 +6808,7 @@
         return;
       }
       renderSheetTasks(agent);
+      renderSheetActivity(agent);
       renderSheetRetry(agent);
       // Polling updates the list, but does not replace content the user is reading.
       const newer = sheetPreviewFull && (sheetPreviewRevision

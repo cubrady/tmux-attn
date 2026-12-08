@@ -877,6 +877,24 @@ _SCREEN_TASK_LINE_RE = re.compile(
     r'^[├└│─\s]*[├└]─\s*([✓✔●◐◑◓◒○])\s*(?:#(\d+)\s+)?(.+?)\s*$'
 )
 _SCREEN_TASK_DEP_RE = re.compile(r'\s+⛓\s*#?(\d+(?:\s*,\s*#?\d+)*)\s*$')
+_AGY_SCREEN_TASK_HEADER_RE = re.compile(
+    r'^[\u2800-\u28ff✓✔●•○◐◑◓◒]\s+(\d+)\s*/\s*(\d+)\s+steps(?:\s*·\s*(.*?))?(?:\s+\d+[smh]\d*[sm]?)?\s*$',
+    re.I,
+)
+_AGY_SCREEN_TASK_LINE_RE = re.compile(
+    r'^\s*(?:⎿\s*)?([✓✔●○◐◑◓◒✕✗⊘–-])\s+(.+?)\s*$'
+)
+_AGY_SCREEN_SPINNER_RE = re.compile(
+    r'^[\u2800-\u28ff]\s+(?:\d+\s*/\s*\d+\s+steps\s*·\s*)?(.+?)(?:\s+\d+[smh]\d*[sm]?)?\s*$'
+)
+_TASK_STATUS_ALIASES = {
+    'done': 'completed',
+    'skipped': 'completed',
+    'failed': 'pending',
+}
+_ACTIVITY_CACHE = {}
+_ACTIVITY_CACHE_LIMIT = 256
+_THINKING_HEADING_RE = re.compile(r'^\*\*([^*\n]{1,120})\*\*\s*')
 
 
 def _normalize_task_items(raw_items):
@@ -889,6 +907,7 @@ def _normalize_task_items(raw_items):
         if not isinstance(raw, dict):
             continue
         status = str(raw.get('status') or '').strip().lower()
+        status = _TASK_STATUS_ALIASES.get(status, status)
         if status not in ('completed', 'in_progress', 'pending'):
             continue
         subject = clean(raw.get('subject') or raw.get('content') or raw.get('title') or '', 240).strip()
@@ -943,7 +962,7 @@ def _build_tasks_summary(raw_items):
 
 
 def _extract_raw_tasks_from_line(line):
-    if '"todo"' not in line and '"TodoWrite"' not in line:
+    if '"todo"' not in line and '"TodoWrite"' not in line and '"update_steps"' not in line:
         return False, None
     try:
         row = json.loads(line)
@@ -951,6 +970,28 @@ def _extract_raw_tasks_from_line(line):
         return False, None
     if not isinstance(row, dict):
         return False, None
+    if row.get('type') == 'PLANNER_RESPONSE':
+        tool_calls = row.get('tool_calls')
+        if isinstance(tool_calls, list):
+            for call in reversed(tool_calls):
+                if not isinstance(call, dict) or call.get('name') != 'update_steps':
+                    continue
+                args = call.get('args') if 'args' in call else call.get('arguments')
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        args = None
+                if not isinstance(args, dict):
+                    continue
+                steps = args.get('steps')
+                if isinstance(steps, str):
+                    try:
+                        steps = json.loads(steps)
+                    except ValueError:
+                        steps = None
+                if isinstance(steps, list):
+                    return True, _normalize_task_items(steps)
     message = row.get('message') if isinstance(row.get('message'), dict) else {}
     if row.get('type') == 'message' and message.get('role') == 'toolResult' and message.get('toolName') == 'todo':
         details = message.get('details')
@@ -972,7 +1013,7 @@ def _extract_task_list_from_line(line):
 
 
 def _is_transcript_user_turn_line(raw_line):
-    if b'"user"' not in raw_line:
+    if b'"user"' not in raw_line and b'"USER_INPUT"' not in raw_line:
         return False
     try:
         row = json.loads(raw_line.decode('utf-8', errors='replace'))
@@ -980,6 +1021,9 @@ def _is_transcript_user_turn_line(raw_line):
         return False
     if not isinstance(row, dict) or row.get('isSidechain') or row.get('isMeta'):
         return False
+    if row.get('type') == 'USER_INPUT':
+        text = clean_agy_user_text(user_content_to_text(row.get('content')))
+        return bool(text and not user_text_is_noise(text))
     if row.get('type') == 'user':
         message = row.get('message')
         content = message.get('content') if isinstance(message, dict) else message
@@ -1027,7 +1071,7 @@ def _scan_transcript_tasks_reverse(path, min_offset=0):
                     carry = b''
                     body = chunk
                 for raw_line in reversed(body.splitlines()):
-                    if b'"todo"' in raw_line or b'"TodoWrite"' in raw_line:
+                    if b'"todo"' in raw_line or b'"TodoWrite"' in raw_line or b'"update_steps"' in raw_line:
                         found, items = _extract_raw_tasks_from_line(raw_line.decode('utf-8', errors='replace'))
                         if found:
                             if latest_items is None:
@@ -1051,36 +1095,60 @@ def _scan_transcript_tasks_reverse(path, min_offset=0):
         return False, None
     if latest_items is None:
         return False, None
-    pre_completed = {item['id'] for item in (prior_items or []) if item['status'] == 'completed'}
+    if prior_items is latest_items:
+        retired_ids = {item['id'] for item in prior_items if item['status'] == 'completed'}
+    else:
+        prior_done = {
+            (item['id'], item['subject'])
+            for item in (prior_items or [])
+            if item['status'] == 'completed'
+        }
+        retired_ids = {
+            item['id']
+            for item in latest_items
+            if item['status'] == 'completed' and (item['id'], item['subject']) in prior_done
+        }
     active_items = [
-        {**item, 'blocked_by': [dep for dep in item.get('blocked_by', ()) if dep not in pre_completed]}
+        {**item, 'blocked_by': [dep for dep in item.get('blocked_by', ()) if dep not in retired_ids]}
         for item in latest_items
-        if item['id'] not in pre_completed
+        if item['id'] not in retired_ids
     ]
     return True, _build_tasks_summary(active_items)
 
 
+def _agy_preferred_transcript(path):
+    p = Path(path)
+    if p.name == 'transcript.jsonl':
+        full_path = p.with_name('transcript_full.jsonl')
+        if full_path.is_file():
+            return full_path
+    return p
+
+
 def transcript_tasks(path, agent=''):
-    """Latest structured task list from a Pi or Claude transcript; None when absent."""
+    """Latest structured task list from a Pi, Claude, or Antigravity transcript; None when absent."""
     key = str(path or '')
     if not key:
         return None
+    parts = {p.lower() for p in Path(key).parts}
+    kind = ('pi' if agent == 'pi' or '.pi' in parts else (
+        'agy' if agent == 'agy' or 'antigravity-cli' in parts else agent))
+    if kind not in ('pi', 'claude', 'agy', ''):
+        return None
+    target = _agy_preferred_transcript(key) if kind == 'agy' else Path(key)
     try:
-        stat_result = Path(key).stat()
+        stat_result = target.stat()
     except OSError:
         return None
-    parts = {p.lower() for p in Path(key).parts}
-    kind = 'pi' if agent == 'pi' or '.pi' in parts else agent
-    if kind not in ('pi', 'claude', ''):
-        return None
+    cache_key = str(target)
     signature = (stat_result.st_mtime_ns, stat_result.st_size)
-    cached = _TASK_CACHE.get(key)
+    cached = _TASK_CACHE.get(cache_key)
     if cached and cached[0] == signature:
         return cached[1]
-    _, result = _scan_transcript_tasks_reverse(key, min_offset=0)
+    _, result = _scan_transcript_tasks_reverse(target, min_offset=0)
     if len(_TASK_CACHE) >= _TASK_CACHE_LIMIT:
         _TASK_CACHE.clear()
-    _TASK_CACHE[key] = (signature, result)
+    _TASK_CACHE[cache_key] = (signature, result)
     return result
 
 
@@ -1107,7 +1175,7 @@ def _split_trailing_active_form(text):
 
 
 def parse_screen_tasks(screen):
-    """Parse a TUI task list block (e.g. '● 任务清单 (0/2)') from terminal screen text."""
+    """Parse a TUI task list block (Pi/Claude '● 任务清单 (0/2)' or Antigravity '⣽ 1/4 steps') from screen text."""
     if not screen:
         return None
     cleaned = _ANSI_ESCAPE_RE.sub('', str(screen))
@@ -1115,46 +1183,363 @@ def parse_screen_tasks(screen):
     blocks = []
     i = 0
     while i < len(lines):
-        header = _SCREEN_TASK_HEADER_RE.match(lines[i].strip())
-        if not header:
+        stripped = lines[i].strip()
+        header = _SCREEN_TASK_HEADER_RE.match(stripped)
+        if header:
             i += 1
+            raw_items = []
+            while i < len(lines):
+                match = _SCREEN_TASK_LINE_RE.match(lines[i])
+                if not match:
+                    break
+                glyph, num_str, body = match.group(1), match.group(2), match.group(3)
+                status = (
+                    'completed' if glyph in ('✓', '✔', '●')
+                    else 'in_progress' if glyph in ('◐', '◑', '◓', '◒')
+                    else 'pending'
+                )
+                deps = []
+                dep_match = _SCREEN_TASK_DEP_RE.search(body)
+                if dep_match:
+                    deps = [int(x.lstrip('#').strip()) for x in dep_match.group(1).split(',') if x.lstrip('#').strip().isdigit()]
+                    body = body[:dep_match.start()].rstrip()
+                subject, active_form = _split_trailing_active_form(body) if status == 'in_progress' else (body.strip(), '')
+                raw_items.append({
+                    'id': int(num_str) if num_str else len(raw_items) + 1,
+                    'subject': subject,
+                    'status': status,
+                    'active_form': active_form,
+                    'blocked_by': deps,
+                })
+                i += 1
+            if raw_items:
+                blocks.append(raw_items)
+            continue
+        agy_header = _AGY_SCREEN_TASK_HEADER_RE.match(stripped)
+        if agy_header:
+            i += 1
+            raw_items = []
+            while i < len(lines):
+                match = _AGY_SCREEN_TASK_LINE_RE.match(lines[i])
+                if not match:
+                    break
+                glyph, body = match.group(1), match.group(2)
+                status = (
+                    'completed' if glyph in ('✓', '✔', '⊘', '–', '-')
+                    else 'in_progress' if glyph in ('●', '◐', '◑', '◓', '◒')
+                    else 'pending'
+                )
+                raw_items.append({
+                    'id': len(raw_items) + 1,
+                    'subject': body.strip(),
+                    'status': status,
+                    'active_form': '',
+                    'blocked_by': [],
+                })
+                i += 1
+            if raw_items:
+                blocks.append(raw_items)
             continue
         i += 1
-        raw_items = []
-        while i < len(lines):
-            match = _SCREEN_TASK_LINE_RE.match(lines[i])
-            if not match:
-                break
-            glyph, num_str, body = match.group(1), match.group(2), match.group(3)
-            status = (
-                'completed' if glyph in ('✓', '✔', '●')
-                else 'in_progress' if glyph in ('◐', '◑', '◓', '◒')
-                else 'pending'
-            )
-            deps = []
-            dep_match = _SCREEN_TASK_DEP_RE.search(body)
-            if dep_match:
-                deps = [int(x.lstrip('#').strip()) for x in dep_match.group(1).split(',') if x.lstrip('#').strip().isdigit()]
-                body = body[:dep_match.start()].rstrip()
-            subject, active_form = _split_trailing_active_form(body) if status == 'in_progress' else (body.strip(), '')
-            raw_items.append({
-                'id': int(num_str) if num_str else len(raw_items) + 1,
-                'subject': subject,
-                'status': status,
-                'active_form': active_form,
-                'blocked_by': deps,
-            })
-            i += 1
-        if raw_items:
-            blocks.append(raw_items)
     if not blocks:
         return None
     return _build_tasks_summary(blocks[-1])
 
 
-def pane_tasks(con, row):
+def parse_agy_screen_activity(screen):
+    """Extract live progress text from an Antigravity CLI screen when transcript data is unavailable."""
+    if not screen:
+        return None
+    cleaned = _ANSI_ESCAPE_RE.sub('', str(screen))
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    for line in reversed(lines[-25:]):
+        header = _AGY_SCREEN_TASK_HEADER_RE.match(line)
+        if header:
+            summary = clean(header.group(3) or '', 240).strip()
+            if summary:
+                return {'title': '', 'summary': summary, 'action': '', 'tools': 0}
+        spinner = _AGY_SCREEN_SPINNER_RE.match(line)
+        if spinner:
+            summary = clean(spinner.group(1) or '', 240).strip()
+            if summary and summary.lower() not in ('thinking…', 'thinking...', 'working…', 'working...'):
+                return {'title': '', 'summary': summary, 'action': '', 'tools': 0}
+    return None
+
+
+def _capture_live_screen(pane, sock=None):
+    if not pane:
+        return ''
+    if sock and tmux is _DEFAULT_TMUX and not Path(sock).exists():
+        return ''
+    return str(tmux('capture-pane', '-p', '-J', '-t', pane, check=False, sock=sock) or '')
+
+
+def _parse_thinking_summary(raw):
+    text = str(raw or '').strip()
+    if not text:
+        return '', ''
+    heading = ''
+    match = _THINKING_HEADING_RE.match(text)
+    if match:
+        heading = clean(match.group(1), 80).strip()
+        text = text[match.end():].strip()
+    paragraphs = [p.strip() for p in re.split(r'\n\s*\n', text) if p.strip()]
+    first = re.sub(r'\s+', ' ', paragraphs[0] if paragraphs else text).strip()
+    summary = clip_preview(first, 240)
+    return heading, summary
+
+
+def _parse_tool_args(raw):
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _short_basename(path_val):
+    text = str(path_val or '').strip()
+    if not text:
+        return ''
+    return clean(Path(text).name or text, 80)
+
+
+def _format_tool_call_action(name, raw_args):
+    tool = str(name or '').strip()
+    if not tool:
+        return ''
+    if tool in ('update_steps', 'TodoWrite', 'todo'):
+        return ''
+    args = _parse_tool_args(raw_args)
+    if tool == 'run_command':
+        summary = clean(args.get('toolSummary') or '', 160).strip()
+        if summary:
+            return summary
+        cmd = clean((str(args.get('CommandLine') or '').splitlines() or [''])[0], 120).strip()
+        return f'Run {cmd}' if cmd else 'Run command'
+    if tool == 'exec' and isinstance(raw_args, str):
+        cmd_match = re.search(r'cmd:\s*[`"\']([^\n`"\']+)', raw_args)
+        if cmd_match:
+            return f'Run {clip_preview(cmd_match.group(1).strip(), 120)}'
+        return 'Run command'
+    if tool in ('Bash', 'bash', 'exec_command', 'shell', 'shell_command'):
+        desc = clip_preview(clean(args.get('description') or '', 240).strip(), 160)
+        if desc:
+            return desc
+        cmd = clip_preview(clean((str(args.get('command') or args.get('cmd') or '').splitlines() or [''])[0], 240).strip(), 120)
+        return f'Run {cmd}' if cmd else 'Run command'
+    if tool in ('read_file', 'Read', 'view_file'):
+        base = _short_basename(args.get('Path') or args.get('file_path') or args.get('AbsolutePath') or args.get('path'))
+        return f'Read {base}' if base else 'Read file'
+    if tool in ('edit_file', 'Edit', 'replace_file_content', 'multi_replace_file_content'):
+        base = _short_basename(args.get('Path') or args.get('file_path') or args.get('TargetFile') or args.get('path'))
+        return f'Edit {base}' if base else 'Edit file'
+    if tool in ('write_file', 'Write', 'write_to_file'):
+        base = _short_basename(args.get('Path') or args.get('file_path') or args.get('TargetFile') or args.get('path'))
+        return f'Write {base}' if base else 'Write file'
+    if tool in ('grep_search', 'Grep'):
+        query = clean(args.get('Query') or args.get('pattern') or '', 100).strip()
+        return f'Search {query}' if query else 'Search code'
+    if tool in ('find_by_name', 'Glob'):
+        pattern = clean(args.get('Pattern') or args.get('pattern') or '', 100).strip()
+        return f'Find {pattern}' if pattern else 'Find files'
+    if tool in ('search_web', 'WebSearch'):
+        query = clean(args.get('query') or '', 100).strip()
+        return f'Web search: {query}' if query else 'Web search'
+    if tool in ('invoke_subagent', 'Agent', 'Task'):
+        role = clean(args.get('Role') or args.get('description') or args.get('TypeName') or '', 120).strip()
+        return f'Subagent: {role}' if role else 'Run subagent'
+    return clean(tool, 80)
+
+
+def _normalize_activity(raw):
+    if not isinstance(raw, dict):
+        return None
+    title = clip_preview(clean(raw.get('title') or '', 160).strip(), 80)
+    summary = clip_preview(clean(raw.get('summary') or '', 400).strip(), 240)
+    action = clip_preview(clean(raw.get('action') or '', 240).strip(), 160)
+    raw_tools = raw.get('tools', 0)
+    tools = raw_tools if isinstance(raw_tools, int) and not isinstance(raw_tools, bool) and raw_tools >= 0 else 0
+    tools = min(tools, 9999)
+    if not (title or summary or action or tools > 0):
+        return None
+    return {'title': title, 'summary': summary, 'action': action, 'tools': tools}
+
+
+def _parse_activity_lines(lines, kind):
+    title, summary, action, tools = '', '', '', 0
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if kind == 'agy':
+            row_type = row.get('type')
+            if row_type == 'USER_INPUT':
+                text = clean_agy_user_text(user_content_to_text(row.get('content')))
+                if text and not user_text_is_noise(text):
+                    title, summary, action, tools = '', '', '', 0
+            elif row_type == 'PLANNER_RESPONSE':
+                heading, text = _parse_thinking_summary(row.get('thinking'))
+                if heading:
+                    title = heading
+                if text:
+                    summary = text
+                tool_calls = row.get('tool_calls')
+                if isinstance(tool_calls, list):
+                    for call in tool_calls:
+                        if not isinstance(call, dict):
+                            continue
+                        tools += 1
+                        label = _format_tool_call_action(
+                            call.get('name'),
+                            call.get('args') if 'args' in call else call.get('arguments'),
+                        )
+                        if label:
+                            action = label
+        elif kind == 'claude':
+            row_type = row.get('type')
+            if row_type == 'user' and not row.get('isMeta'):
+                message = row.get('message') or {}
+                text = user_content_to_text(message.get('content') if isinstance(message, dict) else message)
+                if text and not user_text_is_noise(text):
+                    title, summary, action, tools = '', '', '', 0
+            elif row_type == 'assistant':
+                message = row.get('message') if isinstance(row.get('message'), dict) else {}
+                content = message.get('content')
+                if isinstance(content, list):
+                    for part in content:
+                        if not isinstance(part, dict):
+                            continue
+                        ptype = part.get('type')
+                        if ptype == 'thinking':
+                            heading, text = _parse_thinking_summary(part.get('thinking'))
+                            if heading:
+                                title = heading
+                            if text:
+                                summary = text
+                        elif ptype == 'tool_use':
+                            tools += 1
+                            label = _format_tool_call_action(part.get('name'), part.get('input'))
+                            if label:
+                                action = label
+        elif kind == 'codex':
+            row_type = row.get('type')
+            payload = row.get('payload') if isinstance(row.get('payload'), dict) else {}
+            if row_type == 'event_msg' and payload.get('type') == 'user_message':
+                text = str(payload.get('message') or '').strip()
+                if text and not user_text_is_noise(text):
+                    title, summary, action, tools = '', '', '', 0
+            elif row_type == 'response_item':
+                ptype = payload.get('type')
+                if ptype == 'message' and payload.get('role') == 'user':
+                    text = user_content_to_text(payload.get('content')).strip()
+                    if text and not user_text_is_noise(text):
+                        title, summary, action, tools = '', '', '', 0
+                elif ptype == 'reasoning':
+                    items = payload.get('summary')
+                    if isinstance(items, list):
+                        for item in items:
+                            if isinstance(item, dict) and item.get('text'):
+                                heading, text = _parse_thinking_summary(item.get('text'))
+                                if heading:
+                                    title = heading
+                                if text:
+                                    summary = text
+                elif ptype in ('function_call', 'custom_tool_call'):
+                    tools += 1
+                    label = _format_tool_call_action(payload.get('name'), payload.get('arguments') or payload.get('input'))
+                    if label:
+                        action = label
+        elif kind == 'pi':
+            if row.get('type') != 'message':
+                continue
+            message = row.get('message') if isinstance(row.get('message'), dict) else {}
+            role = message.get('role')
+            if role == 'user':
+                text = user_content_to_text(message.get('content')).strip()
+                if text and not user_text_is_noise(text):
+                    title, summary, action, tools = '', '', '', 0
+            elif role == 'assistant':
+                content = message.get('content')
+                if isinstance(content, list):
+                    for part in content:
+                        if not isinstance(part, dict):
+                            continue
+                        ptype = part.get('type')
+                        if ptype == 'thinking':
+                            heading, text = _parse_thinking_summary(part.get('thinking'))
+                            if heading:
+                                title = heading
+                            if text:
+                                summary = text
+                        elif ptype in ('toolCall', 'tool_use'):
+                            tools += 1
+                            label = _format_tool_call_action(part.get('name'), part.get('arguments') or part.get('input'))
+                            if label:
+                                action = label
+    return _normalize_activity({'title': title, 'summary': summary, 'action': action, 'tools': tools})
+
+
+def transcript_activity(path, agent=''):
+    """Latest turn's live thinking/tool activity from a transcript; None when absent."""
+    key = str(path or '')
+    if not key:
+        return None
+    parts = {p.lower() for p in Path(key).parts}
+    rollout = 'rollout' in Path(key).name or agent == 'codex'
+    kind = 'codex' if rollout else ('pi' if agent == 'pi' or '.pi' in parts else (
+        'agy' if agent == 'agy' or 'antigravity-cli' in parts else agent))
+    if kind not in ('codex', 'claude', 'pi', 'agy'):
+        return None
+    target = _agy_preferred_transcript(key) if kind == 'agy' else Path(key)
+    try:
+        stat_result = target.stat()
+    except OSError:
+        return None
+    cache_key = (str(target), kind)
+    signature = (stat_result.st_mtime_ns, stat_result.st_size)
+    cached = _ACTIVITY_CACHE.get(cache_key)
+    if cached and cached[0] == signature:
+        return cached[1]
+    try:
+        result = _parse_activity_lines(_iter_transcript_tail_lines(target), kind)
+    except OSError:
+        return None
+    if len(_ACTIVITY_CACHE) >= _ACTIVITY_CACHE_LIMIT:
+        _ACTIVITY_CACHE.clear()
+    _ACTIVITY_CACHE[cache_key] = (signature, result)
+    return result
+
+
+def pane_tasks(con, row, screen=None):
     """Structured task list for a tracked pane; None when absent."""
-    return transcript_tasks(resolve_transcript_path(con, row, row), row.get('agent') or '')
+    tasks = transcript_tasks(resolve_transcript_path(con, row, row), row.get('agent') or '')
+    if tasks is not None:
+        return tasks
+    if row.get('agent') == 'agy' and row.get('state') == 'RUNNING' and row.get('pane'):
+        captured = _capture_live_screen(row.get('pane'), sock=row.get('socket')) if screen is None else screen
+        return parse_screen_tasks(captured)
+    return None
+
+
+def pane_activity(con, row, screen=None):
+    """Live thinking/tool activity for a RUNNING tracked pane; None when idle or absent."""
+    if row.get('state') != 'RUNNING':
+        return None
+    activity = transcript_activity(resolve_transcript_path(con, row, row), row.get('agent') or '')
+    if activity is not None:
+        return activity
+    if row.get('agent') == 'agy' and row.get('pane'):
+        captured = _capture_live_screen(row.get('pane'), sock=row.get('socket')) if screen is None else screen
+        return parse_agy_screen_activity(captured)
+    return None
 
 
 SHELL_PREVIEW_COLLAPSED_LINES = 3
@@ -1216,6 +1601,13 @@ def sanitized_tasks(agent):
     if not isinstance(value, dict):
         return None
     return _build_tasks_summary(value.get('items'))
+
+
+def sanitized_activity(agent):
+    """Validate optional live activity summaries on RUNNING tracked agents."""
+    if not isinstance(agent, dict) or not agent.get('tracked') or agent.get('state') != 'RUNNING':
+        return None
+    return _normalize_activity(agent.get('activity'))
 
 
 def model_label(model):
@@ -4229,6 +4621,10 @@ def tag_host(payload, host):
         item.pop('tasks', None)
         if safe_tasks is not None:
             item['tasks'] = safe_tasks
+        safe_activity = sanitized_activity(item)
+        item.pop('activity', None)
+        if safe_activity is not None:
+            item['activity'] = safe_activity
         agents.append(item)
     # Reclassify older peers too; their summary may still count viewed results as review.
     return agents, attention_summary(agents)
@@ -5972,6 +6368,10 @@ def web_inbox_fleet(fleet):
         agent.pop('tasks', None)
         if safe_tasks is not None:
             agent['tasks'] = safe_tasks
+        safe_activity = sanitized_activity(agent)
+        agent.pop('activity', None)
+        if safe_activity is not None:
+            agent['activity'] = safe_activity
     with closing(web_later_db()) as con, con:
         for host, pane, pid, label in con.execute('SELECT host,pane,pid,label FROM workstreams').fetchall():
             key = host, pane, pid
@@ -6755,9 +7155,22 @@ def agents_payload(con, sock=None, live=None, now=None):
         handoff = pane_handoff(con, dict(cached)) if cached and cached['revision'] == row['revision'] else {
             'revision': row['revision'], 'source': 'unavailable', 'items': [], 'truncated': False}
         model, effort = pane_model(con, row)
-        tasks = pane_tasks(con, row)
+        t_path = resolve_transcript_path(con, row, row)
+        t_tasks = transcript_tasks(t_path, row.get('agent') or '')
+        t_activity = transcript_activity(t_path, row.get('agent') or '')
+        screen = None
+        if (row.get('agent') == 'agy' and row.get('state') == 'RUNNING'
+                and (t_tasks is None or t_activity is None)):
+            screen = _capture_live_screen(row.get('pane'), sock=row.get('socket'))
+        tasks = t_tasks if t_tasks is not None else (parse_screen_tasks(screen) if screen else None)
+        activity = (t_activity if t_activity is not None else (parse_agy_screen_activity(screen) if screen else None)) if row.get('state') == 'RUNNING' else None
         env = git_workdir_info(row.get('path', ''))
         hint_title = (row.get('hint_title') or '') if row.get('agent') == 'opencode' else ''
+        title = pane_session_title(row.get('pane_title'), row.get('path', ''), command, hint_title)
+        if not title and row.get('agent') == 'agy':
+            fallback_title = (activity.get('title') if activity else '') or (t_activity.get('title') if t_activity else '')
+            if fallback_title:
+                title = clean(fallback_title, SESSION_TITLE_CHARS)
         agent_row = {
             'pane': row['pane'],
             'pid': row['pid'],
@@ -6775,7 +7188,7 @@ def agents_payload(con, sock=None, live=None, now=None):
             'tracked': True,
             **({'retry': row['retry']} if 'retry' in row else {}),
             'project': labels.get(row['path'], Path(row['path']).name if row.get('path') else ''),
-            'title': pane_session_title(row.get('pane_title'), row.get('path', ''), command, hint_title),
+            'title': title,
             'path': row.get('path', ''),
             'repo': env['repo'],
             'project_technology': project_technology(row.get('path', '')),
@@ -6801,6 +7214,8 @@ def agents_payload(con, sock=None, live=None, now=None):
         }
         if tasks is not None:
             agent_row['tasks'] = tasks
+        if activity is not None:
+            agent_row['activity'] = activity
         agents.append(agent_row)
     for key, meta in live.items():
         if key in tracked_keys:
