@@ -187,7 +187,7 @@ function pickProject(ui, name) {
   } });
 }
 
-test('project chips are sorted and escape raw labels and keys, ignoring untracked and shell panes', () => {
+test('project chips sort by count then name and escape labels and keys, ignoring untracked and shell panes', () => {
   const ui = dashboard();
   const escaped = '<Tmux>"&';
   const cory = filterSession('codex', 'alpha', 'RUNNING', { project: ' Cory ' });
@@ -195,16 +195,17 @@ test('project chips are sorted and escape raw labels and keys, ignoring untracke
   const tmux = filterSession('custom', 'alpha', 'RUNNING', { project: escaped });
   const shell = filterSession('zsh', 'alpha', 'SHELL', { project: 'Cory' });
   ui.render({ agents: [minday, cory, tmux, shell,
+    filterSession('claude', 'alpha', 'IDLE', { project: 'Minday', later: true }),
     filterSession('pi', 'alpha', 'RUNNING', { tracked: false, project: 'ignored' }),
     filterSession('codex', 'beta', 'RUNNING', { project: '', window: 'work' }),
   ] });
   const chips = ui.elements.get('project-filters');
   assert.equal(chips.hidden, false);
   assert.deepEqual([...chips.innerHTML.matchAll(/data-project-filter="([^"]*)"/g)].map(m => m[1]),
-    ['', '&lt;tmux&gt;&quot;&amp;', 'cory', 'minday']);
-  assert.match(chips.innerHTML, /全部<span class="count">4<\/span>/);
+    ['', 'minday', '&lt;tmux&gt;&quot;&amp;', 'cory']);
+  assert.match(chips.innerHTML, /全部<span class="count">5<\/span>/);
   assert.match(chips.innerHTML, />Cory<span class="count">1<\/span>/);
-  assert.match(chips.innerHTML, />Minday<span class="count">1<\/span>/);
+  assert.match(chips.innerHTML, />Minday<span class="count">2<\/span>/);
   assert.match(chips.innerHTML, />&lt;Tmux&gt;&quot;&amp;<span class="count">1<\/span>/);
   pickProject(ui, escaped.toLowerCase());
   assert.match(ui.elements.get('list').innerHTML, /alpha-custom/);

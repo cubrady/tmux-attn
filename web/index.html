@@ -4632,7 +4632,9 @@
       row.hidden = !projects.size;
       const button = (key, label, count) => `<button type="button" class="project-filter" data-project-filter="${escapeHtml(key)}" aria-pressed="${projectFilter === key}">${escapeHtml(label)}<span class="count">${count}</span></button>`;
       const markup = '<span class="project-filter-label" aria-hidden="true">專案</span>' + button('', '全部', tracked.length) +
-        [...projects].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([key, { label, count }]) => button(key, label, count)).join('');
+        [...projects]
+          .sort(([nameA, a], [nameB, b]) => b.count - a.count || nameA.localeCompare(nameB, 'en'))
+          .map(([key, { label, count }]) => button(key, label, count)).join('');
       if (row.innerHTML !== markup) {
         const focused = document.activeElement?.closest?.('[data-project-filter]')?.dataset.projectFilter;
         row.innerHTML = markup;
