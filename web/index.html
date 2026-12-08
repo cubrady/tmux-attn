@@ -645,14 +645,14 @@
       margin-top: 6px;
     }
     .filter-bar:empty { display: none; }
-    .agent-filters {
+    .project-filters {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 6px;
     }
-    .agent-filter-label { color: var(--muted); font-size: 0.68rem; line-height: 1.2; margin-right: 2px; }
-    .agent-filter {
+    .project-filter-label { color: var(--muted); font-size: 0.68rem; line-height: 1.2; margin-right: 2px; }
+    .project-filter {
       appearance: none;
       font-family: var(--mono);
       font-size: 0.68rem;
@@ -665,16 +665,16 @@
       line-height: 1.2;
       cursor: pointer;
     }
-    .agent-filter[aria-pressed="true"] {
+    .project-filter[aria-pressed="true"] {
       color: var(--fg);
       background: var(--card);
       border-color: var(--accent);
       box-shadow: 0 0 0 1px var(--accent);
     }
-    .agent-filter .count { margin-left: 5px; font-family: var(--mono); font-variant-numeric: tabular-nums; opacity: 0.75; }
-    .agent-filter:active { background: color-mix(in srgb, var(--accent) 12%, var(--card)); }
-    .agent-filter:focus-visible, .other-agent-wait:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .other-agent-wait {
+    .project-filter .count { margin-left: 5px; font-family: var(--mono); font-variant-numeric: tabular-nums; opacity: 0.75; }
+    .project-filter:active { background: color-mix(in srgb, var(--accent) 12%, var(--card)); }
+    .project-filter:focus-visible, .other-project-wait:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .other-project-wait {
       display: block;
       margin-top: 6px;
       padding: 2px 0;
@@ -685,7 +685,7 @@
       text-align: left;
       cursor: pointer;
     }
-    .agent-filters[hidden], .other-agent-wait[hidden], .agent-usage[hidden], .usage-panel[hidden] { display: none; }
+    .project-filters[hidden], .other-project-wait[hidden], .agent-usage[hidden], .usage-panel[hidden] { display: none; }
     .agent-usage:not([hidden]) {
       display: contents;
     }
@@ -3283,13 +3283,13 @@
         scrollbar-width: none;
         overscroll-behavior-x: contain;
       }
-      .hosts::-webkit-scrollbar, .agent-filters::-webkit-scrollbar { display: none; }
+      .hosts::-webkit-scrollbar, .project-filters::-webkit-scrollbar { display: none; }
       .host-pill { flex: 0 0 auto; padding: 6px 10px; font-size: 0.75rem; }
       .host-pill.empty:not(.active):not(.bad) { display: none; }
       .filter-bar { flex-wrap: wrap; gap: 6px 8px; margin-top: 8px; }
-      .agent-filters { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding: 3px 2px; margin: -3px -2px; scrollbar-width: none; overscroll-behavior-x: contain; }
-      .agent-filter-label, .agent-filter { flex: 0 0 auto; white-space: nowrap; }
-      .agent-filter { padding: 6px 10px; font-size: 0.75rem; }
+      .project-filters { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding: 3px 2px; margin: -3px -2px; scrollbar-width: none; overscroll-behavior-x: contain; }
+      .project-filter-label, .project-filter { flex: 0 0 auto; white-space: nowrap; }
+      .project-filter { padding: 6px 10px; font-size: 0.75rem; }
       .usage-toggle { padding: 6px 8px; }
       /* "usage unavailable / retry" is a notice, not a control: give it its own quiet row. */
       .usage-bar-head:has(> .usage-panel-title) { flex: 0 0 100%; justify-content: space-between; margin-left: 0; font-size: 0.75rem; }
@@ -3327,7 +3327,7 @@
       }
     }
     @media (hover: hover) {
-      .agent-filter:hover:not([aria-pressed="true"]) {
+      .project-filter:hover:not([aria-pressed="true"]) {
         color: var(--fg);
         border-color: color-mix(in srgb, var(--fg) 24%, var(--line));
       }
@@ -3335,7 +3335,7 @@
     }
     .stat:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, var(--card)); }
     @media (prefers-reduced-motion: no-preference) {
-      :is(.agent-filter, .notify-btn, .info-btn, .font-btn, .work-open, .more-btn, .card-later, .sheet-later, .card-kill):active:not(:disabled) {
+      :is(.project-filter, .notify-btn, .info-btn, .font-btn, .work-open, .more-btn, .card-later, .sheet-later, .card-kill):active:not(:disabled) {
         scale: 0.94;
       }
     }
@@ -3450,10 +3450,10 @@
       <div class="live-content">
         <div class="hosts" id="hosts"></div>
         <div class="filter-bar">
-          <div class="agent-filters" id="agent-filters" role="group" aria-label="依 coding agent 篩選" hidden></div>
+          <div class="project-filters" id="project-filters" role="group" aria-label="依專案篩選" hidden></div>
           <div class="agent-usage" id="agent-usage" role="region" aria-label="Coding agent 用量" hidden></div>
         </div>
-        <div aria-live="polite"><button type="button" class="other-agent-wait" id="other-agent-wait" hidden></button></div>
+        <div aria-live="polite"><button type="button" class="other-project-wait" id="other-project-wait" hidden></button></div>
       </div>
       <div class="skel-page" id="skel-header" aria-hidden="true">
         <div class="skel skel-meta"></div>
@@ -4063,7 +4063,7 @@
     let latestPayload = null;
     let hostFilters = new Set(); // empty = show all hosts
     const refreshPendingHosts = new Set();
-    const AGENT_FILTER_STORE = 'tmux-attn:agent-filter';
+    const PROJECT_FILTER_STORE = 'tmux-attn:project-filter';
     const AGENT_LABELS = { agent: 'Cursor', codex: 'Codex', claude: 'Claude', pi: 'Pi', cursor: 'Cursor', opencode: 'OpenCode', grok: 'Grok CLI', agy: 'Antigravity', antigravity: 'Antigravity' };
     const USAGE_PROVIDERS = ['codex', 'claude', 'cursor', 'antigravity'];
     const USAGE_POLL_MS = 60_000;
@@ -4092,7 +4092,7 @@
     let usagePollTimer = null;
     let usagePollAttempts = 0;
     let usageReqSeq = 0;
-    let agentFilter = readAgentFilter();
+    let projectFilter = readProjectFilter();
     const NOTIFY_STORE = 'tmux-attn:notify';
     const FAVICON_CALM_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="tmux Attention"><rect width="32" height="32" rx="8" fill="#0f766e"/><rect x="5" y="5" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="5" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="5" width="10" height="10" rx="2.2" fill="#2a9d8f"/></svg>';
     const FAVICON_BADGE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="tmux Attention — needs attention"><rect width="32" height="32" rx="8" fill="#0f766e"/><rect x="5" y="5" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="5" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="5" width="10" height="10" rx="2.2" fill="#f8fafc"/><circle cx="25" cy="7" r="5.5" fill="#0f766e"/><circle cx="25" cy="7" r="4.2" fill="#ef4444"/></svg>';
@@ -4601,64 +4601,50 @@
       if (!hostFilters.size) return latestAgents;
       return latestAgents.filter(a => hostFilters.has(agentHostName(a)));
     }
-    function agentKind(agent) {
-      const name = String(agent.agent || agent.cli || '').toLowerCase();
-      if (name === 'agent') return 'cursor';
-      return Object.hasOwn(AGENT_LABELS, name) ? name : '';
-    }
-    function readAgentFilter() {
+    function readProjectFilter() {
       try {
-        const saved = sessionStorage.getItem(AGENT_FILTER_STORE);
-        return Object.hasOwn(AGENT_LABELS, saved) ? saved : '';
+        return sessionStorage.getItem(PROJECT_FILTER_STORE) || '';
       } catch (_) { return ''; }
     }
-    function setAgentFilter(name) {
-      agentFilter = Object.hasOwn(AGENT_LABELS, name) ? name : '';
+    function setProjectFilter(key) {
+      projectFilter = key;
       try {
-        if (agentFilter) sessionStorage.setItem(AGENT_FILTER_STORE, agentFilter);
-        else sessionStorage.removeItem(AGENT_FILTER_STORE);
+        if (projectFilter) sessionStorage.setItem(PROJECT_FILTER_STORE, projectFilter);
+        else sessionStorage.removeItem(PROJECT_FILTER_STORE);
       } catch (_) { /* Filtering still works when storage is unavailable. */ }
     }
-    function visibleAgents() {
-      const agents = hostVisibleAgents();
-      return agentFilter ? agents.filter(a => category(a) !== 'shell' && agentKind(a) === agentFilter) : agents;
-    }
-    function renderAgentFilters() {
-      const agents = hostVisibleAgents().filter(a => category(a) !== 'shell');
-      const counts = new Map();
-      for (const agent of agents) {
-        const name = agentKind(agent);
-        if (name) counts.set(name, (counts.get(name) || 0) + 1);
+    function renderProjectFilters(agents) {
+      const tracked = agents.filter(a => a.tracked && a.state !== 'SHELL');
+      const projects = new Map();
+      for (const agent of tracked) {
+        const key = cardProjectKey(agent);
+        if (!key) continue;
+        const project = projects.get(key);
+        if (project) project.count++;
+        else projects.set(key, { label: cardProjectLabel(agent), count: 1 });
       }
       // Cold loads arrive one host at a time. Do not discard a restored choice
       // before the selected hosts have finished loading.
       const pending = latestHosts.some(h => h.pending && (!hostFilters.size || hostFilters.has(h.name))) ||
         [...refreshPendingHosts].some(name => !hostFilters.size || hostFilters.has(name));
-      if (agentFilter && !counts.has(agentFilter) && !pending) setAgentFilter('');
-      const row = document.getElementById('agent-filters');
-      row.hidden = !counts.size;
-      const button = (name, label, count) => `<button type="button" class="agent-filter" data-agent-filter="${name}" aria-pressed="${agentFilter === name}">${label}<span class="count">${count}</span></button>`;
-      const markup = '<span class="agent-filter-label" aria-hidden="true">Agent</span>' + button('', '全部', agents.length) +
-        Object.entries(AGENT_LABELS).filter(([name]) => counts.has(name)).map(([name, label]) => button(name, label, counts.get(name))).join('');
+      if (projectFilter && !projects.has(projectFilter) && !pending) setProjectFilter('');
+      const row = document.getElementById('project-filters');
+      row.hidden = !projects.size;
+      const button = (key, label, count) => `<button type="button" class="project-filter" data-project-filter="${escapeHtml(key)}" aria-pressed="${projectFilter === key}">${escapeHtml(label)}<span class="count">${count}</span></button>`;
+      const markup = '<span class="project-filter-label" aria-hidden="true">專案</span>' + button('', '全部', tracked.length) +
+        [...projects].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([key, { label, count }]) => button(key, label, count)).join('');
       if (row.innerHTML !== markup) {
-        const focused = document.activeElement?.closest?.('[data-agent-filter]')?.dataset.agentFilter;
+        const focused = document.activeElement?.closest?.('[data-project-filter]')?.dataset.projectFilter;
         row.innerHTML = markup;
         if (focused !== undefined) {
-          (row.querySelector(`[data-agent-filter="${focused}"]`) || row.querySelector('[data-agent-filter=""]'))?.focus();
+          (row.querySelector(`[data-project-filter="${CSS.escape(focused)}"]`) || row.querySelector('[data-project-filter=""]'))?.focus();
         }
       }
-      const others = agentFilter ? agents.filter(a => agentKind(a) !== agentFilter && category(a) === 'wait').length : 0;
-      const notice = document.getElementById('other-agent-wait');
+      const others = projectFilter ? tracked.filter(a => cardProjectKey(a) !== projectFilter && !a.later && category(a) === 'wait').length : 0;
+      const notice = document.getElementById('other-project-wait');
       notice.hidden = !others;
-      notice.textContent = others ? `其他 agent 有 ${others} 個等你 · 查看全部 →` : '';
-      renderAgentUsage();
-      syncAgentUsage();
-    }
-    function activeUsageProviders() {
-      if (agentFilter) {
-        return USAGE_PROVIDERS.filter(p => p === (agentFilter === 'agy' ? 'antigravity' : agentFilter));
-      }
-      return USAGE_PROVIDERS.slice();
+      notice.textContent = others ? `其他專案有 ${others} 個等你 · 查看全部 →` : '';
+      return projects.get(projectFilter)?.label || projectFilter;
     }
     function usageToneForWindow(win) {
       const pct = Number(win?.usedPercent) || 0;
@@ -4727,14 +4713,8 @@
     function renderAgentUsage() {
       const box = document.getElementById('agent-usage');
       if (!box) return;
-      const providers = activeUsageProviders();
-      if (!providers.length) {
-        box.hidden = true;
-        box.innerHTML = '';
-        return;
-      }
       const accounts = [];
-      for (const p of providers) {
+      for (const p of USAGE_PROVIDERS) {
         const rows = usageByProvider.get(p) || [];
         for (const row of rows) {
           if (row && Array.isArray(row.windows) && row.windows.length) accounts.push(row);
@@ -4760,7 +4740,7 @@
           return;
         }
         box.hidden = false;
-        const pending = usagePollAttempts < 10 && providers.some(p => usageProviderStatus.get(p)?.state === 'refreshing');
+        const pending = usagePollAttempts < 10 && USAGE_PROVIDERS.some(p => usageProviderStatus.get(p)?.state === 'refreshing');
         box.innerHTML = `<div class="usage-bar-head"><span class="usage-panel-title">${pending ? '更新用量中…' : '暫時無法讀取用量'}</span><button type="button" class="usage-refresh" data-usage-refresh${usageRefreshing ? ' disabled' : ''}>${usageRefreshing ? '更新中…' : '重試'}</button></div>`;
         return;
       }
@@ -4870,12 +4850,10 @@
       renderAgentUsage();
     }
     async function syncAgentUsage({ force = false, poll = false } = {}) {
-      const providers = activeUsageProviders();
-      if (!providers.length) return;
       const now = Date.now();
       const needed = force
-        ? providers
-        : providers.filter(p => poll ? usageProviderStatus.get(p)?.state === 'refreshing'
+        ? USAGE_PROVIDERS
+        : USAGE_PROVIDERS.filter(p => poll ? usageProviderStatus.get(p)?.state === 'refreshing'
           : !usageFetchedAt.has(p) || (now - (usageFetchedAt.get(p) || 0)) >= USAGE_POLL_MS);
       if (!needed.length || (usageRefreshing && !force)) return;
       clearTimeout(usagePollTimer);
@@ -4900,7 +4878,7 @@
           renderAgentUsage();
           // Background quota collectors finish after the immediate snapshot response.
           // Check briefly without forcing a new collection on every request.
-          if (usagePollAttempts < 10 && activeUsageProviders().some(p => usageProviderStatus.get(p)?.state === 'refreshing')) {
+          if (usagePollAttempts < 10 && USAGE_PROVIDERS.some(p => usageProviderStatus.get(p)?.state === 'refreshing')) {
             usagePollTimer = setTimeout(() => syncAgentUsage({ poll: true }), 3000);
           }
         }
@@ -5896,10 +5874,12 @@
     const PROJECT_PALETTE = Object.values(PROJECT_TINTS);
     const PROJECT_TINT_PREFERENCES = new Map([['fx', PROJECT_TINTS.warmBrown], ['cory', PROJECT_TINTS.violet]]);
     let projectCardTints = new Map();
+    function cardProjectLabel(agent) {
+      return [agent.project, agent.repo].find(value => typeof value === 'string' && value.trim())?.trim() || '';
+    }
     function cardProjectKey(agent) {
       if (!agent.tracked || agent.state === 'SHELL') return '';
-      const name = [agent.project, agent.repo].find(value => typeof value === 'string' && value.trim());
-      return name?.trim().normalize('NFC').toLowerCase() || '';
+      return cardProjectLabel(agent).normalize('NFC').toLowerCase();
     }
     function assignProjectCardTints(agents, previous) {
       const counts = new Map();
@@ -6986,6 +6966,11 @@
       }
     }
     function render(data) {
+      // Local interactions re-render the same fleet snapshot.
+      if (data !== latestPayload) {
+        renderAgentUsage();
+        syncAgentUsage();
+      }
       latestPayload = data;
       const s = data.summary || {};
       const hosts = (data.hosts || []).map(h => ({ ...h }));
@@ -7036,12 +7021,13 @@
       for (const name of [...hostFilters]) {
         if (!known.has(name)) hostFilters.delete(name);
       }
-      renderAgentFilters();
+      const hostAgents = hostVisibleAgents();
+      const selectedProject = renderProjectFilters(hostAgents);
       const filtered = hostFilters.size > 0;
       const sessionCounts = hostSessionCounts(latestAgents);
       const okHosts = hosts.filter(h => h.ok).length;
       const filterNote = (filtered ? `，篩選 ${[...hostFilters].join('、')}` : '') +
-        (agentFilter ? `，Agent ${AGENT_LABELS[agentFilter]}` : '');
+        (selectedProject ? `，專案 ${selectedProject}` : '');
       const metaText =
         `追蹤 ${s.tracked || 0}，其他 ${s.untracked || 0}` +
         (hosts.length ? `，主機 ${okHosts}/${hosts.length}` : '') +
@@ -7081,12 +7067,12 @@
       const empty = document.getElementById('empty');
       const err = document.getElementById('error');
       err.hidden = true;
-      const shown = visibleAgents();
+      const shown = projectFilter ? hostAgents.filter(a => cardProjectKey(a) === projectFilter) : hostAgents;
       renderSummary(visibleSummaryCounts(shown));
       if (!latestAgents.length) {
         list.innerHTML = '';
         empty.hidden = false;
-        empty.textContent = agentFilter ? `尚無 ${AGENT_LABELS[agentFilter]} session，主機載入中。` : hosts.some(h => !h.ok)
+        empty.textContent = selectedProject ? `尚無 ${selectedProject} session，主機載入中。` : hosts.some(h => !h.ok)
           ? '尚無資料。檢查 peers 是否在線，或本機 tmux／hooks。'
           : '沒有 live pane。確認工作機上的 tmux 有在跑。';
         if (sheetOpen) closeSheet();
@@ -7095,7 +7081,7 @@
       if (!shown.length) {
         list.innerHTML = '';
         empty.hidden = false;
-        empty.textContent = agentFilter ? `尚無 ${AGENT_LABELS[agentFilter]} session，其他主機載入中。` : '沒有所選主機的 pane。點「全部」或其它主機。';
+        empty.textContent = selectedProject ? `尚無 ${selectedProject} session，其他主機載入中。` : '沒有所選主機的 pane。點「全部」或其它主機。';
         if (sheetOpen) closeSheet();
         return;
       }
@@ -7203,10 +7189,10 @@
       }
       if (latestPayload) render(latestPayload);
     });
-    document.getElementById('agent-filters').addEventListener('click', (event) => {
-      const button = event.target.closest('[data-agent-filter]');
+    document.getElementById('project-filters').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-project-filter]');
       if (!button) return;
-      setAgentFilter(button.dataset.agentFilter);
+      setProjectFilter(button.dataset.projectFilter);
       if (latestPayload) render(latestPayload);
     });
     document.getElementById('agent-usage').addEventListener('click', (event) => {
@@ -7224,10 +7210,10 @@
         renderAgentUsage();
       }
     });
-    document.getElementById('other-agent-wait').addEventListener('click', () => {
-      setAgentFilter('');
+    document.getElementById('other-project-wait').addEventListener('click', () => {
+      setProjectFilter('');
       if (latestPayload) render(latestPayload);
-      document.querySelector('#agent-filters [data-agent-filter=""]')?.focus();
+      document.querySelector('#project-filters [data-project-filter=""]')?.focus();
       jumpToGroup('wait');
     });
     async function sendContinueQuickReply(agent, { fromSheet = false } = {}) {

@@ -84,9 +84,9 @@ function hostNames(element) {
   return [...element.innerHTML.matchAll(/data-host="([^"]*)"/g)].map(([, name]) => name);
 }
 
-test('cached usage renders on startup with the saved agent filter', () => {
+test('cached usage renders every provider on startup with a saved project', () => {
   const values = {
-    'tmux-attn:agent-filter': 'codex',
+    'tmux-attn:project-filter': 'minday',
     'tmux-attn:usage-cache': JSON.stringify({ accounts: [
       { provider: 'codex', account: 'cached', windows: [{ label: 'Weekly', usedPercent: 25 }] },
       { provider: 'claude', account: 'other', windows: [{ label: 'Weekly', usedPercent: 50 }] },
@@ -96,14 +96,13 @@ test('cached usage renders on startup with the saved agent filter', () => {
     getItem: key => values[key] || null, setItem() {}, removeItem() {},
   } } });
   assert.match(ui.elements.get('agent-usage').innerHTML, /cached/);
-  assert.doesNotMatch(ui.elements.get('agent-usage').innerHTML, /other/);
+  assert.match(ui.elements.get('agent-usage').innerHTML, /other/);
   assert.equal(typeof ui.elements.get('hosts').listeners.click, 'function');
 });
 
 test('Cursor Bot shows its own reset countdown beside remaining allowance', () => {
   const resetsAt = new Date(Date.now() + 12 * 3600000).toISOString();
   const values = {
-    'tmux-attn:agent-filter': 'cursor',
     'tmux-attn:usage-cache': JSON.stringify({ accounts: [
       { provider: 'cursor', account: 'alice', windows: [
         { key: 'grokBot', label: 'Grok Bot', shortLabel: 'Bot', usedPercent: 94, resetsAt },
@@ -182,68 +181,80 @@ function filterSession(cli, host = 'work', state = 'RUNNING', extra = {}) {
   return { ...agent(host, state), cli, project: `${host}-${cli}`, pane: `%${host}-${cli}`, ...extra };
 }
 
-function pickAgent(ui, name) {
-  ui.elements.get('agent-filters').listeners.click({ target: {
-    closest: () => ({ dataset: { agentFilter: name } }),
+function pickProject(ui, name) {
+  ui.elements.get('project-filters').listeners.click({ target: {
+    closest: () => ({ dataset: { projectFilter: name } }),
   } });
 }
 
-test('agent chips show only live tracked types, combine Cursor aliases and exclude unknown HTML', () => {
+test('project chips are sorted and escape raw labels and keys, ignoring untracked and shell panes', () => {
   const ui = dashboard();
-  ui.render({ agents: [filterSession('codex'), filterSession('agent'), filterSession('cursor'),
-    filterSession('claude', 'work', 'SHELL'), filterSession('pi', 'work', 'RUNNING', { tracked: false }),
-    filterSession('<script>'), filterSession('__proto__')] });
-  const chips = ui.elements.get('agent-filters');
+  const escaped = '<Tmux>"&';
+  const cory = filterSession('codex', 'alpha', 'RUNNING', { project: ' Cory ' });
+  const minday = filterSession('claude', 'beta', 'RUNNING', { project: '   ', repo: 'Minday' });
+  const tmux = filterSession('custom', 'alpha', 'RUNNING', { project: escaped });
+  const shell = filterSession('zsh', 'alpha', 'SHELL', { project: 'Cory' });
+  ui.render({ agents: [minday, cory, tmux, shell,
+    filterSession('pi', 'alpha', 'RUNNING', { tracked: false, project: 'ignored' }),
+    filterSession('codex', 'beta', 'RUNNING', { project: '', window: 'work' }),
+  ] });
+  const chips = ui.elements.get('project-filters');
   assert.equal(chips.hidden, false);
-  assert.deepEqual([...chips.innerHTML.matchAll(/data-agent-filter="([^"]*)"/g)].map(m => m[1]), ['', 'codex', 'cursor']);
-  assert.match(chips.innerHTML, /Cursor<span class="count">2/);
-  assert.doesNotMatch(chips.innerHTML, /<script>|__proto__|Claude|Pi/);
-  pickAgent(ui, 'cursor');
-  assert.match(ui.elements.get('list').innerHTML, /work-agent/);
-  assert.match(ui.elements.get('list').innerHTML, /work-cursor/);
-  assert.doesNotMatch(ui.elements.get('list').innerHTML, /work-codex/);
-  ui.render({ agents: [filterSession('zsh', 'work', 'SHELL')] });
+  assert.deepEqual([...chips.innerHTML.matchAll(/data-project-filter="([^"]*)"/g)].map(m => m[1]),
+    ['', '&lt;tmux&gt;&quot;&amp;', 'cory', 'minday']);
+  assert.match(chips.innerHTML, /全部<span class="count">4<\/span>/);
+  assert.match(chips.innerHTML, />Cory<span class="count">1<\/span>/);
+  assert.match(chips.innerHTML, />Minday<span class="count">1<\/span>/);
+  assert.match(chips.innerHTML, />&lt;Tmux&gt;&quot;&amp;<span class="count">1<\/span>/);
+  pickProject(ui, escaped.toLowerCase());
+  assert.match(ui.elements.get('list').innerHTML, /alpha-custom/);
+  assert.doesNotMatch(ui.elements.get('list').innerHTML, /alpha-codex|beta-claude|alpha-zsh/);
+  ui.render({ agents: [shell] });
   assert.equal(chips.hidden, true);
-  const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
-  assert.match(html, /\.agent-filter-label\s*\{[^}]*font-size:\s*0\.68rem/);
-  assert.match(html, /\.agent-filter\s*\{[^}]*font-size:\s*0\.68rem;[^}]*padding:\s*4px 8px;/s);
-  assert.doesNotMatch(html.match(/\.agent-filter\s*\{[^}]*\}/s)[0], /min-height/);
 });
 
-test('OpenCode has its own filter label and CLI icon', () => {
+test('OpenCode renders its CLI icon inside a project view', () => {
   const ui = dashboard();
-  ui.render({ agents: [filterSession('opencode')] });
-  assert.match(ui.elements.get('agent-filters').innerHTML,
-    /data-agent-filter="opencode"[^>]*>OpenCode/);
+  ui.render({ agents: [filterSession('opencode', 'work', 'RUNNING', { project: 'Tmux' })] });
+  pickProject(ui, 'tmux');
   assert.match(ui.elements.get('list').innerHTML,
     /class="cli sm opencode"[^>]*>.*?src="\/icons\/opencode\.svg"/);
-  pickAgent(ui, 'opencode');
-  assert.match(ui.elements.get('list').innerHTML, /work-opencode/);
-  assert.match(ui.elements.get('meta').textContent, /Agent OpenCode/);
+  assert.match(ui.elements.get('meta').textContent, /專案 Tmux/);
 });
 
-test('agent selection switches directly and filters status, later counts and bare panes', () => {
+test('project selection combines agents, hosts and Later, and scopes cards and summary', () => {
   const ui = dashboard();
-  ui.render({ agents: [filterSession('codex', 'work', 'WAIT'), filterSession('claude'),
-    filterSession('pi', 'work', 'IDLE', { later: true }), filterSession('zsh', 'work', 'SHELL')] });
-  pickAgent(ui, 'codex');
-  assert.match(ui.elements.get('list').innerHTML, /work-codex/);
-  assert.doesNotMatch(ui.elements.get('list').innerHTML, /work-claude|work-pi|work-zsh/);
-  assert.match(ui.elements.get('summary').innerHTML, /🙋 1/);
-  assert.match(ui.elements.get('summary').innerHTML, /🏃 0/);
-  assert.doesNotMatch(ui.elements.get('summary').innerHTML, /summary-later/);
-  assert.match(ui.elements.get('agent-filters').innerHTML, /data-agent-filter="codex" aria-pressed="true"/);
-  pickAgent(ui, 'claude');
-  assert.match(ui.elements.get('list').innerHTML, /work-claude/);
-  assert.doesNotMatch(ui.elements.get('list').innerHTML, /work-codex/);
-  assert.match(ui.elements.get('summary').innerHTML, /🏃 1/);
-  assert.match(ui.elements.get('meta').textContent, /Agent Claude/);
-  pickAgent(ui, 'pi');
-  assert.match(ui.elements.get('summary').innerHTML, /稍後 1/);
-  pickAgent(ui, '');
-  assert.match(ui.elements.get('list').innerHTML, /work-zsh/);
-  assert.match(ui.elements.get('summary').innerHTML, /🙋 1/);
-  assert.match(ui.elements.get('summary').innerHTML, /🏃 1/);
+  const hosts = [{ name: 'alpha', ok: true }, { name: 'beta', ok: true }];
+  ui.render({ hosts, agents: [
+    filterSession('codex', 'alpha', 'WAIT', { project: ' Tmux ' }),
+    filterSession('agy', 'alpha', 'RUNNING', { project: 'tmux' }),
+    filterSession('claude', 'beta', 'IDLE', { project: 'TMUX', later: true }),
+    filterSession('codex', 'beta', 'RUNNING', { project: 'Minday' }),
+    filterSession('zsh', 'alpha', 'SHELL', { project: 'Tmux' }),
+  ] });
+  const chips = ui.elements.get('project-filters');
+  const list = ui.elements.get('list');
+  const summary = ui.elements.get('summary');
+  assert.match(chips.innerHTML, />Tmux<span class="count">3<\/span>/);
+  pickProject(ui, 'tmux');
+  assert.match(list.innerHTML, /alpha-codex/);
+  assert.match(list.innerHTML, /alpha-agy/);
+  assert.match(list.innerHTML, /id="group-later"[\s\S]*beta-claude/);
+  assert.doesNotMatch(list.innerHTML, /beta-codex|alpha-zsh/);
+  assert.match(summary.innerHTML, /🙋 1/);
+  assert.match(summary.innerHTML, /🏃 1/);
+  assert.match(summary.innerHTML, /稍後 1/);
+  assert.match(chips.innerHTML, /data-project-filter="tmux" aria-pressed="true"/);
+  pickProject(ui, 'minday');
+  assert.match(list.innerHTML, /beta-codex/);
+  assert.doesNotMatch(list.innerHTML, /alpha-codex|alpha-agy|beta-claude/);
+  assert.match(summary.innerHTML, /🏃 1/);
+  assert.doesNotMatch(summary.innerHTML, /summary-later/);
+  assert.match(ui.elements.get('meta').textContent, /專案 Minday/);
+  pickProject(ui, '');
+  assert.match(list.innerHTML, /alpha-zsh/);
+  assert.match(summary.innerHTML, /🙋 1/);
+  assert.match(summary.innerHTML, /🏃 2/);
 });
 
 test('only repeated tracked projects share a tint across status, hosts and filters', () => {
@@ -272,14 +283,18 @@ test('only repeated tracked projects share a tint across status, hosts and filte
   for (const row of [single, shell, unnamed, otherUnnamed]) assert.equal(tintFor(row), undefined);
 
   ui.elements.get('hosts').listeners.click({ target: { closest: () => ({ dataset: { host: 'alpha' } }) } });
-  pickAgent(ui, 'codex');
-  assert.equal(tintFor(cory), '#a78bfa');
+  pickProject(ui, 'fx');
+  assert.equal(tintFor(cory), undefined);
   assert.equal(tintFor(fx), '#f0ae57');
+  pickProject(ui, 'cory');
+  assert.equal(tintFor(cory), '#a78bfa');
+  assert.equal(tintFor(fx), undefined);
   assert.match(ui.context.cardHtml(cory), /--project-tint: #a78bfa/);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /data-key="beta\|/);
 
   ui.render({ hosts, agents: agents.filter(a => a !== parked).reverse() });
   assert.equal(tintFor(cory), undefined);
+  pickProject(ui, 'fx');
   assert.equal(tintFor(fx), '#f0ae57');
 });
 
@@ -314,104 +329,104 @@ test('project tints exhaust the palette before reuse and preserve existing color
   assert.equal(new Set(preferred.values()).size, 3);
 });
 
-test('agent chips and wait notice follow host selection, and wait navigation keeps that selection', () => {
+test('project chips and wait notice follow host selection, and wait navigation keeps that selection', () => {
   const ui = dashboard();
   const group = { scrollIntoView() { this.scrolled = true; } };
   ui.document.getElementById = id => id === 'group-wait' ? group : ui.elements.get(id);
   ui.render({ hosts: [{ name: 'alpha', ok: true }, { name: 'beta', ok: true }], agents: [
-    filterSession('codex', 'alpha'), filterSession('claude', 'alpha', 'WAIT'),
+    filterSession('codex', 'alpha', 'RUNNING', { project: 'Cory' }), filterSession('claude', 'alpha', 'WAIT'),
     filterSession('pi', 'beta', 'WAIT'), filterSession('codex', 'beta', 'WAIT'),
   ] });
   ui.elements.get('hosts').listeners.click({ target: { closest: () => ({ dataset: { host: 'alpha' } }) } });
-  assert.doesNotMatch(ui.elements.get('agent-filters').innerHTML, /data-agent-filter="pi"/);
-  assert.match(ui.elements.get('agent-filters').innerHTML, /Codex<span class="count">1/);
-  pickAgent(ui, 'codex');
-  const notice = ui.elements.get('other-agent-wait');
+  assert.doesNotMatch(ui.elements.get('project-filters').innerHTML, /data-project-filter="beta-pi"/);
+  assert.match(ui.elements.get('project-filters').innerHTML, /Cory<span class="count">1/);
+  pickProject(ui, 'cory');
+  const notice = ui.elements.get('other-project-wait');
   assert.equal(notice.hidden, false);
-  assert.match(notice.textContent, /其他 agent 有 1 個等你/);
+  assert.match(notice.textContent, /其他專案有 1 個等你/);
   assert.match(ui.elements.get('hosts').innerHTML, /全部<span class="count">\(4\)/);
   notice.listeners.click();
   assert.equal(notice.hidden, true);
   assert.equal(group.scrolled, true);
-  assert.match(ui.elements.get('list').innerHTML, /alpha-codex|alpha-claude/);
+  assert.match(ui.elements.get('list').innerHTML, /alpha-claude/);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /beta-/);
   assert.match(ui.elements.get('summary').innerHTML, /🙋 1/);
-  assert.match(ui.elements.get('agent-filters').innerHTML, /data-agent-filter="" aria-pressed="true"/);
+  assert.match(ui.elements.get('project-filters').innerHTML, /data-project-filter="" aria-pressed="true"/);
 });
 
 test('wait notice excludes running, review and bare-shell sessions', () => {
   const ui = dashboard();
-  ui.render({ agents: [filterSession('codex'), filterSession('claude'),
+  ui.render({ agents: [filterSession('codex', 'work', 'RUNNING', { project: 'Cory' }), filterSession('claude'),
     filterSession('pi', 'work', 'IDLE', { pending: true }),
     filterSession('cursor', 'work', 'WAIT', { tracked: false })] });
-  pickAgent(ui, 'codex');
-  assert.equal(ui.elements.get('other-agent-wait').hidden, true);
+  pickProject(ui, 'work-codex');
+  assert.equal(ui.elements.get('other-project-wait').hidden, true);
 });
 
-test('agent choice survives reload in the same tab and waits for all progressive host slices', () => {
+test('project choice survives reload in the same tab and waits for all progressive host slices', () => {
   const sessionStorage = draftStorage();
   const first = dashboard({ globals: { sessionStorage } });
-  const sessions = [filterSession('codex'), filterSession('claude')];
+  const sessions = [filterSession('codex', 'work', 'RUNNING', { project: 'Cory' }), filterSession('claude')];
   first.render({ agents: sessions });
-  pickAgent(first, 'codex');
+  pickProject(first, 'cory');
   const reloaded = dashboard({ globals: { sessionStorage } });
   reloaded.render({ hosts: [{ name: 'work', ok: true, pending: true }], agents: [] });
-  assert.match(reloaded.elements.get('meta').textContent, /Agent Codex/);
-  assert.match(reloaded.elements.get('empty').textContent, /Codex.*載入中/);
+  assert.match(reloaded.elements.get('meta').textContent, /專案 [Cc]ory/);
+  assert.match(reloaded.elements.get('empty').textContent, /[Cc]ory.*載入中/);
   reloaded.render({ hosts: [{ name: 'fast', ok: true }, { name: 'work', ok: true, pending: true }],
     agents: [filterSession('claude', 'fast')] });
   assert.doesNotMatch(reloaded.elements.get('list').innerHTML, /fast-claude/);
-  assert.match(reloaded.elements.get('empty').textContent, /Codex.*載入中/);
+  assert.match(reloaded.elements.get('empty').textContent, /[Cc]ory.*載入中/);
   reloaded.render({ hosts: [{ name: 'work', ok: true }], agents: sessions });
   assert.match(reloaded.elements.get('list').innerHTML, /work-codex/);
   assert.doesNotMatch(reloaded.elements.get('list').innerHTML, /work-claude/);
-  assert.match(reloaded.elements.get('agent-filters').innerHTML, /data-agent-filter="codex" aria-pressed="true"/);
+  assert.match(reloaded.elements.get('project-filters').innerHTML, /data-project-filter="cory" aria-pressed="true"/);
   const otherTab = dashboard();
   otherTab.render({ agents: sessions });
   assert.match(otherTab.elements.get('list').innerHTML, /work-claude/);
-  pickAgent(reloaded, '');
-  assert.equal(sessionStorage.getItem('tmux-attn:agent-filter'), null);
+  pickProject(reloaded, '');
+  assert.equal(sessionStorage.getItem('tmux-attn:project-filter'), null);
 });
 
-test('a vanished agent type falls back to All and removes the stale stored choice', () => {
+test('a vanished project falls back to All and removes the stale stored choice', () => {
   const sessionStorage = draftStorage();
   const ui = dashboard({ globals: { sessionStorage } });
-  ui.render({ agents: [filterSession('codex'), filterSession('claude')] });
-  pickAgent(ui, 'codex');
+  ui.render({ agents: [filterSession('codex', 'work', 'RUNNING', { project: 'Cory' }), filterSession('claude')] });
+  pickProject(ui, 'cory');
   ui.render({ agents: [filterSession('claude')] });
-  assert.doesNotMatch(ui.elements.get('agent-filters').innerHTML, /Codex/);
-  assert.match(ui.elements.get('agent-filters').innerHTML, /data-agent-filter="" aria-pressed="true"/);
+  assert.doesNotMatch(ui.elements.get('project-filters').innerHTML, /Cory/);
+  assert.match(ui.elements.get('project-filters').innerHTML, /data-project-filter="" aria-pressed="true"/);
   assert.match(ui.elements.get('list').innerHTML, /work-claude/);
-  assert.equal(sessionStorage.getItem('tmux-attn:agent-filter'), null);
+  assert.equal(sessionStorage.getItem('tmux-attn:project-filter'), null);
 });
 
-test('selecting hosts without the chosen agent resets it even if another host is still pending', () => {
+test('selecting hosts without the chosen project resets it even if another host is still pending', () => {
   const ui = dashboard();
   ui.render({ hosts: [{ name: 'alpha', ok: true }, { name: 'beta', ok: true, pending: true }],
-    agents: [filterSession('codex', 'alpha'), filterSession('claude', 'alpha')] });
-  pickAgent(ui, 'codex');
+    agents: [filterSession('codex', 'alpha', 'RUNNING', { project: 'Cory' }), filterSession('claude', 'alpha')] });
+  pickProject(ui, 'cory');
   ui.render({ hosts: [{ name: 'alpha', ok: true }, { name: 'beta', ok: true, pending: true }],
     agents: [filterSession('claude', 'alpha')] });
   ui.elements.get('hosts').listeners.click({ target: { closest: () => ({ dataset: { host: 'alpha' } }) } });
   assert.match(ui.elements.get('list').innerHTML, /alpha-claude/);
-  assert.doesNotMatch(ui.elements.get('meta').textContent, /Agent Codex/);
+  assert.doesNotMatch(ui.elements.get('meta').textContent, /專案 [Cc]ory/);
 });
 
-test('agent filtering still works when session storage is blocked and ignores invalid saved values', () => {
+test('project filtering still works when session storage is blocked and ignores invalid saved values', () => {
   const sessionStorage = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); },
     removeItem() { throw new Error('blocked'); } };
   const ui = dashboard({ globals: { sessionStorage } });
-  ui.render({ agents: [filterSession('codex'), filterSession('claude')] });
-  pickAgent(ui, 'codex');
+  ui.render({ agents: [filterSession('codex', 'work', 'RUNNING', { project: 'Cory' }), filterSession('claude')] });
+  pickProject(ui, 'cory');
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /work-claude/);
-  pickAgent(ui, '');
+  pickProject(ui, '');
   assert.match(ui.elements.get('list').innerHTML, /work-claude/);
   const invalid = dashboard({ globals: { sessionStorage: { getItem: () => '__proto__' } } });
-  invalid.render({ agents: [filterSession('codex'), filterSession('claude')] });
-  assert.match(invalid.elements.get('agent-filters').innerHTML, /data-agent-filter="" aria-pressed="true"/);
+  invalid.render({ agents: [filterSession('codex', 'work', 'RUNNING', { project: 'Cory' }), filterSession('claude')] });
+  assert.match(invalid.elements.get('project-filters').innerHTML, /data-project-filter="" aria-pressed="true"/);
 });
 
-test('a warm progressive refresh keeps the agent choice until a newly added host settles', async () => {
+test('a warm progressive refresh keeps the project choice until a newly added host settles', async () => {
   let round = 0;
   let releaseSlow;
   const slow = new Promise(resolve => { releaseSlow = resolve; });
@@ -421,28 +436,28 @@ test('a warm progressive refresh keeps the agent choice until a newly added host
     const fast = url.includes('name=fast');
     if (round && !fast) await slow;
     return response({ ok: true, hosts: [hosts[fast ? 0 : 1]], agents: round
-      ? (fast ? [] : [filterSession('codex', 'slow'), filterSession('claude', 'slow')])
-      : [filterSession(fast ? 'codex' : 'claude', fast ? 'fast' : 'slow')] });
+      ? (fast ? [] : [filterSession('codex', 'slow', 'RUNNING', { project: 'Cory' }), filterSession('claude', 'slow')])
+      : [filterSession('codex', 'fast', 'RUNNING', { project: 'Cory' })] });
   } });
   for (let i = 0; i < 8; i++) await settle();
-  pickAgent(ui, 'codex');
+  pickProject(ui, 'cory');
   round = 1;
   hosts.push({ name: 'slow', ok: true });
   const refreshing = ui.context.refresh();
   await settle();
-  assert.match(ui.elements.get('meta').textContent, /Agent Codex/);
+  assert.match(ui.elements.get('meta').textContent, /專案 [Cc]ory/);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /slow-claude/);
   ui.setNow(1000);
   releaseSlow();
   await refreshing;
-  assert.match(ui.elements.get('agent-filters').innerHTML, /data-agent-filter="codex" aria-pressed="true"/);
+  assert.match(ui.elements.get('project-filters').innerHTML, /data-project-filter="cory" aria-pressed="true"/);
   assert.match(ui.elements.get('list').innerHTML, /slow-codex/);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /slow-claude/);
 });
 
 test('a missing restored choice clears after the final pending host fails', async () => {
   const sessionStorage = draftStorage();
-  sessionStorage.setItem('tmux-attn:agent-filter', 'codex');
+  sessionStorage.setItem('tmux-attn:project-filter', 'cory');
   let releaseSlow;
   const slow = new Promise(resolve => { releaseSlow = resolve; });
   const ui = dashboard({ allowFleetFetch: true, globals: { sessionStorage }, fetchRequest: async url => {
@@ -455,23 +470,23 @@ test('a missing restored choice clears after the final pending host fails', asyn
   releaseSlow();
   for (let i = 0; i < 8; i++) await settle();
   assert.match(ui.elements.get('list').innerHTML, /fast-claude/);
-  assert.equal(sessionStorage.getItem('tmux-attn:agent-filter'), null);
+  assert.equal(sessionStorage.getItem('tmux-attn:project-filter'), null);
 });
 
-test('agent chips and selection retain last-known-good sessions only until the stale TTL', () => {
+test('project chips and selection retain last-known-good sessions only until the stale TTL', () => {
   const ui = dashboard();
   const hosts = [{ name: 'alpha', ok: true }, { name: 'beta', ok: true }];
-  ui.render({ hosts, agents: [filterSession('codex', 'alpha'), filterSession('claude', 'beta')] });
-  pickAgent(ui, 'codex');
+  ui.render({ hosts, agents: [filterSession('codex', 'alpha', 'RUNNING', { project: 'Cory' }), filterSession('claude', 'beta')] });
+  pickProject(ui, 'cory');
   const failure = { hosts: [{ name: 'alpha', ok: false }, hosts[1]], agents: [filterSession('claude', 'beta')] };
   ui.setNow(1000);
   ui.render(failure);
   assert.match(ui.elements.get('list').innerHTML, /alpha-codex/);
-  assert.match(ui.elements.get('agent-filters').innerHTML, /data-agent-filter="codex" aria-pressed="true"/);
+  assert.match(ui.elements.get('project-filters').innerHTML, /data-project-filter="cory" aria-pressed="true"/);
   ui.setNow(600000);
   ui.render(failure);
-  assert.doesNotMatch(ui.elements.get('agent-filters').innerHTML, /Codex/);
-  assert.match(ui.elements.get('agent-filters').innerHTML, /data-agent-filter="" aria-pressed="true"/);
+  assert.doesNotMatch(ui.elements.get('project-filters').innerHTML, /Cory/);
+  assert.match(ui.elements.get('project-filters').innerHTML, /data-project-filter="" aria-pressed="true"/);
   assert.match(ui.elements.get('list').innerHTML, /beta-claude/);
 });
 
@@ -4521,7 +4536,7 @@ test('notification toggle manages permission, persists preference and fires edge
   assert.equal(created.length, 2);
 });
 
-test('coding agent usage shows only active providers, skips pi, and expands details with refresh', async () => {
+test('provider usage stays visible across project selection and expands details with refresh', async () => {
   const calls = [];
   const sampleUsage = {
     ok: true,
@@ -4627,14 +4642,7 @@ test('coding agent usage shows only active providers, skips pi, and expands deta
     },
   });
 
-  // 1. Filtering to Pi hides usage completely; clearing filter fetches codex,claude,cursor (never pi)
-  pickAgent(ui, 'pi');
-  ui.render({ hosts: [{ name: 'work', ok: true }], agents: [filterSession('pi', 'work', 'RUNNING')] });
-  assert.equal(calls.length, 0);
-  assert.equal(ui.elements.get('agent-usage').hidden, true);
-  pickAgent(ui, '');
-
-  // 2. With no filter (All), shows skeleton toggle while in-flight, then renders toggle with mini-gauges
+  // Show a skeleton while the quota request is in flight.
   ui.render({
     hosts: [{ name: 'work', ok: true }],
     agents: [
@@ -4655,16 +4663,14 @@ test('coding agent usage shows only active providers, skips pi, and expands deta
   assert.match(box.innerHTML, /class="usage-panel" id="usage-panel"[^>]*hidden/);
   assert.doesNotMatch(box.innerHTML, /skel-usage-toggle/);
 
-  // 3. Filtering to Pi hides usage completely; filtering to Cursor scopes cards to Cursor
-  pickAgent(ui, 'pi');
-  assert.equal(box.hidden, true);
-  pickAgent(ui, 'cursor');
-  assert.equal(box.hidden, false);
-  assert.match(box.innerHTML, /data-usage-provider="cursor"/);
-  assert.doesNotMatch(box.innerHTML, /carol/);
-  pickAgent(ui, '');
+  const providerMarkup = box.innerHTML;
+  for (const name of ['work-pi', 'work-agent', '']) {
+    pickProject(ui, name);
+    assert.equal(box.hidden, false);
+    assert.equal(box.innerHTML, providerMarkup);
+  }
+  assert.deepEqual(calls, ['/api/usage?providers=codex%2Cclaude%2Ccursor%2Cantigravity']);
 
-  // 4. Clicking the toggle expands the inline detail panel (no hidden attribute) with progress bars, expected tick, and pace warning
   box.listeners.click({ target: { closest: sel => sel === '[data-usage-toggle]' ? {} : null } });
   assert.match(box.innerHTML, /class="usage-toggle tone-danger"[^>]*aria-expanded="true"/);
   assert.match(box.innerHTML, /class="usage-panel" id="usage-panel">/);
@@ -4741,13 +4747,12 @@ test('homepage polls an immediate refreshing snapshot and displays the completed
     globals: {setTimeout: (callback, delay) => {if (delay === 3000) timers.push({callback, delay}); return timers.length;}},
     fetchRequest: async url => {
       calls.push(url);
-      return {ok: true, json: async () => ({ok: true, host: 'local', providers: ['codex'],
+      return {ok: true, json: async () => ({ok: true, host: 'local', providers: new URLSearchParams(url.split('?')[1]).get('providers').split(','),
         provider_status: {codex: {state: calls.length === 1 ? 'refreshing' : 'ready'}},
         accounts: calls.length === 1 ? [] : [{provider: 'codex', windows: [{label: 'Weekly', usedPercent: 25}]}],
       })};
     },
   });
-  vm.runInContext("agentFilter='codex'", ui.context);
   await ui.context.syncAgentUsage();
   assert.match(ui.elements.get('agent-usage').innerHTML, /更新用量中/);
   assert.doesNotMatch(ui.elements.get('agent-usage').innerHTML, /skel-usage-toggle/);
@@ -5123,20 +5128,17 @@ test('Escape and an outside pointer close the popover', async () => {
   assert.equal(ui.elements.get('info-panel').hidden, false, 'pointer inside the popover keeps it open');
 });
 
-test('Antigravity (agy) renders filter chip and CLI icon badge', () => {
+test('Antigravity (agy) renders its CLI icon badge inside a project view', () => {
   const ui = dashboard();
-  ui.render({ agents: [filterSession('agy')] });
-  assert.match(ui.elements.get('agent-filters').innerHTML,
-    /data-agent-filter="agy"[^>]*>Antigravity/);
+  ui.render({ agents: [filterSession('agy', 'work', 'RUNNING', { project: 'Tmux' })] });
+  pickProject(ui, 'tmux');
   assert.match(ui.elements.get('list').innerHTML,
     /class="cli sm agy"[^>]*>.*?src="\/icons\/agy\.svg"/);
-  pickAgent(ui, 'agy');
-  assert.match(ui.elements.get('list').innerHTML, /work-agy/);
-  assert.match(ui.elements.get('meta').textContent, /Agent Antigravity/);
+
 });
 
 
-test('agy filter requests Antigravity quota and renders its icon and model buckets', async () => {
+test('homepage usage renders Antigravity quota, icon and model buckets in a project view', async () => {
   const calls = [];
   const ui = dashboard({ allowUsageFetch: true, fetchRequest: async url => {
     calls.push(url);
@@ -5149,7 +5151,7 @@ test('agy filter requests Antigravity quota and renders its icon and model bucke
   } });
   ui.render({ hosts: [{ name: 'work', ok: true }], agents: [filterSession('agy', 'work', 'IDLE')] });
   await new Promise(r => setImmediate(r));
-  pickAgent(ui, 'agy');
+  pickProject(ui, 'work-agy');
   const html = ui.elements.get('agent-usage').innerHTML;
   assert.match(html, /data-usage-provider="antigravity"/);
   assert.match(html, /\/icons\/agy.svg/);
@@ -5660,7 +5662,7 @@ test('phone layout sticks only the slim status bar while filters scroll away and
   // Controls folded into the menu keep their ids, so existing handlers keep working.
   const panel = bar.slice(bar.indexOf('id="more-panel"'));
   for (const id of ['font-size-ctrl', 'notify-toggle', 'info-wrap']) assert.ok(panel.includes(`id="${id}"`), `${id} lives in the menu`);
-  assert.ok(!bar.includes('id="agent-filters"') && !bar.includes('id="agent-usage"'), 'filters and usage are not in the sticky bar');
+  assert.ok(!bar.includes('id="project-filters"') && !bar.includes('id="agent-usage"'), 'filters and usage are not in the sticky bar');
 
   const marker = html.indexOf('/* Phones (<= 600px)');
   assert.ok(marker > 0, 'phone block exists');
