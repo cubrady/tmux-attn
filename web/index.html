@@ -954,10 +954,13 @@
       .host-pill.tone-6, .host-chip.tone-6 { --host-fg: #fde047; --host-bg: #422006; --host-bd: #a16207; }
       .host-pill.tone-7, .host-chip.tone-7 { --host-fg: #fb923c; --host-bg: #431407; --host-bd: #c2410c; }
     }
-    main.list {
+    main.list,
+    .later-cards {
       display: flex;
       flex-direction: column;
       gap: 8px;
+    }
+    main.list {
       margin-top: 16px;
       padding-bottom: 8px;
     }
@@ -996,7 +999,6 @@
       padding: 10px 2px;
     }
     .later-group summary:focus-visible { outline: 2px solid var(--accent); }
-    .later-group .card { margin-top: 8px; }
     .card-later, .sheet-later {
       position: relative;
       z-index: 1;
@@ -3047,6 +3049,7 @@
         padding: 10px 12px 12px;
       }
       main.list,
+      .later-cards,
       .skel-list {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3065,18 +3068,6 @@
       .section:first-child {
         margin-top: 4px;
       }
-      .later-group[open] {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 12px;
-        align-items: stretch;
-      }
-      .later-group summary {
-        grid-column: 1 / -1;
-      }
-      .later-group .card {
-        margin-top: 0;
-      }
     }
 
     @media (min-width: 1200px) {
@@ -3084,11 +3075,8 @@
         --max: 96rem;
       }
       main.list,
+      .later-cards,
       .skel-list {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 14px;
-      }
-      .later-group[open] {
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 14px;
       }
@@ -3099,11 +3087,8 @@
         --max: 118rem;
       }
       main.list,
+      .later-cards,
       .skel-list {
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 16px;
-      }
-      .later-group[open] {
         grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 16px;
       }
@@ -7135,7 +7120,7 @@
         return heading + rows.map((a, i) => cardHtml(a, { newest: key === 'review' && i === 0 })).join('');
       }).join('') + (later.length ? `<details class="later-group" id="group-later"${laterExpanded ? ' open' : ''}>` +
         `<summary>🗃️ 稍後 <span class="count">${later.length}</span></summary>` +
-        later.map(a => cardHtml(a)).join('') + '</details>' : '');
+        `<div class="later-cards">${later.map(a => cardHtml(a)).join('')}</div></details>` : '');
       const resumed = typingKey && list.querySelector
         ? list.querySelector(`.card[data-key="${CSS.escape(typingKey)}"] [data-shell-field]`) : null;
       if (resumed) {

@@ -566,7 +566,7 @@ test('later sessions leave the Web idle count and appear in a collapsed group', 
   assert.match(ui.elements.get('summary').innerHTML, /class="summary-later" data-later-jump aria-label="稍後 1，展開並跳到稍後"/);
   assert.match(list, /<details class="later-group" id="group-later">/);
   assert.match(list, /🗃️ 稍後 <span class="count">1<\/span>/);
-  assert.match(list, /aria-label="移回 tomorrow"/);
+  assert.match(list, /<\/summary><div class="later-cards">.*aria-label="移回 tomorrow".*<\/div><\/details>/s);
   assert.match(list, /aria-label="放到稍後 now"/);
   assert.match(list, /class="card-later" data-later="1"[^>]*><svg/);
   assert.doesNotMatch(list, /class="card-later"[^>]*>稍後|class="card-later"[^>]*>移回/);
@@ -4855,17 +4855,13 @@ test('desktop and tablet layouts use adaptive responsive multi-column grid with 
   assert.match(html, /@media \(min-width: 1200px\)/);
   assert.match(html, /@media \(min-width: 1600px\)/);
 
-  // List and skeleton list switch to grid with 2, 3, and 4 columns
-  assert.match(html, /main\.list,\s*\.skel-list \{[^}]*display: grid;\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
-  assert.match(html, /main\.list,\s*\.skel-list \{[^}]*grid-template-columns: repeat\(3, minmax\(0, 1fr\)\);/);
-  assert.match(html, /main\.list,\s*\.skel-list \{[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\);/);
+  assert.match(html, /main\.list,\s*\.later-cards \{[^}]*display: flex;\s*flex-direction: column;\s*gap: 8px;/);
+  assert.match(html, /main\.list,\s*\.later-cards,\s*\.skel-list \{[^}]*display: grid;\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);\s*gap: 12px;/);
+  assert.match(html, /main\.list,\s*\.later-cards,\s*\.skel-list \{[^}]*grid-template-columns: repeat\(3, minmax\(0, 1fr\)\);\s*gap: 14px;/);
+  assert.match(html, /main\.list,\s*\.later-cards,\s*\.skel-list \{[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\);\s*gap: 16px;/);
 
   // Section titles, skeleton section, and later groups span full width
   assert.match(html, /\.section,\s*\.skel-section,\s*\.later-group \{[^}]*grid-column: 1 \/ -1;/);
-
-  // Expanded later groups also lay out cards in multi-column grid
-  assert.match(html, /\.later-group\[open\] \{[^}]*display: grid;\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
-  assert.match(html, /\.later-group summary \{[^}]*grid-column: 1 \/ -1;/);
 
   // Sheet dialog has an independent max width so it does not overstretch on wide monitors
   assert.match(html, /--sheet-max: 44rem;/);
