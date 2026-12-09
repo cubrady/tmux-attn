@@ -2265,7 +2265,7 @@ MAX_UPLOAD_BODY_BYTES = 4 * ((MAX_UPLOAD_BYTES + 2) // 3) + 64 * 1024
 MAX_IMAGES = 30
 UPLOAD_TTL_SECONDS = 7 * 24 * 3600
 UPLOAD_MAX_FILES = 200
-UPLOAD_MAX_TOTAL_BYTES = 256 * 1024 * 1024
+UPLOAD_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 # A zip upload is unpacked next to the uploads so the agent can read its files directly.
 EXTRACT_MAX_ENTRIES = 2000
 EXTRACT_MAX_BYTES = 128 * 1024 * 1024
@@ -2377,8 +2377,10 @@ def binary_magic_ok(ext, data):
         return len(data) >= 262 and data[257:262] == b'ustar'
     if ext == 'rtf':
         return data.lstrip().startswith(b'{\\rtf')
-    if ext in ('mp4', 'm4v', 'mov'):
+    if ext in ('mp4', 'm4v'):
         return len(data) >= 12 and data[4:8] == b'ftyp'
+    if ext == 'mov':
+        return len(data) >= 12 and data[4:8] in (b'ftyp', b'moov', b'mdat', b'wide', b'free', b'skip', b'pnot')
     if ext in ('webm', 'mkv'):
         return data.startswith(b'\x1a\x45\xdf\xa3')
     if ext == 'avi':
@@ -6224,7 +6226,59 @@ def upload_file_content_type(upload_id):
             '.ogv': 'video/ogg'}.get(ext, 'application/octet-stream')
 
 
-def upload_file_response(query, fleet_only=False):
+def parse_byte_range(header, total):
+    """Parse one HTTP Range header ('bytes=start-end'); return (start, end), None, or 'invalid'."""
+    if not header or not isinstance(header, str) or total <= 0:
+        return None
+    raw = header.strip()
+    if not raw.lower().startswith('bytes='):
+        return None
+    spec = raw[6:].strip()
+    if not spec or ',' in spec or '-' not in spec:
+        return None
+    start_s, end_s = spec.split('-', 1)
+    start_s, end_s = start_s.strip(), end_s.strip()
+    try:
+        if not start_s:
+            if not end_s:
+                return 'invalid'
+            suffix = int(end_s)
+            if suffix <= 0:
+                return 'invalid'
+            start = max(0, total - suffix)
+            end = total - 1
+        else:
+            start = int(start_s)
+            end = int(end_s) if end_s else total - 1
+    except ValueError:
+        return 'invalid'
+    if start < 0 or end < start or start >= total:
+        return 'invalid'
+    return start, min(end, total - 1)
+
+
+def apply_byte_range(data, headers, range_header):
+    """Slice a full 200 payload for an HTTP Range request (needed for mobile <video> playback)."""
+    total = len(data)
+    base_headers = {**headers, 'Accept-Ranges': 'bytes'}
+    if not range_header:
+        return 200, data, base_headers
+    parsed = parse_byte_range(range_header, total)
+    if parsed is None:
+        return 200, data, base_headers
+    if parsed == 'invalid':
+        return 416, b'Range Not Satisfiable', {
+            'Content-Range': f'bytes */{total}',
+            'Accept-Ranges': 'bytes',
+        }
+    start, end = parsed
+    return 206, data[start:end + 1], {
+        **base_headers,
+        'Content-Range': f'bytes {start}-{end}/{total}',
+    }
+
+
+def upload_file_response(query, fleet_only=False, range_header=None):
     """Serve a previously uploaded attachment for draft previews; never an arbitrary path."""
     host, pane, pid, upload_id = (query.get(key, [''])[0] for key in ('host', 'pane', 'pid', 'id'))
     if (any(not isinstance(value, str) or len(value) > 240 for value in (host, pane, pid))
@@ -6238,7 +6292,7 @@ def upload_file_response(query, fleet_only=False):
         url = peer['url'].rstrip('/') + '/api/upload-file?' + urlencode({
             'pane': pane, 'pid': pid, 'id': upload_id})
         try:
-            with peer_urlopen(Request(url), timeout=PEER_UPLOAD_TIMEOUT) as response:
+            with peer_urlopen(Request(url), timeout=PEER_ATTACHMENT_UPLOAD_TIMEOUT) as response:
                 data = response.read(MAX_UPLOAD_BYTES + 1)
                 if len(data) > MAX_UPLOAD_BYTES:
                     return 413, b'Upload too large', {}
@@ -6247,7 +6301,7 @@ def upload_file_response(query, fleet_only=False):
                     if key in response.headers}
                 if 'Content-Type' not in headers:
                     return 502, b'Update tmux-attn on the source host to preview drafts', {}
-                return 200, data, headers
+                return apply_byte_range(data, headers, range_header)
         except HTTPError as exc:
             with exc:
                 if exc.code == 404:
@@ -6267,13 +6321,15 @@ def upload_file_response(query, fleet_only=False):
     if len(data) > MAX_UPLOAD_BYTES:
         return 413, b'Upload too large', {}
     content_type = upload_file_content_type(upload_id)
-    disposition = 'inline' if content_type.startswith('image/') or content_type == 'application/pdf' else 'attachment'
-    return 200, data, {
+    disposition = 'inline' if (content_type.startswith(('image/', 'video/'))
+                               or content_type == 'application/pdf') else 'attachment'
+    headers = {
         'Content-Type': content_type,
         'Content-Disposition': f"{disposition}; filename*=UTF-8''{quote(upload_id, safe='')}",
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
     }
+    return apply_byte_range(data, headers, range_header)
 
 
 def web_later_fleet(fleet):
@@ -8138,7 +8194,16 @@ def dispatch_upload(payload):
                 return 502, {'ok': False, 'error': f'peer upload failed: HTTP {exc.code}'}
         except Exception as exc:
             return 502, {'ok': False, 'error': f'peer upload failed: {type(exc).__name__}'}
-    if not live_pane_meta(pane, pid):
+    sock = os.environ.get('TMUX', '').split(',')[0] or os.environ.get('TMUX_ATTN_SOCKET', '') or None
+    try:
+        meta = live_pane_meta(pane, pid, sock)
+        if not meta and not live_panes(sock):
+            # Retry once when tmux transiently returns empty under concurrent load.
+            time.sleep(0.15)
+            meta = live_pane_meta(pane, pid, sock)
+    except subprocess.TimeoutExpired:
+        return 503, {'ok': False, 'error': 'tmux busy; retry upload'}
+    if not meta:
         return 409, {'ok': False, 'error': 'pane not found or pid mismatch'}
     try:
         raw = base64.b64decode(data, validate=True)
@@ -9279,7 +9344,10 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
             for key, value in (headers or {}).items():
                 self.send_header(key, value)
             self.end_headers()
-            self.wfile.write(payload)
+            try:
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def _send_page(self, page):
             """The app shell holds no data (the API stays no-store), so the browser may keep it
@@ -9340,14 +9408,20 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                 self.wfile.write(body)
                 return
             if path == '/api/upload-file':
-                code, body, headers = upload_file_response(parse_qs(urlparse(self.path).query), fleet_only)
+                code, body, headers = upload_file_response(
+                    parse_qs(urlparse(self.path).query), fleet_only,
+                    range_header=self.headers.get('Range'),
+                )
                 self.send_response(code)
                 self.send_header('Content-Length', str(len(body)))
                 self.send_header('Cache-Control', 'no-store')
                 for key, value in ({'Content-Type': 'application/octet-stream', **headers}).items():
                     self.send_header(key, value)
                 self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
                 return
             if path == '/api/draft':
                 code, body = draft_get_response(parse_qs(urlparse(self.path).query))
@@ -9482,7 +9556,19 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
             if length > (MAX_UPLOAD_BODY_BYTES if path == '/api/upload' else MAX_BODY_BYTES):
                 self._send(413, json.dumps({'ok': False, 'error': 'request too large'}), 'application/json; charset=utf-8')
                 return
-            raw = self.rfile.read(length) if length > 0 else b'{}'
+            if path == '/api/upload' and getattr(self, 'connection', None) is not None:
+                try:
+                    self.connection.settimeout(120)
+                except OSError:
+                    pass
+            try:
+                raw = self.rfile.read(length) if length > 0 else b'{}'
+            finally:
+                if path == '/api/upload' and getattr(self, 'connection', None) is not None:
+                    try:
+                        self.connection.settimeout(self.timeout)
+                    except OSError:
+                        pass
             try:
                 payload = json.loads(raw.decode() or '{}')
             except ValueError:

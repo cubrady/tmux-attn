@@ -206,6 +206,57 @@ class WebDraftTests(unittest.TestCase):
             })
         self.assertEqual(code, 404)
 
+    def test_upload_file_supports_video_inline_and_http_ranges(self):
+        mp4 = b'\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom0123456789'
+        upload_id, error = a.store_upload(mp4, 'clip.mp4')
+        self.assertIsNone(error)
+        query = {'host': [''], 'pane': ['%1'], 'pid': ['123'], 'id': [upload_id]}
+
+        code, body, headers = a.upload_file_response(query)
+        self.assertEqual(code, 200)
+        self.assertEqual(body, mp4)
+        self.assertEqual(headers['Content-Type'], 'video/mp4')
+        self.assertEqual(headers['Accept-Ranges'], 'bytes')
+        self.assertTrue(headers['Content-Disposition'].startswith('inline;'))
+
+        code, body, headers = a.upload_file_response(query, range_header='bytes=0-11')
+        self.assertEqual(code, 206)
+        self.assertEqual(body, mp4[:12])
+        self.assertEqual(headers['Content-Range'], f'bytes 0-11/{len(mp4)}')
+
+        code, body, headers = a.upload_file_response(query, range_header='bytes=-10')
+        self.assertEqual(code, 206)
+        self.assertEqual(body, mp4[-10:])
+        self.assertEqual(headers['Content-Range'], f'bytes {len(mp4) - 10}-{len(mp4) - 1}/{len(mp4)}')
+
+        code, _body, headers = a.upload_file_response(query, range_header=f'bytes={len(mp4)}-')
+        self.assertEqual(code, 416)
+        self.assertEqual(headers['Content-Range'], f'bytes */{len(mp4)}')
+
+    def test_mov_accepts_quicktime_atoms_and_dispatch_upload_retries_transient_empty_tmux(self):
+        import base64
+        import subprocess
+        mov_wide = b'\x00\x00\x00\x08wide\x00\x00\x00\x08mdat'
+        mov_id, error = a.store_upload(mov_wide, 'screen.mov')
+        self.assertIsNone(error)
+        self.assertTrue(mov_id.endswith('.mov'))
+
+        live = {('%1', '123'): {'pane': '%1', 'pid': '123'}}
+        calls = iter([{}, {}, live])
+        payload = {'pane': '%1', 'pid': '123', 'data': base64.b64encode(PNG).decode()}
+        with patch.object(a, 'live_panes', side_effect=lambda _sock=None: next(calls)), \
+                patch.object(a, 'local_host_name', return_value='work'), \
+                patch.object(a.time, 'sleep'):
+            code, body = a.dispatch_upload(payload)
+        self.assertEqual(code, 200)
+        self.assertTrue(body['ok'])
+
+        with patch.object(a, 'live_panes', side_effect=subprocess.TimeoutExpired('tmux', 4)), \
+                patch.object(a, 'local_host_name', return_value='work'):
+            code, body = a.dispatch_upload(payload)
+        self.assertEqual(code, 503)
+        self.assertIn('tmux busy', body['error'])
+
 
 if __name__ == '__main__':
     unittest.main()

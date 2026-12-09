@@ -5972,3 +5972,260 @@ test('filter toolbar collapses by default, surfaces offline hosts and active chi
   assert.equal(ui.elements.get('filter-active-chips').hidden, true);
   assert.match(ui.elements.get('filter-toggle-summary').textContent, /2 主機 · 2 專案/);
 });
+
+test('uploads queue with bounded concurrency and accept extensionless video or MIME-less images', async () => {
+  const t = uploader({ holdUploads: true });
+  await t.pick([
+    imageFile('a.jpg', ''),
+    { name: 'clip', type: 'video/mp4', size: 1200 },
+    imageFile('b.png', ''),
+    imageFile('c.webp', ''),
+  ]);
+  // Concurrency is capped at 2 in-flight uploads so mobile uplinks and heap do not saturate.
+  assert.equal(t.held.length, 2);
+  assert.deepEqual(t.uploads().map(c => c.body.filename || 'img').sort(), ['clip.mp4', 'img']);
+  t.held.splice(0, 2).forEach(release => release());
+  await flush();
+  assert.equal(t.held.length, 2);
+  t.held.splice(0, 2).forEach(release => release());
+  await flush();
+  assert.equal(t.uploads().length, 4);
+  assert.doesNotMatch(t.chips(), /uploading|error/);
+});
+
+test('prepareImage falls back to raw supported image bytes when createImageBitmap fails', async () => {
+  const calls = [];
+  const ui = dashboard({
+    globals: {
+      URL: { createObjectURL: f => `blob:${f.name}`, revokeObjectURL() {} },
+      createImageBitmap: async () => { throw new Error('decode failed'); },
+      FileReader: class {
+        readAsDataURL(blob) {
+          this.result = `data:image/jpeg;base64,b64-${blob.name}`;
+          queueMicrotask(() => this.onload && this.onload());
+        }
+      },
+    },
+    fetchRequest: async (url, options) => {
+      if (url === '/api/preview') return new Promise(() => {});
+      if (url === '/api/draft') return response({ ok: true, draft: { text: '', attachments: [], updated_at: 0 } });
+      if (url === '/api/upload') {
+        const body = JSON.parse(options.body);
+        calls.push(body);
+        return response({ ok: true, id: 'a'.repeat(32) + '.jpg' });
+      }
+      return response({ ok: true });
+    },
+  });
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  const input = ui.elements.get('sheet-file');
+  input.files = [{ name: 'raw.jpg', type: 'image/jpeg', size: 2048 }];
+  input.listeners.change();
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].data, 'b64-raw.jpg');
+  assert.doesNotMatch(ui.elements.get('sheet-attachments').innerHTML, /error/);
+});
+
+test('transient 503 upload retries automatically and failed uploads keep retryable state across server draft fetch', async () => {
+  let attempts = 0;
+  let resolveServerDraft;
+  let failAlways = true;
+  const ui = dashboard({
+    globals: {
+      URLSearchParams,
+      URL: { createObjectURL: f => `blob:${f.name}`, revokeObjectURL() {} },
+      createImageBitmap: async f => ({ width: 10, height: 10, name: f.name }),
+      FileReader: class {
+        readAsDataURL(blob) {
+          this.result = `data:application/octet-stream;base64,b64-${blob.name}`;
+          queueMicrotask(() => this.onload && this.onload());
+        }
+      },
+    },
+    document: {
+      createElement() {
+        return {
+          width: 0, height: 0,
+          getContext: () => ({ fillRect() {}, drawImage() {} }),
+          toBlob: cb => cb({ size: 500, name: 'x.jpg' }),
+        };
+      },
+    },
+    fetchRequest: async (url, options) => {
+      if (url === '/api/preview') return new Promise(() => {});
+      if (url.startsWith('/api/draft?')) {
+        return new Promise(resolve => { resolveServerDraft = resolve; });
+      }
+      if (url === '/api/draft') return response({ ok: true, draft: { text: '', attachments: [], updated_at: 1 } });
+      if (url === '/api/upload') {
+        const body = JSON.parse(options.body);
+        if (body.filename === 'flaky.txt') {
+          attempts += 1;
+          if (attempts === 1) return { ok: false, status: 503, json: async () => ({ ok: false, error: 'tmux busy; retry upload' }) };
+          return response({ ok: true, id: '1'.repeat(32) + '.txt' });
+        }
+        if (body.filename === 'retryme.txt' && failAlways) {
+          return { ok: false, status: 400, json: async () => ({ ok: false, error: 'bad file' }) };
+        }
+        return response({ ok: true, id: '2'.repeat(32) + '.txt' });
+      }
+      return response({ ok: true });
+    },
+  });
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  const input = ui.elements.get('sheet-file');
+  input.files = [{ name: 'flaky.txt', type: 'text/plain', size: 100 }, { name: 'retryme.txt', type: 'text/plain', size: 100 }];
+  input.listeners.change();
+  await flush();
+  assert.equal(attempts, 2);
+  assert.match(ui.elements.get('sheet-status').textContent, /retryme\.txt 上傳失敗：bad file/);
+
+  // Late server draft resolution must NOT wipe out the user's active/failed attachments.
+  resolveServerDraft(response({ ok: true, draft: { text: 'old server text', attachments: [], updated_at: 9999999 } }));
+  await flush();
+  const keys = [...ui.elements.get('sheet-attachments').innerHTML.matchAll(/data-key="([^"]+)"/g)].map(m => m[1]);
+  assert.equal(keys.length, 2);
+
+  // Opening preview on the failed item shows error banner + retry button; retrying succeeds live.
+  ui.elements.get('sheet-attachments').listeners.click({
+    target: { closest: sel => sel === '.attachment[data-key]' ? { dataset: { key: keys[1] } } : null },
+  });
+  assert.equal(ui.elements.get('att-viewer').hidden, false);
+  assert.equal(ui.elements.get('att-viewer-retry').hidden, false);
+  assert.match(ui.elements.get('att-viewer-banner').textContent, /bad file/);
+
+  failAlways = false;
+  ui.elements.get('att-viewer-retry').listeners.click();
+  await flush();
+  assert.equal(ui.elements.get('att-viewer-retry').hidden, true);
+  assert.match(ui.elements.get('att-viewer-meta').innerHTML, /已上傳/);
+});
+
+test('attachment preview lightbox supports swipe left/right, keyboard arrows, rail jump, video, remove, and sent mode', async () => {
+  const ui = dashboard({
+    globals: {
+      URLSearchParams,
+      URL: { createObjectURL: f => `blob:${f.name}`, revokeObjectURL() {} },
+      createImageBitmap: async f => ({ width: 10, height: 10, name: f.name }),
+      FileReader: class {
+        readAsDataURL(blob) {
+          this.result = `data:application/octet-stream;base64,b64-${blob.name}`;
+          queueMicrotask(() => this.onload && this.onload());
+        }
+      },
+    },
+    document: {
+      createElement() {
+        return {
+          width: 0, height: 0,
+          getContext: () => ({ fillRect() {}, drawImage() {} }),
+          toBlob: cb => cb({ size: 500, name: 'first.jpg' }),
+        };
+      },
+    },
+    fetchRequest: async (url, options) => {
+      if (url === '/api/preview') return new Promise(() => {});
+      if (url.startsWith('/api/draft')) return response({ ok: true, draft: { text: '', attachments: [], updated_at: 0 } });
+      if (url === '/api/upload') {
+        const body = JSON.parse(options.body);
+        const name = body.filename || 'first.jpg';
+        return response({ ok: true, id: `id-${name}` });
+      }
+      return response({ ok: true });
+    },
+  });
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  await flush();
+  const input = ui.elements.get('sheet-file');
+  input.files = [
+    imageFile('first.jpg'),
+    imageFile('clip.mp4', 'video/mp4'),
+    imageFile('notes.md', 'text/markdown'),
+  ];
+  input.listeners.change();
+  await flush();
+  const chipKeys = () => [...ui.elements.get('sheet-attachments').innerHTML.matchAll(/data-key="([^"]+)"/g)].map(m => m[1]);
+  const keys = chipKeys();
+  assert.equal(keys.length, 3);
+
+  // Open on the first item.
+  ui.elements.get('sheet-attachments').listeners.click({
+    target: { closest: sel => sel === '.attachment[data-key]' ? { dataset: { key: keys[0] } } : null },
+  });
+  const viewer = ui.elements.get('att-viewer');
+  const stage = ui.elements.get('att-viewer-stage');
+  assert.equal(viewer.hidden, false);
+  assert.equal(ui.elements.get('att-viewer-title').textContent, 'first.jpg');
+  assert.match(ui.elements.get('att-viewer-curr-slide').innerHTML, /<img class="att-preview-img"/);
+  assert.equal(ui.elements.get('att-viewer-bottom').hidden, false);
+
+  // Swipe left via pointer events advances to the video (index 1).
+  ui.setNow(100);
+  stage.listeners.pointerdown({ pointerId: 1, button: 0, clientX: 300, clientY: 200, target: { closest: () => null } });
+  ui.setNow(150);
+  stage.listeners.pointermove({ pointerId: 1, clientX: 160, clientY: 204 });
+  ui.setNow(190);
+  stage.listeners.pointerup({ pointerId: 1, clientX: 110, clientY: 205 });
+  assert.equal(ui.elements.get('att-viewer-title').textContent, 'clip.mp4');
+  assert.match(ui.elements.get('att-viewer-curr-slide').innerHTML, /<video class="att-preview-video"/);
+
+  // Keyboard ArrowRight switches instantly to notes.md (index 2).
+  let prevented = false;
+  ui.document.listeners.keydown({ key: 'ArrowRight', preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(ui.elements.get('att-viewer-title').textContent, 'notes.md');
+  assert.match(ui.elements.get('att-viewer-curr-slide').innerHTML, /att-preview-text-card/);
+
+  // Swipe right goes back to clip.mp4 (index 1).
+  ui.setNow(300);
+  stage.listeners.pointerdown({ pointerId: 2, button: 0, clientX: 80, clientY: 200, target: { closest: () => null } });
+  ui.setNow(340);
+  stage.listeners.pointermove({ pointerId: 2, clientX: 240, clientY: 202 });
+  ui.setNow(370);
+  stage.listeners.pointerup({ pointerId: 2, clientX: 280, clientY: 202 });
+  assert.equal(ui.elements.get('att-viewer-title').textContent, 'clip.mp4');
+
+  // Rail thumbnail click jumps directly to index 0.
+  ui.elements.get('att-viewer-rail').listeners.click({
+    target: { closest: sel => sel === '[data-rail-index]' ? { dataset: { railIndex: '0' } } : null },
+  });
+  assert.equal(ui.elements.get('att-viewer-title').textContent, 'first.jpg');
+
+  // Removing inside the lightbox deletes the attachment and advances to the remaining first item.
+  ui.elements.get('att-viewer-remove').listeners.click();
+  assert.equal(chipKeys().length, 2);
+  assert.equal(ui.elements.get('att-viewer-title').textContent, 'clip.mp4');
+
+  // Escape closes the attachment lightbox without closing the sheet.
+  ui.document.listeners.keydown({ key: 'Escape', preventDefault() {} });
+  assert.equal(viewer.hidden, true);
+  assert.equal(ui.elements.get('sheet-root').hidden, false);
+
+  // Sent attachment click opens read-only sent preview (no remove/retry controls).
+  let linkPrevented = false;
+  const sentLinks = [
+    { dataset: { sentIndex: '0', sentId: 'a'.repeat(32) + '.jpg', sentName: 'sent1.jpg', sentKind: 'image' }, getAttribute: () => '/api/upload-file?id=1' },
+    { dataset: { sentIndex: '1', sentId: 'b'.repeat(32) + '.mp4', sentName: 'sent2.mp4', sentKind: 'file' }, getAttribute: () => '/api/upload-file?id=2' },
+  ];
+  ui.elements.get('sheet-preview').listeners.click({
+    preventDefault() { linkPrevented = true; },
+    target: {
+      closest: sel => sel === 'a.sent-attachment[data-sent-index]' ? {
+        ...sentLinks[1],
+        closest: g => g === '.sent-attachments' ? { querySelectorAll: () => sentLinks } : null,
+      } : null,
+    },
+  });
+  assert.equal(linkPrevented, true);
+  assert.equal(viewer.hidden, false);
+  assert.equal(ui.elements.get('att-viewer-title').textContent, 'sent2.mp4');
+  assert.equal(ui.elements.get('att-viewer-remove').hidden, true);
+  assert.equal(ui.elements.get('att-viewer-retry').hidden, true);
+});

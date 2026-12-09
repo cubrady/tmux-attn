@@ -2842,12 +2842,34 @@
       border: 1px solid var(--line);
       background: var(--bg);
       overflow: hidden;
+      transition: transform 140ms var(--ease), border-color 140ms var(--ease);
     }
-    .attachment.file { width: 160px; }
-    .attachment-file { display: flex; height: 100%; flex-direction: column; justify-content: center; gap: 4px; padding: 8px 30px 8px 10px; }
-    .attachment-file strong { color: var(--muted); font-size: 0.68rem; }
+    @media (hover: hover) and (pointer: fine) {
+      .attachment:hover { border-color: color-mix(in srgb, var(--fg) 32%, var(--line)); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .attachment:active { transform: scale(0.96); }
+    }
+    .attachment-open {
+      display: block;
+      width: 100%;
+      height: 100%;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    .attachment-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .attachment.file { width: 168px; }
+    .attachment-file { display: flex; height: 100%; flex-direction: column; justify-content: center; gap: 3px; padding: 8px 32px 8px 10px; }
+    .attachment-file strong { color: var(--muted); font-size: 0.68rem; letter-spacing: 0.03em; display: inline-flex; align-items: center; gap: 4px; }
+    .att-play-dot { color: var(--accent); font-size: 0.64rem; line-height: 1; }
     .attachment-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; }
-    .attachment.uploading .attachment-file, .attachment.error .attachment-file { opacity: 0.4; }
+    .attachment.error .attachment-file span { color: var(--danger); }
+    .attachment.uploading .attachment-file { opacity: 0.45; }
     .attachment img { width: 100%; height: 100%; object-fit: cover; display: block; transition: opacity 160ms var(--ease); }
     .attachment.uploading img { opacity: 0.4; }
     .attachment.uploading::after {
@@ -2860,12 +2882,13 @@
       border-radius: 50%;
       border: 2px solid var(--line);
       border-top-color: var(--accent);
+      pointer-events: none;
     }
     @media (prefers-reduced-motion: no-preference) {
       .attachment.uploading::after { animation: attachment-spin 800ms linear infinite; }
     }
     @keyframes attachment-spin { to { transform: rotate(360deg); } }
-    .attachment.error { border-color: var(--danger); }
+    .attachment.error { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--bg)); }
     .attachment.error img { opacity: 0.35; }
     .attachment.error::before {
       content: '!';
@@ -2875,6 +2898,427 @@
       place-items: center;
       font-weight: 700;
       color: var(--danger);
+      pointer-events: none;
+    }
+    .attachment.error.file::before {
+      inset: auto auto 6px 10px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--danger);
+      color: #fff;
+      font-size: 0.68rem;
+      display: none;
+    }
+
+    /* Full-screen swipeable attachment preview lightbox */
+    .att-viewer[hidden] { display: none !important; }
+    .att-viewer {
+      position: fixed;
+      inset: var(--vv-top, 0px) 0 auto 0;
+      height: var(--vv-h, 100dvh);
+      z-index: 45;
+      color: #f4f6fa;
+      user-select: none;
+      -webkit-user-select: none;
+      opacity: 1;
+      transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    .att-viewer-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgb(9 11 15 / 0.94);
+      transition: opacity 180ms cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    .att-viewer.dragging-y .att-viewer-backdrop { transition: none; }
+    .att-viewer-shell {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .att-viewer-top {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: calc(10px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left));
+      background: rgb(18 21 28 / 0.72);
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
+      backdrop-filter: blur(20px) saturate(160%);
+      border-bottom: 1px solid rgb(255 255 255 / 0.1);
+    }
+    .att-viewer-heading {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .att-viewer-heading h2 {
+      margin: 0;
+      font-size: 0.94rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: #f8fafc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .att-viewer-meta {
+      font-size: 0.75rem;
+      color: rgb(226 232 240 / 0.72);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .att-viewer-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+    .att-viewer-status-pill.ready { background: rgb(34 197 94 / 0.18); color: #86efac; }
+    .att-viewer-status-pill.uploading { background: rgb(59 130 246 / 0.22); color: #93c5fd; }
+    .att-viewer-status-pill.error { background: rgb(239 68 68 / 0.24); color: #fca5a5; }
+    .att-viewer-actions {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .att-viewer-icon-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 999px;
+      border: 1px solid rgb(255 255 255 / 0.14);
+      background: rgb(255 255 255 / 0.08);
+      color: #f8fafc;
+      display: grid;
+      place-items: center;
+      text-decoration: none;
+      cursor: pointer;
+      padding: 0;
+      transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), background-color 140ms ease;
+    }
+    .att-viewer-icon-btn[hidden] { display: none; }
+    .att-viewer-icon-btn svg { width: 18px; height: 18px; display: block; }
+    .att-viewer-icon-btn.danger { color: #fca5a5; border-color: rgb(239 68 68 / 0.28); background: rgb(239 68 68 / 0.12); }
+    .att-viewer-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    @media (hover: hover) and (pointer: fine) {
+      .att-viewer-icon-btn:hover { background: rgb(255 255 255 / 0.16); }
+      .att-viewer-icon-btn.danger:hover { background: rgb(239 68 68 / 0.24); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .att-viewer-icon-btn:active, .att-viewer-pill:active, .att-viewer-nav:active { transform: scale(0.94); }
+    }
+    .att-viewer-pill {
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid rgb(255 255 255 / 0.2);
+      background: var(--accent);
+      color: var(--accent-fg);
+      font: 600 0.8rem/1 var(--font);
+      cursor: pointer;
+      transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), opacity 140ms ease;
+    }
+    .att-viewer-pill[hidden] { display: none; }
+    .att-viewer-pill:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+    .att-viewer-stage {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+      touch-action: none;
+      outline: none;
+    }
+    .att-viewer-track {
+      display: flex;
+      width: 300%;
+      height: 100%;
+      transform: translate3d(-33.333333%, 0, 0);
+      will-change: transform;
+    }
+    .att-viewer-track.is-animating {
+      transition: transform 230ms cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    .att-viewer-slide {
+      flex: 0 0 33.333333%;
+      width: 33.333333%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      box-sizing: border-box;
+      overflow: hidden;
+    }
+    .att-viewer-slide.is-dismissing {
+      transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 200ms ease;
+    }
+    .att-preview-img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      border-radius: 10px;
+      box-shadow: 0 18px 48px rgb(0 0 0 / 0.45);
+      transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+      cursor: zoom-in;
+      -webkit-user-drag: none;
+    }
+    .att-preview-img.zoomed {
+      transform: scale(1.95);
+      cursor: zoom-out;
+    }
+    .att-preview-video {
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+      border-radius: 12px;
+      background: #000;
+      box-shadow: 0 18px 48px rgb(0 0 0 / 0.5);
+      outline: none;
+    }
+    .att-preview-pdf-wrap {
+      width: min(100%, 56rem);
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #fff;
+      box-shadow: 0 18px 48px rgb(0 0 0 / 0.45);
+    }
+    .att-preview-pdf {
+      flex: 1 1 auto;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+    .att-preview-text-card {
+      width: min(100%, 54rem);
+      max-height: 100%;
+      display: flex;
+      flex-direction: column;
+      border-radius: 14px;
+      border: 1px solid rgb(255 255 255 / 0.14);
+      background: rgb(22 25 33 / 0.94);
+      box-shadow: 0 18px 48px rgb(0 0 0 / 0.45);
+      overflow: hidden;
+    }
+    .att-preview-text-head {
+      flex: 0 0 auto;
+      padding: 10px 14px;
+      border-bottom: 1px solid rgb(255 255 255 / 0.1);
+      font: 500 0.76rem/1.3 var(--mono);
+      color: rgb(203 213 225 / 0.85);
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .att-preview-code {
+      margin: 0;
+      padding: 14px 16px;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-x pan-y;
+      user-select: text;
+      -webkit-user-select: text;
+      font: 0.8rem/1.55 var(--mono);
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .att-preview-card {
+      width: min(100%, 24rem);
+      padding: 28px 24px;
+      border-radius: 18px;
+      border: 1px solid rgb(255 255 255 / 0.14);
+      background: rgb(24 27 35 / 0.92);
+      box-shadow: 0 18px 48px rgb(0 0 0 / 0.45);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+    }
+    .att-preview-badge {
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: rgb(255 255 255 / 0.08);
+      border: 1px solid rgb(255 255 255 / 0.14);
+      font: 700 0.9rem/1 var(--mono);
+      letter-spacing: 0.06em;
+      color: #e2e8f0;
+    }
+    .att-preview-card h3 {
+      margin: 4px 0 0;
+      font-size: 0.96rem;
+      font-weight: 600;
+      color: #f8fafc;
+      word-break: break-all;
+    }
+    .att-preview-card p {
+      margin: 0;
+      font-size: 0.82rem;
+      color: rgb(203 213 225 / 0.78);
+      line-height: 1.45;
+    }
+    .att-preview-card-link {
+      margin-top: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgb(255 255 255 / 0.12);
+      color: #fff;
+      text-decoration: none;
+      font-size: 0.84rem;
+      font-weight: 500;
+    }
+    .att-viewer-nav {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 44px;
+      height: 44px;
+      border-radius: 999px;
+      border: 1px solid rgb(255 255 255 / 0.16);
+      background: rgb(18 21 28 / 0.62);
+      -webkit-backdrop-filter: blur(12px);
+      backdrop-filter: blur(12px);
+      color: #f8fafc;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      z-index: 3;
+      transition: opacity 150ms ease, background-color 140ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    .att-viewer-nav.prev { left: max(12px, env(safe-area-inset-left)); }
+    .att-viewer-nav.next { right: max(12px, env(safe-area-inset-right)); }
+    .att-viewer-nav[hidden] { display: none; }
+    .att-viewer-nav:disabled { opacity: 0.24; cursor: default; }
+    .att-viewer-nav svg { width: 22px; height: 22px; display: block; }
+    @media (hover: hover) and (pointer: fine) {
+      .att-viewer-nav:hover:not(:disabled) { background: rgb(255 255 255 / 0.18); }
+    }
+    @media (max-width: 640px) {
+      .att-viewer-nav { width: 36px; height: 36px; background: rgb(18 21 28 / 0.45); }
+      .att-viewer-nav svg { width: 18px; height: 18px; }
+      .att-viewer-slide { padding: 10px 8px; }
+    }
+    .att-viewer-banner {
+      flex: 0 0 auto;
+      margin: 0 auto 8px;
+      max-width: min(calc(100% - 24px), 40rem);
+      padding: 8px 14px;
+      border-radius: 12px;
+      font-size: 0.82rem;
+      line-height: 1.4;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .att-viewer-banner[hidden] { display: none; }
+    .att-viewer-banner.error {
+      background: rgb(127 29 29 / 0.86);
+      border: 1px solid rgb(248 113 113 / 0.45);
+      color: #fee2e2;
+    }
+    .att-viewer-banner.uploading {
+      background: rgb(30 58 138 / 0.78);
+      border: 1px solid rgb(147 197 253 / 0.35);
+      color: #dbeafe;
+    }
+    .att-viewer-bottom {
+      flex: 0 0 auto;
+      padding: 8px max(12px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      background: rgb(18 21 28 / 0.72);
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
+      backdrop-filter: blur(20px) saturate(160%);
+      border-top: 1px solid rgb(255 255 255 / 0.1);
+    }
+    .att-viewer-bottom[hidden] { display: none; }
+    .att-viewer-rail {
+      display: flex;
+      align-items: center;
+      justify-content: safe center;
+      gap: 8px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding: 2px 4px;
+    }
+    .att-viewer-rail::-webkit-scrollbar { display: none; }
+    .att-rail-item {
+      position: relative;
+      flex: 0 0 auto;
+      width: 52px;
+      height: 52px;
+      padding: 0;
+      border-radius: 10px;
+      border: 2px solid rgb(255 255 255 / 0.16);
+      background: rgb(255 255 255 / 0.06);
+      color: #e2e8f0;
+      overflow: hidden;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      opacity: 0.62;
+      transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1), opacity 150ms ease, border-color 150ms ease;
+    }
+    .att-rail-item.active {
+      opacity: 1;
+      border-color: #fff;
+      transform: scale(1.06);
+    }
+    .att-rail-item.error { border-color: #f87171; }
+    .att-rail-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .att-rail-badge {
+      font: 700 0.62rem/1.1 var(--mono);
+      letter-spacing: 0.03em;
+      text-align: center;
+      padding: 2px 4px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+    .att-rail-dot {
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+    }
+    .att-rail-dot.error { background: #ef4444; box-shadow: 0 0 0 1.5px rgb(0 0 0 / 0.7); }
+    .att-rail-dot.uploading { background: #60a5fa; box-shadow: 0 0 0 1.5px rgb(0 0 0 / 0.7); }
+    @media (prefers-reduced-motion: reduce) {
+      .att-viewer, .att-viewer-backdrop, .att-viewer-track, .att-viewer-slide, .att-preview-img, .att-rail-item {
+        transition: none !important;
+      }
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      .att-viewer-top, .att-viewer-bottom, .att-viewer-nav {
+        background: #14171f;
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+      }
     }
     .attachment-remove {
       position: absolute;
@@ -4008,6 +4452,48 @@
     </section>
   </div>
 
+  <div class="att-viewer" id="att-viewer" hidden>
+    <div class="att-viewer-backdrop" id="att-viewer-backdrop"></div>
+    <section class="att-viewer-shell" id="att-viewer-shell" role="dialog" aria-modal="true" aria-labelledby="att-viewer-title">
+      <header class="att-viewer-top">
+        <button type="button" class="att-viewer-icon-btn" id="att-viewer-close" aria-label="關閉預覽" title="關閉預覽 (Esc)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+        <div class="att-viewer-heading">
+          <h2 id="att-viewer-title">附件預覽</h2>
+          <div class="att-viewer-meta" id="att-viewer-meta"></div>
+        </div>
+        <div class="att-viewer-actions">
+          <button type="button" class="att-viewer-pill" id="att-viewer-retry" hidden>重試上傳</button>
+          <a class="att-viewer-icon-btn" id="att-viewer-open" target="_blank" rel="noopener noreferrer" aria-label="在新分頁開啟或下載" title="在新分頁開啟或下載" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>
+          </a>
+          <button type="button" class="att-viewer-icon-btn danger" id="att-viewer-remove" aria-label="移除此附件" title="移除此附件" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+          </button>
+        </div>
+      </header>
+      <div class="att-viewer-stage" id="att-viewer-stage" tabindex="0">
+        <div class="att-viewer-track" id="att-viewer-track">
+          <div class="att-viewer-slide" id="att-viewer-prev-slide" aria-hidden="true"></div>
+          <div class="att-viewer-slide is-current" id="att-viewer-curr-slide"></div>
+          <div class="att-viewer-slide" id="att-viewer-next-slide" aria-hidden="true"></div>
+        </div>
+        <button type="button" class="att-viewer-nav prev" id="att-viewer-prev" aria-label="上一個附件" title="上一個 (←)" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <button type="button" class="att-viewer-nav next" id="att-viewer-next" aria-label="下一個附件" title="下一個 (→)" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+        </button>
+      </div>
+      <div class="att-viewer-banner" id="att-viewer-banner" hidden></div>
+      <footer class="att-viewer-bottom" id="att-viewer-bottom" hidden>
+        <div class="att-viewer-rail" id="att-viewer-rail" role="tablist" aria-label="附件清單"></div>
+      </footer>
+      <span class="sr-only" id="att-viewer-live" aria-live="polite"></span>
+    </section>
+  </div>
+
 
   <div class="work-overlay" id="work-overlay" hidden>
     <section class="work-panel" id="work-panel" role="dialog" aria-modal="true" aria-labelledby="work-title" tabindex="-1">
@@ -4534,6 +5020,14 @@
     let readerComposeExpanded = false;
     let tableViewerOpen = false;
     let tableViewerText = '';
+    let attViewerOpen = false;
+    let attViewerSource = ''; // 'composer' | 'sent'
+    let attViewerItems = [];
+    let attViewerIndex = 0;
+    let attViewerToken = 0;
+    let attViewerSwipeTimer = 0;
+    let attViewerZoomed = false;
+    let attViewerReturnFocus = null;
     let routeSettled = false;
     const readerSigs = new Map();
     const READER_SIG_STORE = 'attn.readerSigs';
@@ -4545,14 +5039,18 @@
     let draftSyncTimer = 0;
     let draftSyncSeq = 0;
     let sheetDraftToken = 0;
+    let sheetComposerDirty = false;
     const MAX_SEND_CHARS = 200000;
     const MAX_ATTACHMENTS = 30;
     const MAX_IMAGE_EDGE = 2048;
     const MAX_ATTACHMENT_MB = 50;
     const MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024;
+    const UPLOAD_CONCURRENCY = 2;
     const UPLOADING_NOTICE = '附件上傳中，請稍候再送出';
-    let attachments = []; // { key, name, kind, previewUrl, status, uploadId, error }
+    let attachments = []; // { key, name, kind, previewUrl, localUrl, file, size, mime, status, uploadId, extracted, error }
     let attachmentSeq = 0;
+    let uploadQueue = [];
+    let activeUploads = 0;
     const STALE_HOST_TTL_MS = 35000;
     const lastGoodByHost = new Map();
 
@@ -4659,23 +5157,55 @@
       });
       return '/api/upload-file?' + params.toString();
     }
-    function applyDraftToComposer(agent, draft) {
+    function applyDraftToComposer(agent, draft, { preserveActive = false } = {}) {
       const normalized = normalizeDraft(draft);
-      document.getElementById('sheet-text').value = normalized.text || '';
-      attachments.forEach(item => {
-        if (item.previewUrl && String(item.previewUrl).startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
+      const pending = preserveActive
+        ? attachments.filter(item => item.status === 'uploading' || item.status === 'error')
+        : [];
+      const activeKeys = new Set(pending.map(item => item.key));
+      const existingById = new Map(
+        attachments.filter(item => item.uploadId).map(item => [item.uploadId, item]),
+      );
+      const nextReady = normalized.attachments.map(item => {
+        const prev = existingById.get(item.id);
+        if (prev && !activeKeys.has(prev.key)) {
+          return {
+            ...prev,
+            name: item.name,
+            kind: item.kind,
+            previewUrl: prev.previewUrl || (item.kind === 'image' ? attachmentPreviewUrl(agent, item.id) : ''),
+            status: 'ready',
+            uploadId: item.id,
+            error: '',
+          };
+        }
+        return {
+          key: `att-${++attachmentSeq}`,
+          name: item.name,
+          kind: item.kind,
+          previewUrl: item.kind === 'image' ? attachmentPreviewUrl(agent, item.id) : '',
+          localUrl: '',
+          file: null,
+          size: 0,
+          mime: '',
+          status: 'ready',
+          uploadId: item.id,
+          extracted: 0,
+          error: '',
+        };
       });
-      attachments = normalized.attachments.map(item => ({
-        key: `att-${++attachmentSeq}`,
-        name: item.name,
-        kind: item.kind,
-        previewUrl: item.kind === 'image' ? attachmentPreviewUrl(agent, item.id) : '',
-        status: 'ready',
-        uploadId: item.id,
-        error: '',
-      }));
+      const keptKeys = new Set([...nextReady, ...pending].map(item => item.key));
+      attachments.forEach(item => {
+        if (keptKeys.has(item.key)) return;
+        revokeAttachmentUrls(item);
+      });
+      if (!preserveActive || !sheetComposerDirty) {
+        document.getElementById('sheet-text').value = normalized.text || '';
+      }
+      attachments = nextReady.concat(pending);
       renderAttachments();
       if (readerOpen) refreshReaderReplyTrigger();
+      if (attViewerOpen && attViewerSource === 'composer') syncAttViewerFromComposer();
     }
     async function fetchServerDraft(agent) {
       const params = new URLSearchParams({
@@ -4720,7 +5250,9 @@
         if (seq !== draftSyncSeq) return;
         if ((result.updated_at || 0) > pushedAt) {
           saveReplyDraft(key, result);
-          if (sheetOpen && selectedKey === key) applyDraftToComposer(agent, result);
+          if (sheetOpen && selectedKey === key && !attachments.some(item => item.status === 'uploading' || item.status === 'error')) {
+            applyDraftToComposer(agent, result, { preserveActive: true });
+          }
         }
       } catch (_) {
         if (seq === draftSyncSeq) { /* keep local; next edit retries */ }
@@ -5722,15 +6254,18 @@
     // Files a web send carried, shown under the user message they belong to (see preview.attachments).
     function sentAttachmentsHtml(items, agent) {
       if (!Array.isArray(items) || !items.length || !agent || !agent.pane) return '';
-      const chips = items.map(item => {
+      const chips = items.map((item, idx) => {
         const name = String(item.name || item.id || '附件');
         const label = escapeHtml(name);
         const url = escapeHtml(attachmentPreviewUrl(agent, item.id));
-        if (item.kind === 'image') {
-          return `<a class="sent-attachment image" href="${url}" target="_blank" rel="noopener noreferrer" title="${label}"><img src="${url}" alt="${label}" loading="lazy"></a>`;
+        const kind = item.kind === 'image' ? 'image' : 'file';
+        const dataAttrs = `data-sent-index="${idx}" data-sent-id="${escapeHtml(item.id || '')}" data-sent-name="${label}" data-sent-kind="${kind}"`;
+        if (kind === 'image') {
+          return `<a class="sent-attachment image" href="${url}" ${dataAttrs} target="_blank" rel="noopener noreferrer" title="${label}"><img src="${url}" alt="${label}" loading="lazy"></a>`;
         }
         const ext = escapeHtml(name.includes('.') ? name.split('.').pop().toUpperCase() : 'FILE');
-        return `<a class="sent-attachment file" href="${url}" target="_blank" rel="noopener noreferrer" title="${label}"><strong>${ext}</strong><span>${label}</span></a>`;
+        const isVideo = isVideoFile(name);
+        return `<a class="sent-attachment file" href="${url}" ${dataAttrs} target="_blank" rel="noopener noreferrer" title="${label}"><strong>${isVideo ? '<span class="att-play-dot" aria-hidden="true">▶</span> ' : ''}${ext}</strong><span>${label}</span></a>`;
       }).join('');
       return `<div class="sent-attachments" aria-label="已附上的檔案">${chips}</div>`;
     }
@@ -6610,6 +7145,7 @@
       const openedFrom = selectedKey;
       saveCurrentReplyDraft();
       sheetDraftToken += 1;
+      if (attViewerOpen) closeAttViewer({ restoreFocus: false });
       if (readerOpen) hideReader();
       clearAttachments();
       sheetOpen = false;
@@ -6645,24 +7181,121 @@
       status.className = kind ? `sheet-feedback ${kind}` : 'sheet-feedback';
       status.textContent = message;
     }
+    function revokeAttachmentUrls(item) {
+      if (!item) return;
+      const seen = new Set();
+      for (const url of [item.previewUrl, item.localUrl]) {
+        if (url && String(url).startsWith('blob:') && !seen.has(url)) {
+          seen.add(url);
+          URL.revokeObjectURL(url);
+        }
+      }
+    }
+    const RAW_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp']);
+    const RAW_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
+    const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif', 'avif', 'tif', 'tiff']);
+    const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv']);
+    const TEXT_PREVIEW_EXTENSIONS = new Set([
+      'txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml',
+      'py', 'js', 'ts', 'jsx', 'tsx', 'mjs', 'cjs', 'go', 'rs', 'java', 'kt', 'kts',
+      'c', 'cc', 'cpp', 'cxx', 'h', 'hpp', 'hh', 'cs', 'rb', 'php', 'swift', 'm', 'mm',
+      'r', 'pl', 'pm', 'lua', 'sql', 'html', 'htm', 'css', 'scss', 'less', 'vue', 'svelte',
+      'sh', 'bash', 'zsh', 'fish', 'ps1', 'conf', 'env', 'gitignore', 'dockerignore',
+      'editorconfig', 'npmrc', 'prettierrc', 'eslintrc', 'babelrc', 'tf', 'hcl', 'proto',
+      'graphql', 'gql', 'dart', 'scala', 'clj', 'cljs', 'ex', 'exs', 'hs', 'ml', 'mli',
+      'zig', 'nim', 'rst', 'tex', 'bib', 'org', 'adoc', 'diff', 'patch',
+    ]);
+    const MIME_TO_DOCUMENT_EXT = {
+      'video/mp4': 'mp4', 'video/x-m4v': 'm4v', 'video/quicktime': 'mov',
+      'video/webm': 'webm', 'video/x-matroska': 'mkv', 'video/x-msvideo': 'avi', 'video/ogg': 'ogv',
+      'application/pdf': 'pdf', 'application/zip': 'zip', 'application/x-zip-compressed': 'zip',
+      'application/json': 'json', 'text/plain': 'txt', 'text/markdown': 'md', 'text/csv': 'csv',
+    };
+    function fileExtension(name) {
+      const s = String(name || '');
+      const dot = s.lastIndexOf('.');
+      return dot > 0 && dot < s.length - 1 ? s.slice(dot + 1).toLowerCase() : '';
+    }
+    function isVideoFile(name, mime = '') {
+      return VIDEO_EXTENSIONS.has(fileExtension(name)) || String(mime || '').toLowerCase().startsWith('video/');
+    }
+    function isRawSupportedImage(file) {
+      const mime = String(file?.type || '').toLowerCase();
+      const ext = fileExtension(file?.name);
+      return RAW_IMAGE_MIMES.has(mime) || RAW_IMAGE_EXTS.has(ext);
+    }
+    function uploadFilenameFor(file) {
+      const name = String(file?.name || '').trim();
+      const ext = fileExtension(name);
+      if (ext) return name;
+      const inferred = MIME_TO_DOCUMENT_EXT[String(file?.type || '').toLowerCase()];
+      if (inferred) return (name || 'attachment') + '.' + inferred;
+      return name;
+    }
+    function decodeImageElement(file) {
+      if (typeof Image !== 'function' || typeof URL === 'undefined' || !URL.createObjectURL) {
+        return Promise.reject(new Error('image decode unavailable'));
+      }
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          resolve({ width: img.naturalWidth || img.width, height: img.naturalHeight || img.height, source: img });
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error('image element decode failed'));
+        };
+        img.src = url;
+      });
+    }
     async function prepareImage(file) {
       // Downscale and re-encode: keeps uploads small on mobile data and drops EXIF (incl. GPS).
-      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-      const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(bitmap.width, bitmap.height));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      const ctx = canvas.getContext('2d');
-      const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-      if (type === 'image/jpeg') {
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      // Fall back to optionless createImageBitmap, <img> decode, or the raw validated image when decode fails.
+      let decoded = null;
+      let closable = null;
+      try {
+        try {
+          closable = await createImageBitmap(file, { imageOrientation: 'from-image' });
+          decoded = { width: closable.width, height: closable.height, source: closable };
+        } catch (_) {
+          try {
+            closable = await createImageBitmap(file);
+            decoded = { width: closable.width, height: closable.height, source: closable };
+          } catch (__) {
+            decoded = await decodeImageElement(file);
+          }
+        }
+        const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(decoded.width, decoded.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(decoded.width * scale));
+        canvas.height = Math.max(1, Math.round(decoded.height * scale));
+        const ctx = canvas.getContext('2d');
+        const mime = String(file.type || '').toLowerCase();
+        const type = (mime === 'image/png' || fileExtension(file.name) === 'png') ? 'image/png' : 'image/jpeg';
+        if (type === 'image/jpeg') {
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        ctx.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
+        if (closable && closable.close) closable.close();
+        closable = null;
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.85));
+        if (!blob) throw new Error('無法處理這張圖片');
+        return blob;
+      } catch (err) {
+        if (closable && closable.close) closable.close();
+        if (isRawSupportedImage(file) && Number(file.size) > 0 && Number(file.size) <= MAX_ATTACHMENT_BYTES) {
+          return file;
+        }
+        const ext = fileExtension(file?.name);
+        const mime = String(file?.type || '').toLowerCase();
+        if (ext === 'heic' || ext === 'heif' || mime === 'image/heic' || mime === 'image/heif') {
+          throw new Error('此瀏覽器無法解碼 HEIC 圖片，請先轉成 JPG/PNG');
+        }
+        throw err instanceof Error ? err : new Error('無法處理這張圖片');
       }
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      if (bitmap.close) bitmap.close();
-      const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.85));
-      if (!blob) throw new Error('無法處理這張圖片');
-      return blob;
     }
     function blobToBase64(blob) {
       return new Promise((resolve, reject) => {
@@ -6672,14 +7305,26 @@
         reader.readAsDataURL(blob);
       });
     }
+    function formatBytes(bytes) {
+      const n = Number(bytes) || 0;
+      if (n <= 0) return '';
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    }
     function attachmentHtml(item) {
       const unzipped = item.extracted > 0 ? `（已解壓縮 ${item.extracted} 個檔案，送出時請 AI 讀取）` : '';
       const label = item.status === 'error' ? `${item.name}：${item.error || '上傳失敗'}` : item.name + unzipped;
+      const isVideo = item.kind === 'file' && isVideoFile(item.name, item.mime);
+      const ext = escapeHtml((fileExtension(item.name) || 'file').toUpperCase());
+      const subText = item.status === 'error'
+        ? escapeHtml(item.error || '上傳失敗')
+        : escapeHtml(item.name) + (unzipped ? ' · 已解壓縮' : '');
       const content = item.kind === 'image'
         ? `<img src="${escapeHtml(item.previewUrl)}" alt="${escapeHtml(label)}">`
-        : `<div class="attachment-file"><strong>${escapeHtml(item.name.split('.').pop().toUpperCase())}</strong><span>${escapeHtml(item.name)}${unzipped ? ' · 已解壓縮' : ''}</span></div>`;
-      return `<div class="attachment ${item.status}${item.kind === 'file' ? ' file' : ''}" data-key="${escapeHtml(item.key)}" title="${escapeHtml(label)}">
-        ${content}
+        : `<div class="attachment-file"><strong>${isVideo ? '<span class="att-play-dot" aria-hidden="true">▶</span> ' : ''}${ext}</strong><span>${subText}</span></div>`;
+      return `<div class="attachment ${item.status}${item.kind === 'file' ? ' file' : ''}${isVideo ? ' video' : ''}" data-key="${escapeHtml(item.key)}" title="${escapeHtml(label)}">
+        <button type="button" class="attachment-open" data-preview aria-label="預覽 ${escapeHtml(label)}">${content}</button>
         <button type="button" class="attachment-remove" data-remove aria-label="移除 ${escapeHtml(item.name)}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
@@ -6696,24 +7341,83 @@
       attachments = attachments.map(item => item.key === key ? { ...item, ...patch } : item);
       renderAttachments();
       if (patch && (patch.status === 'ready' || patch.status === 'error')) saveCurrentReplyDraft();
+      if (attViewerOpen && attViewerSource === 'composer') syncAttViewerFromComposer();
       return true;
     }
     function clearAttachments() {
-      attachments.forEach(item => {
-        if (item.previewUrl && String(item.previewUrl).startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
-      });
+      uploadQueue = [];
+      attachments.forEach(revokeAttachmentUrls);
       attachments = [];
       renderAttachments();
       if (readerOpen) refreshReaderReplyTrigger();
+      if (attViewerOpen && attViewerSource === 'composer') closeAttViewer({ restoreFocus: false });
     }
     function removeAttachment(key) {
       const item = attachments.find(row => row.key === key);
       if (!item) return;
-      if (item.previewUrl && String(item.previewUrl).startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
+      sheetComposerDirty = true;
+      uploadQueue = uploadQueue.filter(task => task.key !== key);
+      revokeAttachmentUrls(item);
       attachments = attachments.filter(row => row.key !== key);
       renderAttachments();
       saveCurrentReplyDraft();
       if (readerOpen) refreshReaderReplyTrigger();
+      if (attViewerOpen && attViewerSource === 'composer') syncAttViewerFromComposer();
+    }
+    function enqueueUpload(agent, key, file) {
+      uploadQueue.push({ agent, key, file });
+      drainUploadQueue();
+    }
+    function drainUploadQueue() {
+      while (activeUploads < UPLOAD_CONCURRENCY && uploadQueue.length > 0) {
+        const task = uploadQueue.shift();
+        activeUploads += 1;
+        uploadAttachment(task.agent, task.key, task.file).finally(() => {
+          activeUploads = Math.max(0, activeUploads - 1);
+          drainUploadQueue();
+        });
+      }
+    }
+    function retryAttachment(key) {
+      const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
+      const item = attachments.find(row => row.key === key);
+      if (!sheetOpen || !agent || !item || item.status !== 'error' || !item.file) return false;
+      sheetComposerDirty = true;
+      patchAttachment(key, { status: 'uploading', error: '' });
+      setSheetStatus('');
+      enqueueUpload(agent, key, item.file);
+      return true;
+    }
+    async function postUploadPayload(payload) {
+      let lastError = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const res = await fetch('/api/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          let body = null;
+          try { body = await res.json(); } catch (_) { body = null; }
+          if (res.ok && body && body.ok) return body;
+          const serverError = body && body.error ? body.error : `HTTP ${res.status}`;
+          const transient = (res.status === 503 || res.status === 504
+            || (res.status === 502 && serverError !== PEER_OUTDATED));
+          if (attempt === 0 && transient) {
+            lastError = new Error(serverError);
+            continue;
+          }
+          throw new Error(serverError);
+        } catch (err) {
+          const isNetwork = err && err.name === 'TypeError';
+          if (attempt === 0 && isNetwork) {
+            lastError = err;
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastError || new Error('上傳失敗');
     }
     async function uploadAttachment(agent, key, file) {
       const sheetKey = agentKey(agent);
@@ -6725,25 +7429,35 @@
         if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error(`附件太大（上限 ${MAX_ATTACHMENT_MB}MB）`);
         const data = await blobToBase64(blob);
         if (!stillWanted()) return;
-        const res = await fetch('/api/upload', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ host: agent.host || '', pane: agent.pane, pid: agent.pid, data,
-            ...(!isImage ? { filename: file.name } : {}) }),
+        const uploadName = !isImage ? uploadFilenameFor(file) : '';
+        const body = await postUploadPayload({
+          host: agent.host || '', pane: agent.pane, pid: agent.pid, data,
+          ...(uploadName ? { filename: uploadName } : {}),
         });
-        const body = await res.json();
-        if (!res.ok || !body.ok) throw new Error(body.error || `HTTP ${res.status}`);
-        if (stillWanted()) patchAttachment(key, { status: 'ready', uploadId: body.id, extracted: Number(body.extracted) || 0 });
+        if (stillWanted()) {
+          patchAttachment(key, { status: 'ready', uploadId: body.id, extracted: Number(body.extracted) || 0, error: '' });
+        }
       } catch (e) {
-        if (stillWanted()) patchAttachment(key, { status: 'error', error: friendlyError((e && e.message) || '上傳失敗') });
+        if (stillWanted()) {
+          const reason = friendlyError((e && e.message) || '上傳失敗');
+          patchAttachment(key, { status: 'error', error: reason });
+          const failedItem = attachments.find(item => item.key === key);
+          const name = failedItem ? failedItem.name : (file?.name || '附件');
+          setSheetStatus(`${name} 上傳失敗：${reason}（點選附件可預覽並重試）`, 'bad');
+        }
       }
       const status = document.getElementById('sheet-status');
       if (status.textContent === UPLOADING_NOTICE && !attachments.some(item => item.status === 'uploading')) setSheetStatus('');
     }
     const DOCUMENT_EXTENSIONS = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'toml', 'py', 'js', 'ts', 'jsx', 'tsx', 'mjs', 'cjs', 'go', 'rs', 'java', 'kt', 'kts', 'c', 'cc', 'cpp', 'cxx', 'h', 'hpp', 'hh', 'cs', 'rb', 'php', 'swift', 'm', 'mm', 'r', 'pl', 'pm', 'lua', 'sql', 'html', 'htm', 'css', 'scss', 'less', 'vue', 'svelte', 'sh', 'bash', 'zsh', 'fish', 'ps1', 'conf', 'env', 'gitignore', 'dockerignore', 'editorconfig', 'npmrc', 'prettierrc', 'eslintrc', 'babelrc', 'tf', 'hcl', 'proto', 'graphql', 'gql', 'dart', 'scala', 'clj', 'cljs', 'ex', 'exs', 'hs', 'ml', 'mli', 'zig', 'nim', 'rst', 'tex', 'bib', 'org', 'adoc', 'diff', 'patch', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'pdf', 'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'tar', 'rtf', 'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv']);
     function attachmentKind(file) {
-      if (/\./.test(file.name || '') && DOCUMENT_EXTENSIONS.has(String(file.name).split('.').pop().toLowerCase())) return 'file';
-      return String(file.type).startsWith('image/') ? 'image' : '';
+      const ext = fileExtension(file?.name);
+      if (ext && DOCUMENT_EXTENSIONS.has(ext)) return 'file';
+      const mime = String(file?.type || '').toLowerCase();
+      if (mime.startsWith('image/')) return 'image';
+      if (ext && IMAGE_EXTENSIONS.has(ext)) return 'image';
+      if (!ext && MIME_TO_DOCUMENT_EXT[mime]) return 'file';
+      return '';
     }
     let composerDragDepth = 0;
     function hasDraggedFiles(event) {
@@ -6767,13 +7481,339 @@
       else if (accepted.length < supported.length) setSheetStatus(`最多 ${MAX_ATTACHMENTS} 個附件`, 'bad');
       else if (accepted.length) setSheetStatus('');
       const added = accepted.map(file => ({
-        key: `att-${++attachmentSeq}`, name: file.name || 'image', kind: attachmentKind(file),
-        previewUrl: attachmentKind(file) === 'image' ? URL.createObjectURL(file) : '', status: 'uploading', uploadId: '', error: '',
+        key: `att-${++attachmentSeq}`,
+        name: uploadFilenameFor(file) || file.name || 'image',
+        kind: attachmentKind(file),
+        previewUrl: attachmentKind(file) === 'image' ? URL.createObjectURL(file) : '',
+        localUrl: '',
+        file,
+        size: Number(file.size) || 0,
+        mime: String(file.type || ''),
+        status: 'uploading',
+        uploadId: '',
+        extracted: 0,
+        error: '',
       }));
       if (!added.length) return;
+      sheetComposerDirty = true;
       attachments = attachments.concat(added);
       renderAttachments();
-      added.forEach((item, index) => uploadAttachment(agent, item.key, accepted[index]));
+      added.forEach((item, index) => enqueueUpload(agent, item.key, accepted[index]));
+    }
+
+    // ---- swipeable attachment preview lightbox -----------------------------
+    function prefersReducedMotion() {
+      return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    }
+    function attachmentMediaUrl(item) {
+      if (!item) return '';
+      if (item.url) return item.url;
+      if (item.kind === 'image' && item.previewUrl) return item.previewUrl;
+      if (item.localUrl) return item.localUrl;
+      if (item.file && typeof URL !== 'undefined' && URL.createObjectURL) {
+        item.localUrl = URL.createObjectURL(item.file);
+        return item.localUrl;
+      }
+      if (item.uploadId) {
+        const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
+        if (agent) return attachmentPreviewUrl(agent, item.uploadId);
+      }
+      return '';
+    }
+    function attachmentDownloadUrl(item) {
+      if (!item) return '';
+      if (item.url) return item.url;
+      if (item.uploadId) {
+        const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
+        if (agent) return attachmentPreviewUrl(agent, item.uploadId);
+      }
+      return '';
+    }
+    function attachmentPreviewKind(item) {
+      if (!item) return 'other';
+      if (item.kind === 'image') return 'image';
+      if (isVideoFile(item.name, item.mime)) return 'video';
+      const ext = fileExtension(item.name);
+      if (ext === 'pdf' || String(item.mime || '').toLowerCase() === 'application/pdf') return 'pdf';
+      if (TEXT_PREVIEW_EXTENSIONS.has(ext) || String(item.mime || '').toLowerCase().startsWith('text/')) return 'text';
+      return 'other';
+    }
+    function attViewerCurrentItems() {
+      return attViewerSource === 'composer' ? attachments : attViewerItems;
+    }
+    function pauseAttViewerMedia() {
+      const stage = document.getElementById('att-viewer-stage');
+      if (stage && typeof stage.querySelectorAll === 'function') {
+        stage.querySelectorAll('video').forEach(video => {
+          try { video.pause(); } catch (_) {}
+        });
+      }
+    }
+    function renderAttSlideHtml(item, { active = false, token = 0 } = {}) {
+      if (!item) return '';
+      const pkind = attachmentPreviewKind(item);
+      const url = attachmentMediaUrl(item);
+      const name = String(item.name || '附件');
+      const ext = (fileExtension(name) || (item.kind === 'image' ? 'IMG' : 'FILE')).toUpperCase();
+      if (pkind === 'image' && url) {
+        return `<img class="att-preview-img" src="${escapeHtml(url)}" alt="${escapeHtml(name)}" draggable="false"${active ? ' data-zoomable' : ''}>`;
+      }
+      if (pkind === 'video' && url) {
+        if (!active) {
+          return `<div class="att-preview-card"><div class="att-preview-badge">▶ ${escapeHtml(ext)}</div><h3>${escapeHtml(name)}</h3><p>影片預覽</p></div>`;
+        }
+        return `<video class="att-preview-video" src="${escapeHtml(url)}" controls playsinline preload="metadata"></video>`;
+      }
+      if (pkind === 'pdf' && url && active) {
+        return `<div class="att-preview-pdf-wrap"><iframe class="att-preview-pdf" src="${escapeHtml(url)}" title="${escapeHtml(name)}"></iframe></div>`;
+      }
+      if (pkind === 'text') {
+        const sizeLabel = formatBytes(item.size);
+        return `<div class="att-preview-text-card" data-text-token="${token}">
+          <div class="att-preview-text-head"><span>${escapeHtml(name)}</span><span>${escapeHtml(sizeLabel || ext)}</span></div>
+          <pre class="att-preview-code">${active ? '載入文字預覽中…' : escapeHtml(name)}</pre>
+        </div>`;
+      }
+      const dl = attachmentDownloadUrl(item);
+      const details = [
+        formatBytes(item.size),
+        item.extracted > 0 ? `已解壓縮 ${item.extracted} 個檔案` : '',
+        item.status === 'uploading' ? '上傳中…' : item.status === 'error' ? (item.error || '上傳失敗') : '',
+      ].filter(Boolean).join(' · ');
+      return `<div class="att-preview-card">
+        <div class="att-preview-badge">${escapeHtml(ext)}</div>
+        <h3>${escapeHtml(name)}</h3>
+        ${details ? `<p>${escapeHtml(details)}</p>` : '<p>此格式不支援內嵌預覽，可開啟或下載確認內容。</p>'}
+        ${dl ? `<a class="att-preview-card-link" href="${escapeHtml(dl)}" target="_blank" rel="noopener noreferrer">開啟 / 下載檔案</a>` : ''}
+      </div>`;
+    }
+    async function hydrateActiveTextSlide(item, token) {
+      if (!item || attachmentPreviewKind(item) !== 'text') return;
+      const MAX_TEXT_PREVIEW_BYTES = 100 * 1024;
+      let text = '';
+      let truncated = false;
+      try {
+        if (item.file && typeof item.file.slice === 'function') {
+          truncated = Number(item.file.size) > MAX_TEXT_PREVIEW_BYTES;
+          const slice = item.file.slice(0, MAX_TEXT_PREVIEW_BYTES);
+          text = typeof slice.text === 'function' ? await slice.text() : '';
+        } else {
+          const url = attachmentDownloadUrl(item);
+          if (!url) throw new Error('無預覽來源');
+          const res = await fetch(url, { cache: 'no-store' });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const raw = await res.text();
+          if (raw.length > MAX_TEXT_PREVIEW_BYTES) {
+            text = raw.slice(0, MAX_TEXT_PREVIEW_BYTES);
+            truncated = true;
+          } else {
+            text = raw;
+          }
+        }
+      } catch (err) {
+        if (!attViewerOpen || token !== attViewerToken) return;
+        const curr = document.getElementById('att-viewer-curr-slide');
+        const pre = curr && curr.querySelector && curr.querySelector('.att-preview-code');
+        if (pre) pre.textContent = `無法載入文字內容：${(err && err.message) || '未知錯誤'}`;
+        return;
+      }
+      if (!attViewerOpen || token !== attViewerToken) return;
+      const curr = document.getElementById('att-viewer-curr-slide');
+      const pre = curr && curr.querySelector && curr.querySelector('.att-preview-code');
+      if (pre) {
+        pre.textContent = text + (truncated ? '\n\n…（僅預覽前 100 KB）' : '');
+      }
+    }
+    function renderAttViewerRail(items) {
+      const bottom = document.getElementById('att-viewer-bottom');
+      const rail = document.getElementById('att-viewer-rail');
+      if (items.length <= 1) {
+        bottom.hidden = true;
+        rail.innerHTML = '';
+        return;
+      }
+      bottom.hidden = false;
+      rail.innerHTML = items.map((item, idx) => {
+        const active = idx === attViewerIndex;
+        const ext = (fileExtension(item.name) || (item.kind === 'image' ? 'IMG' : 'FILE')).toUpperCase();
+        const isVideo = item.kind === 'file' && isVideoFile(item.name, item.mime);
+        const thumbUrl = item.kind === 'image' ? attachmentMediaUrl(item) : '';
+        const dot = item.status === 'error'
+          ? '<span class="att-rail-dot error" aria-hidden="true"></span>'
+          : item.status === 'uploading'
+          ? '<span class="att-rail-dot uploading" aria-hidden="true"></span>'
+          : '';
+        const body = thumbUrl
+          ? `<img src="${escapeHtml(thumbUrl)}" alt="">`
+          : `<span class="att-rail-badge">${isVideo ? '<span aria-hidden="true">▶</span>' : ''}<span>${escapeHtml(ext.slice(0, 5))}</span></span>`;
+        return `<button type="button" class="att-rail-item${active ? ' active' : ''}${item.status === 'error' ? ' error' : ''}" role="tab" aria-selected="${active}" data-rail-index="${idx}" aria-label="第 ${idx + 1} 個：${escapeHtml(item.name || '附件')}">${body}${dot}</button>`;
+      }).join('');
+      const activeBtn = rail.querySelector && rail.querySelector('.att-rail-item.active');
+      if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+        activeBtn.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', inline: 'center', block: 'nearest' });
+      }
+    }
+    function renderAttViewer() {
+      const items = attViewerCurrentItems();
+      if (!items.length) {
+        closeAttViewer({ restoreFocus: true });
+        return;
+      }
+      attViewerIndex = Math.max(0, Math.min(attViewerIndex, items.length - 1));
+      attViewerZoomed = false;
+      const item = items[attViewerIndex];
+      const prevItem = attViewerIndex > 0 ? items[attViewerIndex - 1] : null;
+      const nextItem = attViewerIndex < items.length - 1 ? items[attViewerIndex + 1] : null;
+      const token = ++attViewerToken;
+
+      document.getElementById('att-viewer-title').textContent = item.name || '附件';
+      const ext = (fileExtension(item.name) || (item.kind === 'image' ? 'IMAGE' : 'FILE')).toUpperCase();
+      const parts = [`${attViewerIndex + 1} / ${items.length}`, ext];
+      const sizeStr = formatBytes(item.size);
+      if (sizeStr) parts.push(sizeStr);
+      let statusPill = '';
+      if (attViewerSource === 'composer') {
+        if (item.status === 'ready') statusPill = '<span class="att-viewer-status-pill ready">已上傳</span>';
+        else if (item.status === 'uploading') statusPill = '<span class="att-viewer-status-pill uploading">上傳中</span>';
+        else if (item.status === 'error') statusPill = '<span class="att-viewer-status-pill error">上傳失敗</span>';
+      }
+      document.getElementById('att-viewer-meta').innerHTML = `<span>${escapeHtml(parts.join(' · '))}</span>${statusPill}`;
+
+      const retryBtn = document.getElementById('att-viewer-retry');
+      retryBtn.hidden = !(attViewerSource === 'composer' && item.status === 'error' && item.file);
+
+      const openLink = document.getElementById('att-viewer-open');
+      const dl = attachmentDownloadUrl(item);
+      openLink.hidden = !dl;
+      if (dl) openLink.setAttribute('href', dl);
+      else openLink.removeAttribute('href');
+
+      const removeBtn = document.getElementById('att-viewer-remove');
+      removeBtn.hidden = attViewerSource !== 'composer';
+
+      const banner = document.getElementById('att-viewer-banner');
+      if (attViewerSource === 'composer' && item.status === 'error') {
+        banner.hidden = false;
+        banner.className = 'att-viewer-banner error';
+        banner.textContent = `上傳失敗：${item.error || '未知錯誤'}`;
+      } else if (attViewerSource === 'composer' && item.status === 'uploading') {
+        banner.hidden = false;
+        banner.className = 'att-viewer-banner uploading';
+        banner.textContent = '正在上傳至主機，你可以先滑動確認其他附件…';
+      } else {
+        banner.hidden = true;
+        banner.className = 'att-viewer-banner';
+        banner.textContent = '';
+      }
+
+      const prevBtn = document.getElementById('att-viewer-prev');
+      const nextBtn = document.getElementById('att-viewer-next');
+      const multi = items.length > 1;
+      prevBtn.hidden = !multi;
+      nextBtn.hidden = !multi;
+      prevBtn.disabled = !prevItem;
+      nextBtn.disabled = !nextItem;
+
+      pauseAttViewerMedia();
+      const track = document.getElementById('att-viewer-track');
+      track.classList.remove('is-animating');
+      track.style.transform = 'translate3d(-33.333333%, 0, 0)';
+      const currSlide = document.getElementById('att-viewer-curr-slide');
+      currSlide.style.transform = '';
+      currSlide.style.opacity = '';
+      document.getElementById('att-viewer-backdrop').style.opacity = '';
+      document.getElementById('att-viewer').classList.remove('dragging-y');
+
+      document.getElementById('att-viewer-prev-slide').innerHTML = renderAttSlideHtml(prevItem, { active: false, token });
+      currSlide.innerHTML = renderAttSlideHtml(item, { active: true, token });
+      document.getElementById('att-viewer-next-slide').innerHTML = renderAttSlideHtml(nextItem, { active: false, token });
+      renderAttViewerRail(items);
+
+      document.getElementById('att-viewer-live').textContent =
+        `第 ${attViewerIndex + 1} 個，共 ${items.length} 個：${item.name || '附件'}`;
+      if (attachmentPreviewKind(item) === 'text') hydrateActiveTextSlide(item, token);
+    }
+    function syncAttViewerFromComposer() {
+      if (!attViewerOpen || attViewerSource !== 'composer') return;
+      if (!attachments.length) {
+        closeAttViewer({ restoreFocus: true });
+        return;
+      }
+      if (attViewerIndex >= attachments.length) attViewerIndex = attachments.length - 1;
+      renderAttViewer();
+    }
+    function openComposerAttachmentPreview(key) {
+      const idx = attachments.findIndex(item => item.key === key);
+      if (idx < 0) return;
+      attViewerSource = 'composer';
+      attViewerItems = [];
+      attViewerIndex = idx;
+      showAttViewer();
+    }
+    function openSentAttachmentPreview(items, index) {
+      if (!Array.isArray(items) || !items.length) return;
+      attViewerSource = 'sent';
+      attViewerItems = items;
+      attViewerIndex = Math.max(0, Math.min(Number(index) || 0, items.length - 1));
+      showAttViewer();
+    }
+    function showAttViewer() {
+      attViewerReturnFocus = document.activeElement || null;
+      attViewerOpen = true;
+      clearTimeout(attViewerSwipeTimer);
+      document.getElementById('att-viewer').hidden = false;
+      renderAttViewer();
+      requestAnimationFrame(() => {
+        const stage = document.getElementById('att-viewer-stage');
+        if (stage && typeof stage.focus === 'function') stage.focus({ preventScroll: true });
+      });
+    }
+    function closeAttViewer({ restoreFocus = true } = {}) {
+      if (!attViewerOpen) return;
+      attViewerOpen = false;
+      attViewerToken += 1;
+      attViewerZoomed = false;
+      clearTimeout(attViewerSwipeTimer);
+      pauseAttViewerMedia();
+      document.getElementById('att-viewer').hidden = true;
+      document.getElementById('att-viewer-prev-slide').innerHTML = '';
+      document.getElementById('att-viewer-curr-slide').innerHTML = '';
+      document.getElementById('att-viewer-next-slide').innerHTML = '';
+      document.getElementById('att-viewer-rail').innerHTML = '';
+      attViewerItems = [];
+      attViewerSource = '';
+      const target = attViewerReturnFocus;
+      attViewerReturnFocus = null;
+      if (restoreFocus && target && typeof target.focus === 'function') {
+        requestAnimationFrame(() => target.focus());
+      }
+    }
+    function stepAttViewer(delta, { animate = true } = {}) {
+      const items = attViewerCurrentItems();
+      const targetIndex = attViewerIndex + delta;
+      if (!attViewerOpen || targetIndex < 0 || targetIndex >= items.length) return false;
+      clearTimeout(attViewerSwipeTimer);
+      const track = document.getElementById('att-viewer-track');
+      const canAnimate = animate && !prefersReducedMotion() && typeof track.getBoundingClientRect === 'function';
+      if (!canAnimate) {
+        attViewerIndex = targetIndex;
+        renderAttViewer();
+        return true;
+      }
+      track.classList.add('is-animating');
+      track.style.transform = delta > 0 ? 'translate3d(-66.666667%, 0, 0)' : 'translate3d(0%, 0, 0)';
+      attViewerSwipeTimer = setTimeout(() => {
+        attViewerIndex = targetIndex;
+        renderAttViewer();
+      }, 230);
+      return true;
+    }
+    function jumpAttViewer(index) {
+      const items = attViewerCurrentItems();
+      if (!attViewerOpen || index < 0 || index >= items.length || index === attViewerIndex) return;
+      clearTimeout(attViewerSwipeTimer);
+      attViewerIndex = index;
+      renderAttViewer();
     }
     function readerHashFor(agent, role, index) {
       return READER_PREFIX + [agent.host || '', agent.pane, agent.pid, role, index]
@@ -7255,6 +8295,7 @@
       sheetTasksDoneOpen = (normalizeTasks(agent?.tasks)?.total || 0) <= 6;
       sheetQuestions = [];
       renderSheetQuestions();
+      sheetComposerDirty = false;
       applyDraftToComposer(agent, local);
       setRetryMessage('');
       fillSheet(agent, { refreshPreview: true });
@@ -7274,8 +8315,11 @@
       try {
         const server = await fetchServerDraft(agent);
         if (token !== sheetDraftToken || !sheetOpen || selectedKey !== key) return;
+        if (sheetComposerDirty || attachments.some(item => item.status === 'uploading' || item.status === 'error')) {
+          return;
+        }
         const merged = newerDraft(local, server);
-        if (!draftEqual(merged, local)) applyDraftToComposer(agent, merged);
+        if (!draftEqual(merged, local)) applyDraftToComposer(agent, merged, { preserveActive: true });
         saveReplyDraft(key, merged);
         if ((merged.updated_at || 0) > (server.updated_at || 0)) scheduleDraftSync(key);
       } catch (_) { /* Keep the local draft when the hub is briefly unreachable. */ }
@@ -7931,6 +8975,12 @@
       fillSheet(agent);
     });
     document.addEventListener('keydown', (event) => {
+      if (attViewerOpen) {
+        if (event.key === 'Escape') { event.preventDefault(); closeAttViewer(); return; }
+        if (event.key === 'ArrowLeft') { event.preventDefault(); stepAttViewer(-1, { animate: false }); return; }
+        if (event.key === 'ArrowRight') { event.preventDefault(); stepAttViewer(1, { animate: false }); return; }
+        return;
+      }
       if (event.key !== 'Escape') return;
       if (workOpen) closeWork();
       else if (infoOpen) closeInfo({ focusToggle: true });
@@ -8144,6 +9194,25 @@
         markClippedPreviews();
         return;
       }
+      const sentLink = event.target.closest('a.sent-attachment[data-sent-index]');
+      if (sentLink && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        const group = sentLink.closest('.sent-attachments');
+        const links = group && typeof group.querySelectorAll === 'function'
+          ? Array.from(group.querySelectorAll('a.sent-attachment[data-sent-index]'))
+          : [sentLink];
+        const items = links.map(el => ({
+          id: el.dataset?.sentId || '',
+          name: el.dataset?.sentName || el.getAttribute?.('title') || '附件',
+          kind: el.dataset?.sentKind === 'image' ? 'image' : 'file',
+          url: el.getAttribute?.('href') || '',
+          status: 'ready',
+        })).filter(item => item.url);
+        if (items.length) {
+          event.preventDefault();
+          openSentAttachmentPreview(items, Number(sentLink.dataset?.sentIndex) || 0);
+          return;
+        }
+      }
       if (event.target.closest('a[href]')) return;
       const picked = typeof window.getSelection === 'function' ? String(window.getSelection()) : '';
       if (picked.trim()) return;
@@ -8193,6 +9262,7 @@
     document.getElementById('reader-back').addEventListener('click', closeReader);
     document.getElementById('reader-copy').addEventListener('click', copyReaderText);
     document.getElementById('sheet-text').addEventListener('input', () => {
+      sheetComposerDirty = true;
       saveCurrentReplyDraft();
       if (readerOpen) refreshReaderReplyTrigger();
     });
@@ -8236,9 +9306,185 @@
       fileInput.value = '';
     });
     document.getElementById('sheet-attachments').addEventListener('click', (event) => {
-      if (!event.target.closest('[data-remove]')) return;
       const chip = event.target.closest('.attachment[data-key]');
-      if (chip) removeAttachment(chip.dataset.key);
+      if (!chip) return;
+      if (event.target.closest('[data-remove]')) {
+        removeAttachment(chip.dataset.key);
+        return;
+      }
+      openComposerAttachmentPreview(chip.dataset.key);
+    });
+    document.getElementById('att-viewer-close').addEventListener('click', () => closeAttViewer());
+    document.getElementById('att-viewer-backdrop').addEventListener('click', () => closeAttViewer());
+    document.getElementById('att-viewer-prev').addEventListener('click', () => stepAttViewer(-1));
+    document.getElementById('att-viewer-next').addEventListener('click', () => stepAttViewer(1));
+    document.getElementById('att-viewer-retry').addEventListener('click', () => {
+      const item = attViewerCurrentItems()[attViewerIndex];
+      if (item && attViewerSource === 'composer') retryAttachment(item.key);
+    });
+    document.getElementById('att-viewer-remove').addEventListener('click', () => {
+      const item = attViewerCurrentItems()[attViewerIndex];
+      if (item && attViewerSource === 'composer') removeAttachment(item.key);
+    });
+    document.getElementById('att-viewer-rail').addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-rail-index]');
+      if (btn) jumpAttViewer(Number(btn.dataset.railIndex));
+    });
+    const attStage = document.getElementById('att-viewer-stage');
+    const attActivePointers = new Set();
+    let attDrag = null;
+    function rubberBandOffset(overshoot, dim, c = 0.42) {
+      return (overshoot * dim * c) / (dim + c * Math.abs(overshoot));
+    }
+    function resetAttDrag() {
+      if (attDrag && attDrag.captured && attStage.releasePointerCapture) {
+        try { attStage.releasePointerCapture(attDrag.id); } catch (_) {}
+      }
+      attDrag = null;
+      document.getElementById('att-viewer').classList.remove('dragging-y');
+    }
+    attStage.addEventListener('click', (event) => {
+      const img = event.target?.closest?.('img[data-zoomable]');
+      if (!img) return;
+      if (attDrag && attDrag.moved) return;
+      attViewerZoomed = !attViewerZoomed;
+      img.classList.toggle('zoomed', attViewerZoomed);
+    });
+    attStage.addEventListener('pointerdown', (event) => {
+      if (!attViewerOpen) return;
+      if (event.button && event.button !== 0) return;
+      if (event.target?.closest?.('button, a, iframe')) return;
+      const videoEl = event.target?.closest?.('video');
+      if (videoEl && typeof videoEl.getBoundingClientRect === 'function') {
+        const rect = videoEl.getBoundingClientRect();
+        if (rect.bottom - event.clientY < 60) return; // keep native video scrubber/controls untouched
+      }
+      attActivePointers.add(event.pointerId);
+      if (attActivePointers.size > 1 || attViewerZoomed) {
+        if (attDrag) {
+          resetAttDrag();
+          renderAttViewer();
+        }
+        return;
+      }
+      clearTimeout(attViewerSwipeTimer);
+      const inScrollable = Boolean(event.target?.closest?.('.att-preview-code'));
+      attDrag = {
+        id: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        lastX: event.clientX,
+        lastY: event.clientY,
+        lastT: performance.now(),
+        vx: 0,
+        vy: 0,
+        axis: '',
+        moved: false,
+        captured: false,
+        inScrollable,
+      };
+    });
+    attStage.addEventListener('pointermove', (event) => {
+      if (!attDrag || event.pointerId !== attDrag.id) return;
+      if (attActivePointers.size > 1) {
+        resetAttDrag();
+        return;
+      }
+      const dx = event.clientX - attDrag.startX;
+      const dy = event.clientY - attDrag.startY;
+      const now = performance.now();
+      const dt = Math.max(1, now - attDrag.lastT);
+      attDrag.vx = (event.clientX - attDrag.lastX) / dt;
+      attDrag.vy = (event.clientY - attDrag.lastY) / dt;
+      attDrag.lastX = event.clientX;
+      attDrag.lastY = event.clientY;
+      attDrag.lastT = now;
+
+      if (!attDrag.axis) {
+        if (Math.hypot(dx, dy) < 10) return;
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          attDrag.axis = 'x';
+        } else if (!attDrag.inScrollable && dy > 0) {
+          attDrag.axis = 'y';
+          document.getElementById('att-viewer').classList.add('dragging-y');
+        } else {
+          resetAttDrag();
+          return;
+        }
+        attDrag.moved = true;
+        if (attStage.setPointerCapture) {
+          try {
+            attStage.setPointerCapture(event.pointerId);
+            attDrag.captured = true;
+          } catch (_) {}
+        }
+      }
+
+      const items = attViewerCurrentItems();
+      const stageW = Math.max(280, attStage.clientWidth || window.innerWidth || 360);
+      if (attDrag.axis === 'x') {
+        const atStart = attViewerIndex <= 0 && dx > 0;
+        const atEnd = attViewerIndex >= items.length - 1 && dx < 0;
+        const applied = (atStart || atEnd) ? rubberBandOffset(dx, stageW) : dx;
+        const track = document.getElementById('att-viewer-track');
+        track.classList.remove('is-animating');
+        track.style.transform = `translate3d(calc(-33.333333% + ${applied}px), 0, 0)`;
+      } else if (attDrag.axis === 'y') {
+        const clamped = Math.max(0, dy);
+        const scale = Math.max(0.84, 1 - clamped / 1200);
+        const curr = document.getElementById('att-viewer-curr-slide');
+        curr.style.transform = `translate3d(0, ${clamped}px, 0) scale(${scale})`;
+        document.getElementById('att-viewer-backdrop').style.opacity = String(Math.max(0.2, 1 - clamped / 360));
+      }
+    });
+    function finishAttDrag(event) {
+      attActivePointers.delete(event.pointerId);
+      if (!attDrag || event.pointerId !== attDrag.id) return;
+      const drag = attDrag;
+      resetAttDrag();
+      if (!drag.axis) return;
+      const items = attViewerCurrentItems();
+      const stageW = Math.max(280, attStage.clientWidth || window.innerWidth || 360);
+      if (drag.axis === 'x') {
+        const dx = event.clientX - drag.startX;
+        const projected = dx + drag.vx * 180;
+        const canPrev = attViewerIndex > 0;
+        const canNext = attViewerIndex < items.length - 1;
+        if (canNext && (projected < -stageW * 0.22 || drag.vx < -0.35)) {
+          stepAttViewer(1, { animate: true });
+        } else if (canPrev && (projected > stageW * 0.22 || drag.vx > 0.35)) {
+          stepAttViewer(-1, { animate: true });
+        } else {
+          const track = document.getElementById('att-viewer-track');
+          track.classList.add('is-animating');
+          track.style.transform = 'translate3d(-33.333333%, 0, 0)';
+        }
+      } else if (drag.axis === 'y') {
+        const dy = Math.max(0, event.clientY - drag.startY);
+        if (dy > 96 || drag.vy > 0.45) {
+          closeAttViewer();
+        } else {
+          const curr = document.getElementById('att-viewer-curr-slide');
+          curr.classList.add('is-dismissing');
+          curr.style.transform = '';
+          document.getElementById('att-viewer-backdrop').style.opacity = '';
+          attViewerSwipeTimer = setTimeout(() => curr.classList.remove('is-dismissing'), 210);
+        }
+      }
+    }
+    attStage.addEventListener('pointerup', finishAttDrag);
+    attStage.addEventListener('pointercancel', (event) => {
+      attActivePointers.delete(event.pointerId);
+      if (!attDrag || event.pointerId !== attDrag.id) return;
+      resetAttDrag();
+      renderAttViewer();
+    });
+    attStage.addEventListener('lostpointercapture', (event) => {
+      attActivePointers.delete(event.pointerId);
+      if (!attDrag || event.pointerId !== attDrag.id) return;
+      attDrag.captured = false;
+      resetAttDrag();
+      renderAttViewer();
     });
     const sheetForm = document.getElementById('sheet-form');
     sheetForm.addEventListener('dragenter', (event) => {
