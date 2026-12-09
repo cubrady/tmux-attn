@@ -465,82 +465,240 @@
       border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
       background: color-mix(in srgb, var(--danger) 12%, var(--card));
     }
+    .topbar-live {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      margin-top: 6px;
+    }
     .meta {
+      order: 2;
       color: var(--muted);
-      font-size: 0.75rem;
+      font-size: 0.72rem;
       font-variant-numeric: tabular-nums;
-      margin-bottom: 8px;
+      margin-bottom: 0;
     }
     .summary {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 1px;
-      background: var(--line);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      overflow: hidden;
+      order: 1;
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      background: transparent;
+      border: 0;
+      border-radius: 0;
+      overflow: visible;
     }
     .stat {
       appearance: none;
-      display: block;
-      width: 100%;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      width: auto;
       margin: 0;
-      border: 0;
+      border: 1px solid var(--line);
+      border-radius: 999px;
       background: var(--card);
-      padding: 10px 8px 9px;
-      text-align: center;
+      padding: 3px 10px;
+      text-align: left;
       color: inherit;
       font: inherit;
       cursor: pointer;
-      min-height: 3.35rem;
+      min-height: 28px;
+      transition: background 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease), opacity 140ms var(--ease);
     }
     .stat:disabled {
       opacity: 0.42;
+      background: transparent;
+      border-color: color-mix(in srgb, var(--line) 70%, transparent);
       cursor: default;
+    }
+    .stat[data-group="wait"]:not(:disabled) {
+      border-color: color-mix(in srgb, var(--wait) 45%, var(--line));
+      background: color-mix(in srgb, var(--wait) 12%, var(--card));
+      color: var(--wait);
+    }
+    .stat[data-group="review"]:not(:disabled) {
+      border-color: color-mix(in srgb, var(--review) 40%, var(--line));
+      background: color-mix(in srgb, var(--review) 10%, var(--card));
+      color: var(--review);
+    }
+    .stat[data-group="running"]:not(:disabled) {
+      border-color: color-mix(in srgb, var(--running) 40%, var(--line));
+      background: color-mix(in srgb, var(--running) 10%, var(--card));
+      color: var(--running);
     }
     .stat:focus-visible {
       outline: 2px solid var(--accent);
-      outline-offset: -2px;
+      outline-offset: 2px;
       z-index: 1;
       position: relative;
     }
     .stat.active {
-      background: color-mix(in srgb, var(--accent) 12%, var(--card));
+      background: color-mix(in srgb, var(--accent) 16%, var(--card));
+      border-color: var(--accent);
+      color: var(--fg);
     }
     .stat .n {
       font-family: var(--mono);
-      font-size: clamp(0.98rem, 4.2vw, 1.25rem);
-      font-weight: 600;
+      font-size: 0.8rem;
+      font-weight: 650;
       font-variant-numeric: tabular-nums;
-      letter-spacing: -0.04em;
+      letter-spacing: -0.02em;
       line-height: 1.1;
       white-space: nowrap;
     }
     .stat .l {
-      margin-top: 3px;
-      min-height: 1.25em;
+      margin-top: 0;
+      min-height: 0;
       font-size: 0.75rem;
       font-weight: 600;
-      letter-spacing: 0.02em;
+      letter-spacing: 0.01em;
       color: var(--muted);
+    }
+    .stat:not(:disabled) .l {
+      color: color-mix(in srgb, currentColor 76%, var(--fg));
     }
     .summary-later {
-      grid-column: 1 / -1;
+      display: inline-flex;
+      justify-content: center;
+      align-items: center;
+      gap: 4px;
+      min-height: 28px;
+      padding: 3px 9px;
+      border: 1px dashed var(--line);
+      border-radius: 999px;
+      background: transparent;
+      color: var(--muted);
+      font: 600 0.72rem var(--font);
+      cursor: pointer;
+      transition: color 140ms var(--ease), border-color 140ms var(--ease), background 140ms var(--ease);
+    }
+    .summary-later:hover { color: var(--fg); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
+    .summary-later:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .summary-later .count { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .overview-band {
       display: flex;
-      justify-content: flex-end;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+      min-width: 0;
+    }
+    .filter-toolbar {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .filter-bar-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 8px;
+    }
+    .filter-bar-row[hidden], .filter-drawer[hidden], .filter-active-chips[hidden], .filter-alerts[hidden] { display: none; }
+    .filter-toggle {
+      appearance: none;
+      display: inline-flex;
       align-items: center;
       gap: 5px;
-      min-height: 24px;
-      padding: 2px 10px;
-      border: 0;
-      background: var(--card);
+      padding: 4px 9px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--bg-elevated);
       color: var(--muted);
-      font: 600 0.68rem var(--font);
+      font: 600 0.72rem/1.2 var(--font);
+      cursor: pointer;
+      transition: color 140ms var(--ease), border-color 140ms var(--ease), background 140ms var(--ease);
+    }
+    .filter-toggle:hover, .filter-toggle:focus-visible {
+      color: var(--fg);
+      border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+    }
+    .filter-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .filter-toggle[aria-expanded="true"] {
+      color: var(--fg);
+      background: var(--card);
+      border-color: var(--accent);
+    }
+    .filter-toggle-icon {
+      width: 12px;
+      height: 12px;
+      flex: 0 0 auto;
+      opacity: 0.8;
+    }
+    .filter-toggle-summary {
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-weight: 500;
+      opacity: 0.82;
+    }
+    .filter-toggle-summary:empty { display: none; }
+    .filter-chev {
+      font-size: 0.68rem;
+      opacity: 0.75;
+    }
+    .filter-active-chips, .filter-alerts {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+    }
+    .filter-chip {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--line));
+      background: color-mix(in srgb, var(--accent) 12%, var(--card));
+      color: var(--fg);
+      font: 600 0.68rem/1.2 var(--mono);
       cursor: pointer;
     }
-    .summary-later:hover { color: var(--fg); background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
-    .summary-later:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    .summary-later .count { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .filter-chip:hover, .filter-chip:focus-visible {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 20%, var(--card));
+    }
+    .filter-clear-all {
+      appearance: none;
+      padding: 3px 7px;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font: 600 0.68rem/1.2 var(--font);
+      cursor: pointer;
+    }
+    .filter-clear-all:hover { color: var(--fg); }
+    .filter-alert-pill {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--danger) 48%, var(--line));
+      background: color-mix(in srgb, var(--danger) 12%, var(--card));
+      color: var(--danger);
+      font: 600 0.68rem/1.2 var(--mono);
+      cursor: pointer;
+    }
+    .filter-alert-pill:hover, .filter-alert-pill:focus-visible {
+      border-color: var(--danger);
+    }
+    .filter-drawer {
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--card);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .filter-drawer .hosts { margin-top: 0; }
+    .filter-drawer .filter-bar { margin-top: 0; }
     .hosts {
       display: flex;
       flex-wrap: wrap;
@@ -685,14 +843,195 @@
       text-align: left;
       cursor: pointer;
     }
-    .project-filters[hidden], .other-project-wait[hidden], .agent-usage[hidden], .usage-panel[hidden] { display: none; }
+    .project-filters[hidden], .other-project-wait[hidden], .agent-usage[hidden], .usage-panel[hidden], .usage-ribbon[hidden] { display: none; }
     .agent-usage:not([hidden]) {
-      display: contents;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
     }
     .usage-bar-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 24px;
+    }
+    .usage-ribbon-meta {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 8px;
+      min-width: 0;
+    }
+    .usage-ribbon-title {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: color-mix(in srgb, var(--fg) 82%, var(--muted));
+      white-space: nowrap;
+    }
+    .usage-ribbon-age {
+      font-size: 0.68rem;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .usage-bar-actions {
       display: inline-flex;
       align-items: center;
+      gap: 6px;
       margin-left: auto;
+      flex: 0 0 auto;
+    }
+    .usage-ribbon {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+      gap: 8px;
+    }
+    .usage-compact-card {
+      appearance: none;
+      text-align: left;
+      font: inherit;
+      color: inherit;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--card);
+      box-shadow: var(--shadow-rest);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      cursor: pointer;
+      min-width: 0;
+      transition: border-color 140ms var(--ease), background 140ms var(--ease), transform 140ms var(--ease);
+    }
+    .usage-compact-card.tone-warn {
+      border-color: color-mix(in srgb, var(--wait) 42%, var(--line));
+      background: color-mix(in srgb, var(--wait) 5%, var(--card));
+    }
+    .usage-compact-card.tone-danger {
+      border-color: color-mix(in srgb, var(--danger) 42%, var(--line));
+      background: color-mix(in srgb, var(--danger) 5%, var(--card));
+    }
+    .usage-compact-card:hover {
+      border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+    }
+    .usage-compact-card:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .usage-compact-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+    .usage-compact-id {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .usage-compact-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .usage-compact-badge {
+      font-family: var(--mono);
+      font-size: 0.65rem;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--line);
+      color: var(--muted);
+      flex: 0 0 auto;
+    }
+    .usage-compact-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .usage-compact-row {
+      display: grid;
+      grid-template-columns: minmax(1.8rem, max-content) minmax(2.5rem, 1fr) auto;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      min-width: 0;
+    }
+    .usage-compact-tag {
+      font-size: 0.68rem;
+      font-weight: 600;
+      color: var(--muted);
+      max-width: 4.8rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .usage-compact-stat {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 4px;
+      font-size: 0.72rem;
+      white-space: nowrap;
+    }
+    .usage-compact-stat .usage-win-pct {
+      font-size: 0.74rem;
+      font-weight: 700;
+    }
+    .usage-compact-stat .usage-win-reset {
+      font-size: 0.66rem;
+    }
+    .usage-bar.compact {
+      height: 5px;
+    }
+    .usage-compact-pace {
+      font-size: 0.68rem;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--wait);
+      line-height: 1.25;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .usage-compact-exhausted {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: color-mix(in srgb, var(--danger) 12%, transparent);
+      color: var(--danger);
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      min-width: 0;
+    }
+    .usage-exhausted-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .usage-exhausted-reset {
+      flex: 0 0 auto;
+      font-weight: 500;
+      opacity: 0.92;
+    }
+    .skel-usage-ribbon {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+      gap: 8px;
+    }
+    .skel-usage-card {
+      height: 3.9rem;
+      border-radius: var(--radius);
     }
     .usage-toggle {
       appearance: none;
@@ -758,9 +1097,9 @@
       opacity: 0.75;
     }
     .usage-panel {
-      flex: 0 0 100%;
+      flex: 0 0 auto;
       width: 100%;
-      margin-top: 4px;
+      margin-top: 0;
       padding: 10px 12px;
       border: 1px solid var(--line);
       border-radius: var(--radius);
@@ -881,7 +1220,7 @@
     }
     .usage-meter-row {
       display: grid;
-      grid-template-columns: 2.2rem 1fr auto;
+      grid-template-columns: minmax(2.2rem, auto) minmax(3rem, 1fr) auto;
       align-items: center;
       gap: 7px;
       font-family: var(--mono);
@@ -892,7 +1231,14 @@
       font-weight: 600;
       color: var(--muted);
     }
+    .usage-meter-row > .usage-win-tag {
+      max-width: 5.5rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .usage-bar {
+      display: block;
       position: relative;
       height: 7px;
       border-radius: 999px;
@@ -900,6 +1246,7 @@
       overflow: hidden;
     }
     .usage-bar-fill {
+      display: block;
       height: 100%;
       border-radius: 999px;
       background: var(--accent);
@@ -2976,26 +3323,22 @@
       margin-bottom: 12px;
     }
     .skel-summary {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 1px;
-      background: var(--line);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      overflow: hidden;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
     }
     .skel-stat {
       background: var(--card);
-      padding: 10px 8px;
-      display: flex;
-      flex-direction: column;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 4px 10px;
+      display: inline-flex;
       align-items: center;
-      gap: 6px;
-      min-height: 3.35rem;
-      justify-content: center;
+      gap: 5px;
+      min-height: 28px;
     }
-    .skel-stat .skel-n { height: 1.15rem; width: 3rem; }
-    .skel-stat .skel-l { height: 0.68rem; width: 2.2rem; }
+    .skel-stat .skel-n { height: 0.85rem; width: 2.2rem; }
+    .skel-stat .skel-l { height: 0.7rem; width: 2rem; }
     .skel-hosts {
       display: flex;
       flex-wrap: wrap;
@@ -3063,7 +3406,7 @@
       }
       .section {
         margin: 20px 0 6px;
-        scroll-margin-top: 8.5rem;
+        scroll-margin-top: 5.5rem;
       }
       .section:first-child {
         margin-top: 4px;
@@ -3178,8 +3521,35 @@
       }
       .brand, .brand-actions, .topbar-live { display: contents; }
       .brand > h1, .meta { display: none; }
-      .summary { order: 1; flex: 1 1 0; min-width: 0; grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-radius: 8px; }
-      .stat { display: flex; align-items: center; justify-content: center; min-height: 40px; padding: 4px 2px; }
+      .summary {
+        order: 1;
+        flex: 1 1 0;
+        min-width: 0;
+        display: grid;
+        grid-template-columns: none;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
+        gap: 1px;
+        background: var(--line);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .stat {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        min-height: 40px;
+        padding: 4px 2px;
+        border: 0;
+        border-radius: 0;
+        background: var(--card);
+      }
+      .stat:disabled {
+        background: var(--card);
+        border: 0;
+      }
       .stat .n { font-size: 0.9375rem; }
       .stat .l, .later-word {
         position: absolute;
@@ -3192,7 +3562,16 @@
         white-space: nowrap;
       }
       .stat { position: relative; }
-      .summary-later { grid-column: auto; min-height: 40px; padding: 4px 6px; justify-content: center; font-size: 0.75rem; }
+      .summary-later {
+        grid-column: auto;
+        min-height: 40px;
+        padding: 4px 6px;
+        justify-content: center;
+        font-size: 0.75rem;
+        border: 0;
+        border-radius: 0;
+        background: var(--card);
+      }
       .live { order: 2; }
       .live[data-state="loading"], .live[data-state="live"], .live[data-state="updating"] { font-size: 0; gap: 0; padding: 7px; max-width: none; }
       .live[data-state="offline"], .live[data-state="stale"] { order: 4; flex: 1 0 100%; justify-content: center; max-width: none; }
@@ -3274,23 +3653,42 @@
         white-space: nowrap;
       }
       body.sheet-open .brand-actions > .work-open { display: none; }
-      /* Filters: one swipeable row each instead of wrapping into four. */
+      /* Quota ribbon on phones: single swipeable row so session cards stay above the fold. */
+      .overview-band { margin-top: 8px; gap: 6px; }
+      .usage-ribbon, .skel-usage-ribbon {
+        display: flex;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scroll-snap-type: x proximity;
+        gap: 8px;
+        margin: 0 -12px;
+        padding: 1px 12px 3px;
+        scrollbar-width: none;
+        overscroll-behavior-x: contain;
+      }
+      .usage-ribbon::-webkit-scrollbar, .skel-usage-ribbon::-webkit-scrollbar { display: none; }
+      .usage-compact-card, .skel-usage-card {
+        flex: 0 0 min(78vw, 17rem);
+        scroll-snap-align: start;
+      }
+      .usage-ribbon-age { display: none; }
+      /* Filters: one swipeable row each inside the drawer instead of wrapping into four. */
       .hosts {
         flex-wrap: nowrap;
         overflow-x: auto;
-        margin: 5px -12px 0;
-        padding: 3px 12px;
+        margin: 0 -10px;
+        padding: 3px 10px;
         scrollbar-width: none;
         overscroll-behavior-x: contain;
       }
       .hosts::-webkit-scrollbar, .project-filters::-webkit-scrollbar { display: none; }
       .host-pill { flex: 0 0 auto; padding: 6px 10px; font-size: 0.75rem; }
       .host-pill.empty:not(.active):not(.bad) { display: none; }
-      .filter-bar { flex-wrap: wrap; gap: 6px 8px; margin-top: 8px; }
+      .filter-bar { flex-wrap: wrap; gap: 6px 8px; margin-top: 4px; }
       .project-filters { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding: 3px 2px; margin: -3px -2px; scrollbar-width: none; overscroll-behavior-x: contain; }
       .project-filter-label, .project-filter { flex: 0 0 auto; white-space: nowrap; }
       .project-filter { padding: 6px 10px; font-size: 0.75rem; }
-      .usage-toggle { padding: 6px 8px; }
+      .usage-toggle { padding: 5px 8px; }
       /* "usage unavailable / retry" is a notice, not a control: give it its own quiet row. */
       .usage-bar-head:has(> .usage-panel-title) { flex: 0 0 100%; justify-content: space-between; margin-left: 0; font-size: 0.75rem; }
       .usage-bar-head > .usage-panel-title { color: var(--muted); font-size: 0.75rem; font-weight: 500; }
@@ -3366,7 +3764,6 @@
       background: color-mix(in srgb, currentColor 11%, transparent);
     }
     .section[data-group="wait"] { color: var(--wait); }
-    .summary { border-radius: var(--r-lg); }
   </style>
 </head>
 <body class="is-loading">
@@ -3447,14 +3844,6 @@
       </div>
       <div class="refresh-bar" id="refresh-bar" hidden aria-hidden="true"></div>
       </div>
-      <div class="live-content">
-        <div class="hosts" id="hosts"></div>
-        <div class="filter-bar">
-          <div class="project-filters" id="project-filters" role="group" aria-label="依專案篩選" hidden></div>
-          <div class="agent-usage" id="agent-usage" role="region" aria-label="Coding agent 用量" hidden></div>
-        </div>
-        <div aria-live="polite"><button type="button" class="other-project-wait" id="other-project-wait" hidden></button></div>
-      </div>
       <div class="skel-page" id="skel-header" aria-hidden="true">
         <div class="skel skel-meta"></div>
         <div class="skel-summary">
@@ -3463,12 +3852,30 @@
           <div class="skel-stat"><div class="skel skel-n"></div><div class="skel skel-l"></div></div>
           <div class="skel-stat"><div class="skel skel-n"></div><div class="skel skel-l"></div></div>
         </div>
-        <div class="skel-hosts">
-          <div class="skel skel-host"></div>
-          <div class="skel skel-host"></div>
-        </div>
       </div>
     </header>
+    <div class="live-content overview-band" id="overview-band">
+      <section class="agent-usage" id="agent-usage" role="region" aria-label="Coding agent 用量" hidden></section>
+      <div class="filter-toolbar" id="filter-toolbar">
+        <div class="filter-bar-row" id="filter-bar-row" hidden>
+          <button type="button" class="filter-toggle" id="filter-toggle" aria-expanded="false" aria-controls="filter-drawer">
+            <svg class="filter-toggle-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.5h12l-4.5 5.2V13l-3-1.4V8.7L2 3.5z"/></svg>
+            <span>篩選</span>
+            <span class="filter-toggle-summary" id="filter-toggle-summary"></span>
+            <span class="filter-chev" id="filter-chev" aria-hidden="true">▾</span>
+          </button>
+          <div class="filter-active-chips" id="filter-active-chips" hidden></div>
+          <div class="filter-alerts" id="filter-alerts" hidden></div>
+        </div>
+        <div class="filter-drawer" id="filter-drawer" hidden>
+          <div class="hosts" id="hosts"></div>
+          <div class="filter-bar">
+            <div class="project-filters" id="project-filters" role="group" aria-label="依專案篩選" hidden></div>
+          </div>
+        </div>
+        <div aria-live="polite"><button type="button" class="other-project-wait" id="other-project-wait" hidden></button></div>
+      </div>
+    </div>
     <div class="update-hint" id="update-hint" hidden></div>
     <div class="live-content">
       <main class="list" id="list"></main>
@@ -4093,6 +4500,8 @@
     let usagePollAttempts = 0;
     let usageReqSeq = 0;
     let projectFilter = readProjectFilter();
+    let filtersExpanded = false;
+    let latestProjectCount = 0;
     const NOTIFY_STORE = 'tmux-attn:notify';
     const FAVICON_CALM_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="tmux Attention"><rect width="32" height="32" rx="8" fill="#0f766e"/><rect x="5" y="5" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="5" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="5" width="10" height="10" rx="2.2" fill="#2a9d8f"/></svg>';
     const FAVICON_BADGE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="tmux Attention — needs attention"><rect width="32" height="32" rx="8" fill="#0f766e"/><rect x="5" y="5" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="5" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="5" width="10" height="10" rx="2.2" fill="#f8fafc"/><circle cx="25" cy="7" r="5.5" fill="#0f766e"/><circle cx="25" cy="7" r="4.2" fill="#ef4444"/></svg>';
@@ -4630,6 +5039,7 @@
         [...refreshPendingHosts].some(name => !hostFilters.size || hostFilters.has(name));
       if (projectFilter && !projects.has(projectFilter) && !pending) setProjectFilter('');
       const row = document.getElementById('project-filters');
+      latestProjectCount = projects.size;
       row.hidden = !projects.size;
       const button = (key, label, count) => `<button type="button" class="project-filter" data-project-filter="${escapeHtml(key)}" aria-pressed="${projectFilter === key}">${escapeHtml(label)}<span class="count">${count}</span></button>`;
       const markup = '<span class="project-filter-label" aria-hidden="true">專案</span>' + button('', '全部', tracked.length) +
@@ -4713,6 +5123,101 @@
       const cd = remain <= 0 ? formatResetCountdown(win?.resetsAt) : '';
       return `${label} 剩 ${remain}%${cd ? ` (${escapeHtml(cd)})` : ''}`;
     }
+    function compactItemsForAccount(acc) {
+      const windows = Array.isArray(acc?.windows) ? acc.windows : [];
+      const exhaustedByReset = new Map();
+      const exhaustedOrder = [];
+      const available = [];
+      windows.forEach((win, idx) => {
+        const remainPct = remainingPercentForWindow(win);
+        const tag = String(win?.shortLabel || win?.label || '').trim() || `#${idx + 1}`;
+        const shortReset = formatResetCountdown(win?.resetsAt) || formatLocalResetClock(win?.resetsAt);
+        if (remainPct <= 0) {
+          const groupKey = shortReset || '';
+          let group = exhaustedByReset.get(groupKey);
+          if (!group) {
+            group = { kind: 'exhausted', tags: [], reset: shortReset, count: 0 };
+            exhaustedByReset.set(groupKey, group);
+            exhaustedOrder.push(group);
+          }
+          group.tags.push(tag);
+          group.count += 1;
+        } else {
+          available.push({
+            kind: 'window',
+            win,
+            idx,
+            tag,
+            remainPct,
+            shortReset,
+            tone: usageToneForWindow(win),
+            paceRisk: win?.pace?.willLastToReset === false,
+          });
+        }
+      });
+      const combined = [...exhaustedOrder, ...available];
+      if (combined.length <= 2) return { items: combined, hiddenCount: 0 };
+      const rankedAvailable = [...available].sort((a, b) =>
+        Number(b.paceRisk) - Number(a.paceRisk) || a.remainPct - b.remainPct || a.idx - b.idx
+      );
+      const picked = [...exhaustedOrder, ...rankedAvailable].slice(0, 2);
+      const hiddenWindows = [...exhaustedOrder, ...rankedAvailable].slice(2).reduce(
+        (sum, item) => sum + (item.kind === 'exhausted' ? item.count : 1), 0
+      );
+      return { items: picked, hiddenCount: hiddenWindows };
+    }
+    function renderCompactCardHtml(acc) {
+      const providerName = AGENT_LABELS[acc.provider] || acc.provider || '';
+      const acctLabel = acc.label || acc.account || providerName;
+      const badge = cliBadge(acc.provider, true);
+      const tone = usageToneForAccount(acc);
+      const { items, hiddenCount } = compactItemsForAccount(acc);
+      const badgesHtml = [
+        acc.stale ? '<span class="usage-compact-badge">快取</span>' : '',
+        hiddenCount > 0 ? `<span class="usage-compact-badge" title="還有 ${hiddenCount} 個視窗，點擊查看詳情">+${hiddenCount}</span>` : '',
+      ].join('');
+      const rowsHtml = items.map(item => {
+        if (item.kind === 'exhausted') {
+          const label = item.tags.join('·');
+          return `<div class="usage-compact-exhausted">` +
+            `<span class="usage-exhausted-label">⛔ ${escapeHtml(label)} 已用盡</span>` +
+            (item.reset ? `<span class="usage-exhausted-reset">${escapeHtml(item.reset)}</span>` : '') +
+          `</div>`;
+        }
+        const { win, tag, remainPct, shortReset, tone: wTone, paceRisk } = item;
+        const expectedRemainPct = Number.isFinite(win.pace?.expectedUsedPercent)
+          ? Math.max(0, Math.min(100, 100 - Math.round(win.pace.expectedUsedPercent)))
+          : null;
+        const expectedTick = expectedRemainPct !== null && expectedRemainPct > 0 && expectedRemainPct < 100
+          ? `<span class="usage-bar-expected" style="left:${expectedRemainPct}%"></span>`
+          : '';
+        let paceLine = '';
+        if (paceRisk && items.length === 1) {
+          const eta = Number.isFinite(win.pace?.etaSeconds) && win.pace.etaSeconds > 0
+            ? `預計 ${formatUsageDurationSec(win.pace.etaSeconds)} 後用盡`
+            : (Number.isFinite(win.pace?.deltaPercent) && win.pace.deltaPercent > 0 ? `超前 ${win.pace.deltaPercent}%` : '消耗偏快');
+          paceLine = `<div class="usage-compact-pace">⚡ ${escapeHtml(eta)}</div>`;
+        }
+        return `<div class="usage-compact-row">` +
+          `<span class="usage-compact-tag" title="${escapeHtml(win.label || tag)}">${escapeHtml(tag)}</span>` +
+          `<span class="usage-bar compact" aria-hidden="true">` +
+            `<span class="usage-bar-fill tone-${wTone}" style="width:${remainPct}%"></span>` +
+            expectedTick +
+          `</span>` +
+          `<span class="usage-compact-stat">` +
+            `<span class="usage-win-pct tone-${wTone}">${paceRisk && items.length > 1 ? '⚡' : ''}${remainPct}%</span>` +
+            (shortReset ? `<span class="usage-win-reset">${escapeHtml(shortReset)}</span>` : '') +
+          `</span>` +
+        `</div>` + paceLine;
+      }).join('');
+      return `<button type="button" class="usage-compact-card tone-${tone}" data-usage-toggle data-usage-provider="${escapeHtml(acc.provider)}" data-usage-account="${escapeHtml(acc.account || acc.label)}" aria-label="展開 ${escapeHtml(acctLabel)} 額度詳情">` +
+        `<div class="usage-compact-head">` +
+          `<span class="usage-compact-id">${badge}<span class="usage-compact-name">${escapeHtml(acctLabel)}</span></span>` +
+          badgesHtml +
+        `</div>` +
+        `<div class="usage-compact-rows">${rowsHtml}</div>` +
+      `</button>`;
+    }
     function renderAgentUsage() {
       const box = document.getElementById('agent-usage');
       if (!box) return;
@@ -4737,8 +5242,14 @@
                 `<div class="skel" style="height:4.8rem;border-radius:6px;"></div>` +
               `</div>` +
             `</div>`;
+          } else {
+            skelPanelHtml = `<div class="skel-usage-ribbon" aria-hidden="true">` +
+              `<div class="skel skel-usage-card"></div>` +
+              `<div class="skel skel-usage-card"></div>` +
+              `<div class="skel skel-usage-card"></div>` +
+            `</div>`;
           }
-          const skelMarkup = `<div class="usage-bar-head"><div class="skel skel-usage-toggle" aria-label="載入用量中…"></div></div>${skelPanelHtml}`;
+          const skelMarkup = `<div class="usage-bar-head"><span class="usage-ribbon-title">額度與重置</span><div class="skel skel-usage-toggle" aria-label="載入用量中…"></div></div>${skelPanelHtml}`;
           if (box.innerHTML !== skelMarkup) box.innerHTML = skelMarkup;
           return;
         }
@@ -4757,13 +5268,15 @@
         const hPct = Math.max(16, minRemain);
         return `<span class="usage-mini-col"><span class="usage-mini-fill tone-${tone}" style="height:${hPct}%"></span></span>`;
       }).join('');
-      const toggleHtml = `<button type="button" class="usage-toggle tone-${overallTone}" data-usage-toggle aria-expanded="${usageExpanded ? 'true' : 'false'}" aria-controls="usage-panel">` +
-        `<span class="usage-mini-gauges" aria-hidden="true">${miniColsHtml}</span>` +
-        `<span>用量</span>` +
-        `<span class="usage-chev" aria-hidden="true">${usageExpanded ? '▴' : '▾'}</span>` +
-      `</button>`;
       const ageSec = usageUpdatedAt > 0 ? Math.max(0, Math.floor(Date.now() / 1000) - usageUpdatedAt) : null;
       const ageText = ageSec === null ? '' : (ageSec < 60 ? '剛剛更新' : `${Math.floor(ageSec / 60)} 分鐘前更新`);
+      const toggleHtml = `<button type="button" class="usage-toggle tone-${overallTone}" data-usage-toggle aria-expanded="${usageExpanded ? 'true' : 'false'}" aria-controls="usage-panel">` +
+        `<span class="usage-mini-gauges" aria-hidden="true">${miniColsHtml}</span>` +
+        `<span>${usageExpanded ? '精簡' : '詳情'}</span>` +
+        `<span class="usage-chev" aria-hidden="true">${usageExpanded ? '▴' : '▾'}</span>` +
+      `</button>`;
+      const refreshBtnHtml = `<button type="button" class="usage-refresh" data-usage-refresh${usageRefreshing ? ' disabled' : ''}>${usageRefreshing ? '更新中…' : '重新整理'}</button>`;
+      const ribbonHtml = `<div class="usage-ribbon" id="usage-ribbon"${usageExpanded ? ' hidden' : ''}>${accounts.map(renderCompactCardHtml).join('')}</div>`;
       const cardsHtml = accounts.map(acc => {
         const providerName = AGENT_LABELS[acc.provider] || acc.provider || '';
         const acctLabel = acc.label || acc.account || providerName;
@@ -4816,17 +5329,16 @@
         `</div>`;
       }).join('');
       const panelHtml = `<div class="usage-panel" id="usage-panel"${usageExpanded ? '' : ' hidden'}>` +
-        `<div class="usage-panel-head">` +
-          `<span class="usage-panel-title">剩餘額度與重置時間</span>` +
-          `<span class="usage-panel-actions">` +
-            (ageText ? `<span>${escapeHtml(ageText)}</span>` : '') +
-            `<button type="button" class="usage-refresh" data-usage-refresh${usageRefreshing ? ' disabled' : ''}>${usageRefreshing ? '更新中…' : '重新整理'}</button>` +
-            `<button type="button" class="usage-close" data-usage-close aria-label="收合用量面板" title="收合">收合</button>` +
-          `</span>` +
-        `</div>` +
         `<div class="usage-cards">${cardsHtml}</div>` +
       `</div>`;
-      const nextMarkup = `<div class="usage-bar-head">${toggleHtml}</div>${panelHtml}`;
+      const headHtml = `<div class="usage-bar-head">` +
+        `<span class="usage-ribbon-meta">` +
+          `<span class="usage-ribbon-title">額度與重置</span>` +
+          (ageText ? `<span class="usage-ribbon-age">${escapeHtml(ageText)}</span>` : '') +
+        `</span>` +
+        `<span class="usage-bar-actions">${refreshBtnHtml}${toggleHtml}</span>` +
+      `</div>`;
+      const nextMarkup = `${headHtml}${ribbonHtml}${panelHtml}`;
       if (box.innerHTML !== nextMarkup) box.innerHTML = nextMarkup;
     }
     function renderUsage(data, { persist = true } = {}) {
@@ -7065,6 +7577,7 @@
         );
       }
       document.getElementById('hosts').innerHTML = hostButtons.join('');
+      renderFilterToolbar(hosts, selectedProject);
       renderUpdateHint(hosts, data.version || '');
       const list = document.getElementById('list');
       const empty = document.getElementById('empty');
@@ -7178,6 +7691,79 @@
       const btn = event.target.closest('.stat[data-group]');
       if (!btn || btn.disabled) return;
       jumpToGroup(btn.dataset.group);
+    });
+    function renderFilterToolbar(hosts, selectedProject) {
+      const row = document.getElementById('filter-bar-row');
+      const toggle = document.getElementById('filter-toggle');
+      const summary = document.getElementById('filter-toggle-summary');
+      const chev = document.getElementById('filter-chev');
+      const chipsBox = document.getElementById('filter-active-chips');
+      const alertsBox = document.getElementById('filter-alerts');
+      const drawer = document.getElementById('filter-drawer');
+      const badHosts = (hosts || []).filter(h => !h.pending && !h.ok);
+      const hasControls = (hosts || []).length > 1 || latestProjectCount > 0 || badHosts.length > 0 || hostFilters.size > 0 || !!projectFilter;
+      row.hidden = !hasControls;
+      if (!hasControls) {
+        drawer.hidden = true;
+        return;
+      }
+      toggle.setAttribute('aria-expanded', filtersExpanded ? 'true' : 'false');
+      chev.textContent = filtersExpanded ? '▴' : '▾';
+      drawer.hidden = !filtersExpanded;
+      const parts = [];
+      if (hosts.length > 1) parts.push(`${hosts.length} 主機`);
+      if (latestProjectCount > 0) parts.push(`${latestProjectCount} 專案`);
+      summary.textContent = !hostFilters.size && !projectFilter ? parts.join(' · ') : '';
+      const chips = [];
+      for (const name of hostFilters) {
+        chips.push(`<button type="button" class="filter-chip" data-clear-host="${escapeHtml(name)}" aria-label="移除主機篩選 ${escapeHtml(name)}">${escapeHtml(name)} ×</button>`);
+      }
+      if (projectFilter) {
+        const projLabel = selectedProject || projectFilter;
+        chips.push(`<button type="button" class="filter-chip" data-clear-project="1" aria-label="移除專案篩選 ${escapeHtml(projLabel)}">專案：${escapeHtml(projLabel)} ×</button>`);
+      }
+      if (chips.length > 1) {
+        chips.push(`<button type="button" class="filter-clear-all" data-clear-filters="1">全部清除</button>`);
+      }
+      chipsBox.hidden = !chips.length;
+      chipsBox.innerHTML = chips.join('');
+      const alerts = !filtersExpanded ? badHosts.map(h =>
+        `<button type="button" class="filter-alert-pill" data-open-filters="1" title="${escapeHtml(h.error || h.url || h.source || '')}">⚠ ${escapeHtml(h.name)} ${h.stale ? 'stale' : 'offline'}</button>`
+      ) : [];
+      alertsBox.hidden = !alerts.length;
+      alertsBox.innerHTML = alerts.join('');
+    }
+    document.getElementById('filter-toggle').addEventListener('click', () => {
+      filtersExpanded = !filtersExpanded;
+      if (latestPayload) render(latestPayload);
+      else {
+        document.getElementById('filter-drawer').hidden = !filtersExpanded;
+        document.getElementById('filter-toggle').setAttribute('aria-expanded', filtersExpanded ? 'true' : 'false');
+        document.getElementById('filter-chev').textContent = filtersExpanded ? '▴' : '▾';
+      }
+    });
+    document.getElementById('filter-active-chips').addEventListener('click', (event) => {
+      const hostBtn = event.target.closest('[data-clear-host]');
+      if (hostBtn) {
+        hostFilters.delete(hostBtn.dataset.clearHost);
+        if (latestPayload) render(latestPayload);
+        return;
+      }
+      if (event.target.closest('[data-clear-project]')) {
+        setProjectFilter('');
+        if (latestPayload) render(latestPayload);
+        return;
+      }
+      if (event.target.closest('[data-clear-filters]')) {
+        hostFilters.clear();
+        setProjectFilter('');
+        if (latestPayload) render(latestPayload);
+      }
+    });
+    document.getElementById('filter-alerts').addEventListener('click', (event) => {
+      if (!event.target.closest('[data-open-filters]')) return;
+      filtersExpanded = true;
+      if (latestPayload) render(latestPayload);
     });
     document.getElementById('hosts').addEventListener('click', (event) => {
       const pill = event.target.closest('.host-pill[data-host]');

@@ -5658,7 +5658,7 @@ test('stale retry snapshots hide their countdown and cannot send actions', async
 test('phone layout sticks only the slim status bar while filters scroll away and desktop is untouched', () => {
   const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
   const barStart = html.indexOf('id="topbar"');
-  const barEnd = html.indexOf('id="hosts"', barStart);
+  const barEnd = html.indexOf('</header>', barStart);
   const bar = html.slice(barStart, barEnd);
   for (const id of ['work-open', 'clock', 'more-toggle', 'more-panel', 'font-size-ctrl', 'notify-toggle', 'info-wrap', 'meta', 'summary', 'refresh-bar']) {
     assert.ok(bar.includes(`id="${id}"`), `${id} belongs to the status bar`);
@@ -5878,4 +5878,97 @@ test('running agy cards and sheets render live activity and tasks when preview.a
   // Opening idle sheet hides #sheet-activity.
   ui.open(idleAgy);
   assert.equal(ui.elements.get('sheet-activity').hidden, true);
+});
+
+test('compact quota ribbon renders by default, merges shared exhausted windows, and toggles detail panel', () => {
+  const ui = dashboard();
+  const futureReset = new Date(Date.now() + (4 * 86400 + 22 * 3600) * 1000).toISOString();
+  const botReset = new Date(Date.now() + (1 * 86400 + 23 * 3600) * 1000).toISOString();
+  ui.renderUsage({
+    ok: true,
+    host: 'local',
+    providers: ['codex', 'cursor', 'antigravity'],
+    accounts: [
+      {
+        provider: 'codex',
+        account: 'cutebrady',
+        plan: 'prolite',
+        windows: [{ label: 'Weekly', shortLabel: '週', usedPercent: 91, resetsAt: futureReset, pace: { willLastToReset: false, deltaPercent: 70, etaSeconds: 3 * 3600 + 26 * 60 } }],
+      },
+      {
+        provider: 'cursor',
+        account: 'cutebrady',
+        plan: 'Pro',
+        windows: [
+          { label: 'Monthly', shortLabel: '月', usedPercent: 100, resetsAt: futureReset },
+          { label: 'API', shortLabel: 'API', usedPercent: 100, resetsAt: futureReset },
+          { label: 'Auto', shortLabel: 'Auto', usedPercent: 100, resetsAt: futureReset },
+          { label: 'Bot', shortLabel: 'Bot', usedPercent: 2, resetsAt: botReset },
+        ],
+      },
+      {
+        provider: 'antigravity',
+        account: 'Antigravity',
+        windows: [
+          { label: 'Model A', shortLabel: 'A', usedPercent: 10 },
+          { label: 'Model B', shortLabel: 'B', usedPercent: 80 },
+          { label: 'Model C', shortLabel: 'C', usedPercent: 50 },
+        ],
+      },
+    ],
+  });
+  const box = ui.elements.get('agent-usage');
+  assert.match(box.innerHTML, /id="usage-ribbon">/);
+  assert.match(box.innerHTML, /id="usage-panel" hidden>/);
+  // Shared exhausted reset windows collapse into a single compact danger row while Bot remains visible.
+  assert.match(box.innerHTML, /⛔ 月·API·Auto 已用盡/);
+  assert.match(box.innerHTML, /預計 3h 26m 後用盡/);
+  // Account with >2 windows shows an overflow badge in compact mode.
+  assert.match(box.innerHTML, /\+1<\/span>/);
+
+  // Clicking a compact card or detail toggle swaps to the full detail panel.
+  box.listeners.click({ target: { closest: sel => sel === '[data-usage-toggle]' ? {} : null } });
+  assert.match(box.innerHTML, /id="usage-ribbon" hidden>/);
+  assert.match(box.innerHTML, /id="usage-panel">/);
+  assert.match(box.innerHTML, /精簡/);
+});
+
+test('filter toolbar collapses by default, surfaces offline hosts and active chips, and clears inline', () => {
+  const ui = dashboard();
+  const hosts = [
+    { name: 'Brian-MBP', ok: true },
+    { name: 'brad-cicd-2', ok: false, error: 'timeout' },
+  ];
+  const agents = [
+    filterSession('codex', 'Brian-MBP', 'RUNNING', { project: 'fx' }),
+    filterSession('claude', 'Brian-MBP', 'WAIT', { project: 'agama' }),
+  ];
+  ui.render({ hosts, agents });
+
+  // Collapsed by default, but offline host alert is surfaced immediately.
+  assert.equal(ui.elements.get('filter-bar-row').hidden, false);
+  assert.equal(ui.elements.get('filter-drawer').hidden, true);
+  assert.equal(ui.elements.get('filter-toggle').getAttribute('aria-expanded'), 'false');
+  assert.match(ui.elements.get('filter-alerts').innerHTML, /brad-cicd-2 offline/);
+
+  // Clicking the offline alert opens the filter drawer.
+  ui.elements.get('filter-alerts').listeners.click({ target: { closest: sel => sel === '[data-open-filters]' ? {} : null } });
+  assert.equal(ui.elements.get('filter-drawer').hidden, false);
+  assert.equal(ui.elements.get('filter-toggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(ui.elements.get('filter-alerts').hidden, true);
+
+  // Selecting host + project shows removable inline chips even after collapsing the drawer.
+  ui.elements.get('hosts').listeners.click({ target: { closest: () => ({ dataset: { host: 'Brian-MBP' } }) } });
+  ui.elements.get('project-filters').listeners.click({ target: { closest: () => ({ dataset: { projectFilter: 'fx' } }) } });
+  ui.elements.get('filter-toggle').listeners.click();
+  assert.equal(ui.elements.get('filter-drawer').hidden, true);
+  assert.equal(ui.elements.get('filter-active-chips').hidden, false);
+  assert.match(ui.elements.get('filter-active-chips').innerHTML, /Brian-MBP ×/);
+  assert.match(ui.elements.get('filter-active-chips').innerHTML, /專案：fx ×/);
+  assert.match(ui.elements.get('filter-active-chips').innerHTML, /全部清除/);
+
+  // Clicking "全部清除" resets both host and project filters.
+  ui.elements.get('filter-active-chips').listeners.click({ target: { closest: sel => sel === '[data-clear-filters]' ? {} : null } });
+  assert.equal(ui.elements.get('filter-active-chips').hidden, true);
+  assert.match(ui.elements.get('filter-toggle-summary').textContent, /2 主機 · 2 專案/);
 });
