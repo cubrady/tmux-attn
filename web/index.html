@@ -3314,11 +3314,62 @@
       }
     }
     @media (prefers-reduced-transparency: reduce) {
-      .att-viewer-top, .att-viewer-bottom, .att-viewer-nav {
+      .att-viewer-top, .att-viewer-bottom, .att-viewer-nav, .app-toast {
         background: #14171f;
         -webkit-backdrop-filter: none;
         backdrop-filter: none;
       }
+    }
+    .attachment.dup-flash {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+    .app-toast[hidden] { display: none !important; }
+    .app-toast {
+      position: fixed;
+      top: calc(14px + env(safe-area-inset-top));
+      left: 50%;
+      transform: translate3d(-50%, -10px, 0) scale(0.96);
+      opacity: 0;
+      z-index: 50;
+      max-width: min(calc(100vw - 28px), 28rem);
+      padding: 9px 14px;
+      border-radius: 999px;
+      border: 1px solid rgb(255 255 255 / 0.16);
+      background: rgb(20 24 32 / 0.88);
+      -webkit-backdrop-filter: blur(18px) saturate(160%);
+      backdrop-filter: blur(18px) saturate(160%);
+      color: #f8fafc;
+      font: 500 0.84rem/1.35 var(--font);
+      box-shadow: 0 12px 32px rgb(0 0 0 / 0.32);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      pointer-events: auto;
+      transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), opacity 160ms ease;
+    }
+    .app-toast.show {
+      transform: translate3d(-50%, 0, 0) scale(1);
+      opacity: 1;
+    }
+    .app-toast-dot {
+      flex: 0 0 auto;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #f59e0b;
+    }
+    .app-toast.info .app-toast-dot { background: var(--accent); }
+    .app-toast-text {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .app-toast { transition: opacity 150ms ease; transform: translate3d(-50%, 0, 0); }
+      .app-toast.show { transform: translate3d(-50%, 0, 0); }
     }
     .attachment-remove {
       position: absolute;
@@ -4494,6 +4545,11 @@
     </section>
   </div>
 
+  <div class="app-toast" id="app-toast" role="status" aria-live="polite" hidden>
+    <span class="app-toast-dot" aria-hidden="true"></span>
+    <span class="app-toast-text" id="app-toast-text"></span>
+  </div>
+
 
   <div class="work-overlay" id="work-overlay" hidden>
     <section class="work-panel" id="work-panel" role="dialog" aria-modal="true" aria-labelledby="work-title" tabindex="-1">
@@ -5060,6 +5116,7 @@
     function emptyDraft() {
       return { text: '', attachments: [], updated_at: 0 };
     }
+    const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
     function normalizeDraftAttachments(value) {
       if (!Array.isArray(value)) return [];
       const seen = new Set();
@@ -5072,7 +5129,11 @@
         if ((kind !== 'image' && kind !== 'file') || typeof id !== 'string' || !id
             || typeof name !== 'string' || !name || seen.has(id)) continue;
         seen.add(id);
-        out.push({ id, name, kind });
+        const entry = { id, name, kind };
+        if (Number.isInteger(item.size) && item.size > 0 && item.size <= MAX_ATTACHMENT_BYTES) entry.size = item.size;
+        if (typeof item.sha256 === 'string' && SHA256_HEX_RE.test(item.sha256)) entry.sha256 = item.sha256;
+        if (typeof item.raw_sha256 === 'string' && SHA256_HEX_RE.test(item.raw_sha256)) entry.raw_sha256 = item.raw_sha256;
+        out.push(entry);
         if (out.length >= MAX_ATTACHMENTS) break;
       }
       return out;
@@ -5116,7 +5177,14 @@
         text: document.getElementById('sheet-text').value,
         attachments: attachments
           .filter(item => item.status === 'ready' && item.uploadId)
-          .map(item => ({ id: item.uploadId, name: item.name, kind: item.kind })),
+          .map(item => ({
+            id: item.uploadId,
+            name: item.name,
+            kind: item.kind,
+            ...(Number.isInteger(item.size) && item.size > 0 && item.size <= MAX_ATTACHMENT_BYTES ? { size: item.size } : {}),
+            ...(typeof item.sha256 === 'string' && SHA256_HEX_RE.test(item.sha256) ? { sha256: item.sha256 } : {}),
+            ...(typeof item.rawSha256 === 'string' && SHA256_HEX_RE.test(item.rawSha256) ? { raw_sha256: item.rawSha256 } : {}),
+          })),
         updated_at: Date.now(),
       };
     }
@@ -5174,6 +5242,9 @@
             name: item.name,
             kind: item.kind,
             previewUrl: prev.previewUrl || (item.kind === 'image' ? attachmentPreviewUrl(agent, item.id) : ''),
+            size: item.size || prev.size || 0,
+            sha256: item.sha256 || prev.sha256 || '',
+            rawSha256: item.raw_sha256 || prev.rawSha256 || '',
             status: 'ready',
             uploadId: item.id,
             error: '',
@@ -5186,8 +5257,12 @@
           previewUrl: item.kind === 'image' ? attachmentPreviewUrl(agent, item.id) : '',
           localUrl: '',
           file: null,
-          size: 0,
+          size: item.size || 0,
           mime: '',
+          metaKey: '',
+          quickHash: '',
+          sha256: item.sha256 || '',
+          rawSha256: item.raw_sha256 || '',
           status: 'ready',
           uploadId: item.id,
           extracted: 0,
@@ -7419,6 +7494,122 @@
       }
       throw lastError || new Error('上傳失敗');
     }
+    const QUICK_HASH_FULL_LIMIT = 256 * 1024;
+    const QUICK_HASH_SLICE = 64 * 1024;
+    const GENERIC_UPLOAD_NAMES = new Set([
+      'image', 'image.jpg', 'image.jpeg', 'image.png', 'image.webp', 'image.gif',
+      'photo.jpg', 'photo.jpeg', 'blob', 'file', 'video.mp4', 'video.mov',
+    ]);
+    function attachmentMetaKey(file) {
+      const name = String(file?.name || '').trim().toLowerCase();
+      const size = Number(file?.size) || 0;
+      const modified = Number(file?.lastModified) || 0;
+      if (!name || GENERIC_UPLOAD_NAMES.has(name) || size <= 0 || modified <= 0) return '';
+      return `${name}|${size}|${modified}`;
+    }
+    function isReadableBlob(blob) {
+      return Boolean(blob && (typeof blob.arrayBuffer === 'function' || typeof blob.slice === 'function'));
+    }
+    async function readBlobBytes(blob) {
+      if (!blob) return null;
+      if (typeof blob.arrayBuffer === 'function') return new Uint8Array(await blob.arrayBuffer());
+      if (typeof FileReader !== 'undefined') {
+        return new Promise((resolve) => {
+          try {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result instanceof ArrayBuffer ? new Uint8Array(reader.result) : null);
+            reader.onerror = () => resolve(null);
+            reader.readAsArrayBuffer(blob);
+          } catch (_) {
+            resolve(null);
+          }
+        });
+      }
+      return null;
+    }
+    async function hashBytes(bytes) {
+      if (!bytes) return { sha256: '', fallback: '' };
+      if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+        return { sha256: hex, fallback: hex };
+      }
+      // Plain-HTTP non-localhost fallback: dual 32-bit rolling digest for local L2 dedupe.
+      let h1 = 0x811c9dc5;
+      let h2 = 5381;
+      for (let i = 0; i < bytes.length; i += 1) {
+        h1 = Math.imul(h1 ^ bytes[i], 0x01000193) >>> 0;
+        h2 = ((h2 << 5) + h2 + bytes[i]) >>> 0;
+      }
+      const hex = h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+      return { sha256: '', fallback: hex };
+    }
+    async function computeFullSha256(blob) {
+      const bytes = await readBlobBytes(blob);
+      if (!bytes) return '';
+      return (await hashBytes(bytes)).sha256;
+    }
+    async function computeQuickFingerprint(file) {
+      if (!isReadableBlob(file)) return { quickHash: '', fullSha: '' };
+      const size = Number(file.size) || 0;
+      if (size <= QUICK_HASH_FULL_LIMIT || typeof file.slice !== 'function') {
+        const bytes = await readBlobBytes(file);
+        if (!bytes) return { quickHash: '', fullSha: '' };
+        const h = await hashBytes(bytes);
+        return { quickHash: `full:${size}:${h.sha256 || h.fallback}`, fullSha: h.sha256 };
+      }
+      const midStart = Math.max(0, Math.floor((size - QUICK_HASH_SLICE) / 2));
+      const tailStart = Math.max(0, size - QUICK_HASH_SLICE);
+      const [head, mid, tail] = await Promise.all([
+        readBlobBytes(file.slice(0, QUICK_HASH_SLICE)),
+        readBlobBytes(file.slice(midStart, midStart + QUICK_HASH_SLICE)),
+        readBlobBytes(file.slice(tailStart, size)),
+      ]);
+      if (!head || !mid || !tail) return { quickHash: '', fullSha: '' };
+      const sample = new Uint8Array(head.length + mid.length + tail.length);
+      sample.set(head, 0);
+      sample.set(mid, head.length);
+      sample.set(tail, head.length + mid.length);
+      const h = await hashBytes(sample);
+      return { quickHash: `q3:${size}:${h.sha256 || h.fallback}`, fullSha: '' };
+    }
+    async function ensureItemRawSha256(item) {
+      if (!item) return '';
+      if (item.rawSha256) return item.rawSha256;
+      if (item.file && isReadableBlob(item.file)) {
+        item.rawSha256 = await computeFullSha256(item.file);
+        return item.rawSha256;
+      }
+      return '';
+    }
+    async function findDuplicateAttachment(file, metaKey, quickHash, fullShaRef, candidates) {
+      const size = Number(file?.size) || 0;
+      for (const existing of candidates) {
+        // Tier 1: instant metadata fast-path (0 I/O).
+        if (metaKey && existing.metaKey && existing.metaKey === metaKey) {
+          return existing;
+        }
+        // Tier 2: head+mid+tail sampled fingerprint -> confirm with full SHA-256 when >256KB.
+        if (quickHash && existing.quickHash && existing.quickHash === quickHash) {
+          if (quickHash.startsWith('full:') || !isReadableBlob(file)) return existing;
+          if (!fullShaRef.value) fullShaRef.value = await computeFullSha256(file);
+          const existingSha = await ensureItemRawSha256(existing);
+          if (!fullShaRef.value || !existingSha || fullShaRef.value === existingSha) {
+            return existing;
+          }
+        }
+        // Tier 3: restored draft match by exact server sha256 or persisted raw_sha256.
+        const hasServerDigest = Boolean(existing.sha256 || existing.rawSha256);
+        const sizeMatches = !existing.size || !size || existing.size === size;
+        if (hasServerDigest && isReadableBlob(file) && (existing.rawSha256 || (existing.kind === 'file' && sizeMatches))) {
+          if (!fullShaRef.value) fullShaRef.value = await computeFullSha256(file);
+          if (fullShaRef.value && (fullShaRef.value === existing.rawSha256 || fullShaRef.value === existing.sha256)) {
+            return existing;
+          }
+        }
+      }
+      return null;
+    }
     async function uploadAttachment(agent, key, file) {
       const sheetKey = agentKey(agent);
       const stillWanted = () => sheetOpen && selectedKey === sheetKey && attachments.some(item => item.key === key);
@@ -7427,6 +7618,23 @@
         const blob = isImage ? await prepareImage(file) : file;
         if (!stillWanted()) return;
         if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error(`附件太大（上限 ${MAX_ATTACHMENT_MB}MB）`);
+        let preparedSha = '';
+        if (isImage && isReadableBlob(blob)) {
+          preparedSha = await computeFullSha256(blob);
+          if (!stillWanted()) return;
+          if (preparedSha) {
+            const dup = attachments.find(item => item.key !== key
+              && (item.status === 'ready' || item.status === 'uploading')
+              && item.sha256 === preparedSha);
+            if (dup) {
+              const selfItem = attachments.find(item => item.key === key);
+              const dupName = (selfItem && selfItem.name) || file.name || '圖片';
+              removeAttachment(key);
+              notifyDuplicateUploads([dupName], [], dup.key);
+              return;
+            }
+          }
+        }
         const data = await blobToBase64(blob);
         if (!stillWanted()) return;
         const uploadName = !isImage ? uploadFilenameFor(file) : '';
@@ -7435,7 +7643,18 @@
           ...(uploadName ? { filename: uploadName } : {}),
         });
         if (stillWanted()) {
-          patchAttachment(key, { status: 'ready', uploadId: body.id, extracted: Number(body.extracted) || 0, error: '' });
+          const cur = attachments.find(item => item.key === key);
+          const finalSha = (typeof body.sha256 === 'string' && SHA256_HEX_RE.test(body.sha256))
+            ? body.sha256 : (preparedSha || (!isImage && cur && cur.rawSha256) || '');
+          const finalSize = Number(body.bytes) || Number(blob.size) || (cur && cur.size) || 0;
+          patchAttachment(key, {
+            status: 'ready',
+            uploadId: body.id,
+            extracted: Number(body.extracted) || 0,
+            size: finalSize,
+            sha256: finalSha,
+            error: '',
+          });
         }
       } catch (e) {
         if (stillWanted()) {
@@ -7470,35 +7689,174 @@
       composerDragDepth = 0;
       document.getElementById('sheet-form').classList.remove('drag-over');
     }
+    function createAttachmentEntry(file, { metaKey = '', quickHash = '', rawSha256 = '' } = {}) {
+      const kind = attachmentKind(file);
+      return {
+        key: `att-${++attachmentSeq}`,
+        name: uploadFilenameFor(file) || file.name || 'image',
+        kind,
+        previewUrl: kind === 'image' ? URL.createObjectURL(file) : '',
+        localUrl: '',
+        file,
+        size: Number(file.size) || 0,
+        mime: String(file.type || ''),
+        metaKey,
+        quickHash,
+        sha256: kind === 'file' ? rawSha256 : '',
+        rawSha256,
+        status: 'uploading',
+        uploadId: '',
+        extracted: 0,
+        error: '',
+      };
+    }
+    async function addAttachmentsAsync(agent, sheetKey, supported, hadUnsupported) {
+      const skippedNames = [];
+      const retriedNames = [];
+      let highlightKey = '';
+      const batchAccepted = [];
+      const batchFiles = [];
+      const existingCandidates = () => attachments.concat(batchAccepted);
+      for (const file of supported) {
+        if (!sheetOpen || selectedKey !== sheetKey || document.getElementById('sheet-send').disabled) return;
+        const metaKey = attachmentMetaKey(file);
+        const { quickHash, fullSha } = await computeQuickFingerprint(file);
+        if (!sheetOpen || selectedKey !== sheetKey || document.getElementById('sheet-send').disabled) return;
+        const fullShaRef = { value: fullSha };
+        const dup = await findDuplicateAttachment(file, metaKey, quickHash, fullShaRef, existingCandidates());
+        if (!sheetOpen || selectedKey !== sheetKey || document.getElementById('sheet-send').disabled) return;
+        if (dup) {
+          if (dup.status === 'error' && dup.file) {
+            if (retryAttachment(dup.key)) {
+              retriedNames.push(dup.name || file.name || '附件');
+              if (!highlightKey) highlightKey = dup.key;
+            }
+          } else {
+            skippedNames.push(file.name || dup.name || '附件');
+            if (!highlightKey) highlightKey = dup.key;
+          }
+          continue;
+        }
+        const room = Math.max(0, MAX_ATTACHMENTS - (attachments.length + batchAccepted.length));
+        if (room <= 0) {
+          if (!hadUnsupported) setSheetStatus(`最多 ${MAX_ATTACHMENTS} 個附件`, 'bad');
+          break;
+        }
+        batchAccepted.push(createAttachmentEntry(file, { metaKey, quickHash, rawSha256: fullShaRef.value }));
+        batchFiles.push(file);
+      }
+      if (hadUnsupported) setSheetStatus('只支援圖片與常見檔案（文件、壓縮檔、Office、影片、程式碼／文字檔等）', 'bad');
+      else if (batchAccepted.length && !skippedNames.length) setSheetStatus('');
+      if (skippedNames.length || retriedNames.length) {
+        notifyDuplicateUploads(skippedNames, retriedNames, highlightKey);
+      }
+      if (!batchAccepted.length) return;
+      sheetComposerDirty = true;
+      attachments = attachments.concat(batchAccepted);
+      renderAttachments();
+      batchAccepted.forEach((item, index) => enqueueUpload(agent, item.key, batchFiles[index]));
+    }
     function addAttachments(fileList) {
       const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
       if (!sheetOpen || !agent || document.getElementById('sheet-send').disabled) return;
       const files = Array.from(fileList || []);
       const supported = files.filter(file => attachmentKind(file));
+      const hadUnsupported = supported.length < files.length;
+      if (supported.some(isReadableBlob)) {
+        return addAttachmentsAsync(agent, agentKey(agent), supported, hadUnsupported);
+      }
+      const skippedNames = [];
+      const retriedNames = [];
+      let highlightKey = '';
+      const unique = [];
+      const seenMeta = new Set();
+      for (const file of supported) {
+        const metaKey = attachmentMetaKey(file);
+        if (metaKey) {
+          const dup = attachments.find(item => item.metaKey === metaKey);
+          if (dup) {
+            if (dup.status === 'error' && dup.file) {
+              if (retryAttachment(dup.key)) {
+                retriedNames.push(dup.name || file.name || '附件');
+                if (!highlightKey) highlightKey = dup.key;
+              }
+            } else {
+              skippedNames.push(file.name || dup.name || '附件');
+              if (!highlightKey) highlightKey = dup.key;
+            }
+            continue;
+          }
+          if (seenMeta.has(metaKey)) {
+            skippedNames.push(file.name || '附件');
+            continue;
+          }
+          seenMeta.add(metaKey);
+        }
+        unique.push({ file, metaKey });
+      }
       const room = Math.max(0, MAX_ATTACHMENTS - attachments.length);
-      const accepted = supported.slice(0, room);
-      if (supported.length < files.length) setSheetStatus('只支援圖片與常見檔案（文件、壓縮檔、Office、影片、程式碼／文字檔等）', 'bad');
-      else if (accepted.length < supported.length) setSheetStatus(`最多 ${MAX_ATTACHMENTS} 個附件`, 'bad');
+      const accepted = unique.slice(0, room);
+      if (hadUnsupported) setSheetStatus('只支援圖片與常見檔案（文件、壓縮檔、Office、影片、程式碼／文字檔等）', 'bad');
+      else if (accepted.length < unique.length) setSheetStatus(`最多 ${MAX_ATTACHMENTS} 個附件`, 'bad');
       else if (accepted.length) setSheetStatus('');
-      const added = accepted.map(file => ({
-        key: `att-${++attachmentSeq}`,
-        name: uploadFilenameFor(file) || file.name || 'image',
-        kind: attachmentKind(file),
-        previewUrl: attachmentKind(file) === 'image' ? URL.createObjectURL(file) : '',
-        localUrl: '',
-        file,
-        size: Number(file.size) || 0,
-        mime: String(file.type || ''),
-        status: 'uploading',
-        uploadId: '',
-        extracted: 0,
-        error: '',
-      }));
+      if (skippedNames.length || retriedNames.length) {
+        notifyDuplicateUploads(skippedNames, retriedNames, highlightKey);
+      }
+      const added = accepted.map(({ file, metaKey }) => createAttachmentEntry(file, { metaKey }));
       if (!added.length) return;
       sheetComposerDirty = true;
       attachments = attachments.concat(added);
       renderAttachments();
-      added.forEach((item, index) => enqueueUpload(agent, item.key, accepted[index]));
+      added.forEach((item, index) => enqueueUpload(agent, item.key, accepted[index].file));
+    }
+
+    let toastTimer = 0;
+    let toastHideTimer = 0;
+    let dupFlashTimer = 0;
+    function hideToast() {
+      clearTimeout(toastTimer);
+      clearTimeout(toastHideTimer);
+      const el = document.getElementById('app-toast');
+      el.classList.remove('show');
+      el.hidden = true;
+    }
+    function showToast(message, kind = 'warn', durationMs = 3200) {
+      if (!message) return;
+      clearTimeout(toastTimer);
+      clearTimeout(toastHideTimer);
+      const el = document.getElementById('app-toast');
+      document.getElementById('app-toast-text').textContent = message;
+      el.className = kind === 'info' ? 'app-toast info' : 'app-toast';
+      el.hidden = false;
+      requestAnimationFrame(() => el.classList.add('show'));
+      toastTimer = setTimeout(() => {
+        el.classList.remove('show');
+        toastHideTimer = setTimeout(() => { el.hidden = true; }, 180);
+      }, durationMs);
+    }
+    function flashAttachmentChip(key) {
+      if (!key) return;
+      const box = document.getElementById('sheet-attachments');
+      const chip = box && box.querySelector && box.querySelector(`.attachment[data-key="${CSS.escape(key)}"]`);
+      if (!chip) return;
+      if (typeof chip.scrollIntoView === 'function') {
+        chip.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', inline: 'nearest', block: 'nearest' });
+      }
+      chip.classList.add('dup-flash');
+      clearTimeout(dupFlashTimer);
+      dupFlashTimer = setTimeout(() => chip.classList.remove('dup-flash'), 1200);
+    }
+    function notifyDuplicateUploads(names, retriedNames = [], highlightKey = '') {
+      if (names.length === 1) {
+        showToast(`已略過重複檔案：${names[0]}`);
+      } else if (names.length > 1) {
+        showToast(`已略過 ${names.length} 個重複檔案（${names[0]} 等）`);
+      } else if (retriedNames.length === 1) {
+        showToast(`已為失敗檔案重新上傳：${retriedNames[0]}`, 'info');
+      } else if (retriedNames.length > 1) {
+        showToast(`已為 ${retriedNames.length} 個失敗檔案重新上傳`, 'info');
+      }
+      if (highlightKey) flashAttachmentChip(highlightKey);
     }
 
     // ---- swipeable attachment preview lightbox -----------------------------
@@ -9314,6 +9672,7 @@
       }
       openComposerAttachmentPreview(chip.dataset.key);
     });
+    document.getElementById('app-toast').addEventListener('click', hideToast);
     document.getElementById('att-viewer-close').addEventListener('click', () => closeAttViewer());
     document.getElementById('att-viewer-backdrop').addEventListener('click', () => closeAttViewer());
     document.getElementById('att-viewer-prev').addEventListener('click', () => stepAttViewer(-1));

@@ -5997,6 +5997,9 @@ def web_later_key(agent):
     return (str(agent.get('host') or ''), str(agent.get('pane') or ''), str(agent.get('pid') or ''))
 
 
+SHA256_RE = re.compile(r'^[0-9a-f]{64}\Z')
+
+
 def sanitize_draft_attachments(value):
     """Keep only sendable attachment refs; drop anything the send path would reject."""
     if not isinstance(value, list) or len(value) > MAX_IMAGES:
@@ -6017,8 +6020,43 @@ def sanitize_draft_attachments(value):
         if kind == 'file' and not FILE_ID_RE.match(upload_id):
             return None
         seen.add(upload_id)
-        safe.append({'id': upload_id, 'name': clean(name, DRAFT_MAX_NAME), 'kind': kind})
+        entry = {'id': upload_id, 'name': clean(name, DRAFT_MAX_NAME), 'kind': kind}
+        size = item.get('size')
+        if type(size) is int and 0 < size <= MAX_UPLOAD_BYTES:
+            entry['size'] = size
+        for digest_key in ('sha256', 'raw_sha256'):
+            digest = item.get(digest_key)
+            if isinstance(digest, str) and SHA256_RE.match(digest):
+                entry[digest_key] = digest
+        safe.append(entry)
     return safe
+
+
+def enrich_draft_attachments(host, attachments):
+    """Fill missing size/sha256 for local stored uploads so older drafts still deduplicate."""
+    if not attachments or (host and host != local_host_name()):
+        return attachments
+    enriched = []
+    for item in attachments:
+        if item.get('sha256') and item.get('size'):
+            enriched.append(item)
+            continue
+        path = upload_path(item['id'])
+        if not path:
+            enriched.append(item)
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            enriched.append(item)
+            continue
+        entry = dict(item)
+        if not entry.get('size') and 0 < len(data) <= MAX_UPLOAD_BYTES:
+            entry['size'] = len(data)
+        if not entry.get('sha256') and data:
+            entry['sha256'] = hashlib.sha256(data).hexdigest()
+        enriched.append(entry)
+    return enriched
 
 
 def empty_web_draft():
@@ -6208,7 +6246,10 @@ def draft_get_response(query):
     pid = clean(str(query.get('pid', [''])[0] or ''))
     if not pane or not pid or len(host) > 240 or len(pane) > 240 or len(pid) > 240:
         return 400, {'ok': False, 'error': 'host, pane, and pid are required'}
-    return 200, {'ok': True, 'draft': read_web_draft(host, pane, pid)}
+    draft = read_web_draft(host, pane, pid)
+    if draft['attachments']:
+        draft = {**draft, 'attachments': enrich_draft_attachments(host, draft['attachments'])}
+    return 200, {'ok': True, 'draft': draft}
 
 def upload_file_content_type(upload_id):
     ext = Path(upload_id).suffix.lower()
@@ -7984,7 +8025,15 @@ def peer_upload_reply(data):
     if (isinstance(data, dict) and data.get('ok') is True and isinstance(data.get('id'), str)
             and UPLOAD_ID_RE.match(data['id'])):
         extracted = data.get('extracted')
-        return {'ok': True, 'id': data['id'], **({'extracted': extracted} if type(extracted) is int and extracted > 0 else {})}
+        size = data.get('bytes')
+        sha256 = data.get('sha256')
+        return {
+            'ok': True,
+            'id': data['id'],
+            **({'extracted': extracted} if type(extracted) is int and extracted > 0 else {}),
+            **({'bytes': size} if type(size) is int and 0 < size <= MAX_UPLOAD_BYTES else {}),
+            **({'sha256': sha256} if isinstance(sha256, str) and SHA256_RE.match(sha256) else {}),
+        }
     return None
 
 
@@ -8217,7 +8266,8 @@ def dispatch_upload(payload):
         return (413 if error in ('image too large', 'file too large') else 400), {'ok': False, 'error': error}
     folder = extracted_folder(image_id)
     extracted = describe_extracted(folder)[0] if folder else 0
-    return 200, {'ok': True, 'id': image_id, 'bytes': len(raw), 'pane': pane, 'pid': pid, 'host': local,
+    return 200, {'ok': True, 'id': image_id, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(),
+                 'pane': pane, 'pid': pid, 'host': local,
                  **({'extracted': extracted} if extracted else {})}
 
 

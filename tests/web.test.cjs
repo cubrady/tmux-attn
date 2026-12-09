@@ -6229,3 +6229,124 @@ test('attachment preview lightbox supports swipe left/right, keyboard arrows, ra
   assert.equal(ui.elements.get('att-viewer-remove').hidden, true);
   assert.equal(ui.elements.get('att-viewer-retry').hidden, true);
 });
+
+test('3-tier duplicate upload guard blocks metadata, sampled/full hash, and restored draft duplicates with a toast', async () => {
+  const { createHash, webcrypto } = require('node:crypto');
+  function blobFile(name, bytes, { type = 'application/octet-stream', lastModified = 1700000000000 } = {}) {
+    const buf = bytes instanceof Uint8Array ? bytes : Buffer.from(bytes);
+    return {
+      name,
+      type,
+      size: buf.length,
+      lastModified,
+      slice(start = 0, end = buf.length) {
+        const sub = buf.subarray(start, end);
+        return { arrayBuffer: async () => sub.buffer.slice(sub.byteOffset, sub.byteOffset + sub.byteLength) };
+      },
+      async arrayBuffer() {
+        return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      },
+    };
+  }
+
+  const uploads = [];
+  const restoredBytes = Buffer.from('restored-draft-video-content-from-earlier');
+  const restoredSha = createHash('sha256').update(restoredBytes).digest('hex');
+  let failOnce = true;
+
+  const ui = dashboard({
+    globals: {
+      URLSearchParams,
+      crypto: webcrypto,
+      URL: { createObjectURL: f => `blob:${f.name}`, revokeObjectURL() {} },
+      FileReader: class {
+        readAsDataURL(blob) {
+          this.result = `data:application/octet-stream;base64,${Buffer.from(blob.name).toString('base64')}`;
+          queueMicrotask(() => this.onload && this.onload());
+        }
+      },
+    },
+    fetchRequest: async (url, options) => {
+      if (url === '/api/preview') return new Promise(() => {});
+      if (url.startsWith('/api/draft?')) {
+        return response({
+          ok: true,
+          draft: {
+            text: 'existing',
+            attachments: [{
+              id: 'a'.repeat(32) + '.mp4',
+              name: 'already-uploaded.mp4',
+              kind: 'file',
+              size: restoredBytes.length,
+              sha256: restoredSha,
+            }],
+            updated_at: 500,
+          },
+        });
+      }
+      if (url === '/api/draft') return response({ ok: true, draft: { text: 'existing', attachments: [], updated_at: 500 } });
+      if (url === '/api/upload') {
+        const body = JSON.parse(options.body);
+        uploads.push(body);
+        if (body.filename === 'flaky.txt' && failOnce) {
+          failOnce = false;
+          return { ok: false, status: 400, json: async () => ({ ok: false, error: 'temporary reject' }) };
+        }
+        return response({ ok: true, id: `${uploads.length}`.padStart(32, 'b') + '.txt', bytes: 100 });
+      }
+      return response({ ok: true });
+    },
+  });
+
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  await flush();
+
+  const pick = async files => {
+    await ui.context.addAttachments(files);
+    await flush();
+  };
+
+  // Tier 3: re-selecting a file whose SHA-256 already exists in the restored server draft is blocked before upload.
+  await pick([blobFile('renamed-copy.mp4', restoredBytes, { type: 'video/mp4', lastModified: 1700000099999 })]);
+  assert.equal(uploads.length, 0);
+  assert.equal(ui.elements.get('app-toast').hidden, false);
+  assert.match(ui.elements.get('app-toast-text').textContent, /已略過重複檔案：renamed-copy\.mp4/);
+
+  // Tier 2 (small file): uploading once succeeds; uploading renamed identical bytes is blocked with toast.
+  await pick([blobFile('spec.md', 'same markdown payload', { type: 'text/markdown', lastModified: 1001 })]);
+  assert.equal(uploads.length, 1);
+  await pick([blobFile('spec-copy.md', 'same markdown payload', { type: 'text/markdown', lastModified: 2002 })]);
+  assert.equal(uploads.length, 1);
+  assert.match(ui.elements.get('app-toast-text').textContent, /已略過重複檔案：spec-copy\.md/);
+
+  // Tier 2 (large >256KB file): identical head+mid+tail but different bytes between slices is NOT falsely blocked,
+  // while an exact renamed duplicate IS blocked via head+mid+tail -> full SHA-256 confirmation.
+  const largeA = Buffer.alloc(320 * 1024, 0x41);
+  const largeB = Buffer.alloc(320 * 1024, 0x41);
+  largeB[90 * 1024] = 0x42; // differs outside head/mid/tail 64KB slices
+  await pick([blobFile('big-a.mp4', largeA, { type: 'video/mp4', lastModified: 3001 })]);
+  await pick([blobFile('big-b.mp4', largeB, { type: 'video/mp4', lastModified: 3002 })]);
+  assert.equal(uploads.length, 3);
+  await pick([blobFile('big-a-dup.mp4', largeA, { type: 'video/mp4', lastModified: 3003 })]);
+  assert.equal(uploads.length, 3);
+  assert.match(ui.elements.get('app-toast-text').textContent, /已略過重複檔案：big-a-dup\.mp4/);
+
+  // Re-picking a file whose previous upload failed automatically retries it instead of creating a duplicate.
+  await pick([blobFile('flaky.txt', 'retry-payload', { type: 'text/plain', lastModified: 4001 })]);
+  assert.equal(uploads.length, 4);
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /attachment error file/);
+  await pick([blobFile('flaky.txt', 'retry-payload', { type: 'text/plain', lastModified: 4001 })]);
+  assert.equal(uploads.length, 5);
+  assert.doesNotMatch(ui.elements.get('sheet-attachments').innerHTML, /attachment error/);
+  assert.match(ui.elements.get('app-toast-text').textContent, /已為失敗檔案重新上傳：flaky\.txt/);
+
+  // Removing a file allows re-uploading it cleanly later.
+  const keys = [...ui.elements.get('sheet-attachments').innerHTML.matchAll(/data-key="([^"]+)"/g)].map(m => m[1]);
+  ui.elements.get('sheet-attachments').listeners.click({
+    target: { closest: sel => sel === '[data-remove]' ? {} : sel === '.attachment[data-key]' ? { dataset: { key: keys[keys.length - 1] } } : null },
+  });
+  await pick([blobFile('flaky.txt', 'retry-payload', { type: 'text/plain', lastModified: 4001 })]);
+  assert.equal(uploads.length, 6);
+});

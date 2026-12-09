@@ -257,6 +257,45 @@ class WebDraftTests(unittest.TestCase):
         self.assertEqual(code, 503)
         self.assertIn('tmux busy', body['error'])
 
+    def test_upload_and_draft_preserve_and_enrich_sha256_metadata(self):
+        import base64
+        import hashlib
+        mp4 = b'\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom-demo'
+        expected_sha = hashlib.sha256(mp4).hexdigest()
+        live = {('%1', '123'): {'pane': '%1', 'pid': '123'}}
+        with patch.object(a, 'live_panes', return_value=live), \
+                patch.object(a, 'local_host_name', return_value='work'):
+            code, body = a.dispatch_upload({
+                'pane': '%1', 'pid': '123', 'filename': 'demo.mp4',
+                'data': base64.b64encode(mp4).decode(),
+            })
+        self.assertEqual(code, 200)
+        self.assertEqual(body['sha256'], expected_sha)
+        self.assertEqual(body['bytes'], len(mp4))
+
+        relayed = a.peer_upload_reply({'ok': True, 'id': body['id'], 'bytes': len(mp4), 'sha256': expected_sha})
+        self.assertEqual(relayed, {'ok': True, 'id': body['id'], 'bytes': len(mp4), 'sha256': expected_sha})
+        self.assertNotIn('sha256', a.peer_upload_reply({'ok': True, 'id': body['id'], 'sha256': 'not-hex'}))
+
+        # Older drafts stored without size/sha256 are enriched from local disk on GET /api/draft.
+        self.assertEqual(self.save('x', [{'id': body['id'], 'name': 'demo.mp4', 'kind': 'file'}], 20)[0], 200)
+        with patch.object(a, 'local_host_name', return_value='work'):
+            code, fetched = a.draft_get_response({'host': ['work'], 'pane': ['%1'], 'pid': ['123']})
+        self.assertEqual(code, 200)
+        self.assertEqual(fetched['draft']['attachments'], [{
+            'id': body['id'], 'name': 'demo.mp4', 'kind': 'file',
+            'size': len(mp4), 'sha256': expected_sha,
+        }])
+
+        # Valid sha256/raw_sha256/size persist; malformed ones are ignored safely.
+        raw_sha = hashlib.sha256(b'raw-bytes').hexdigest()
+        code, saved = self.save('x', [{
+            'id': body['id'], 'name': 'demo.mp4', 'kind': 'file',
+            'size': len(mp4), 'sha256': expected_sha, 'raw_sha256': raw_sha,
+        }], 21)
+        self.assertEqual(code, 200)
+        self.assertEqual(saved['draft']['attachments'][0]['raw_sha256'], raw_sha)
+
 
 if __name__ == '__main__':
     unittest.main()
