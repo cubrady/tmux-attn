@@ -51,8 +51,9 @@ function dashboard(firstArg = {}, animationFrame = callback => callback()) {
       const fleetPoll = typeof url === 'string' && (url === '/api/fleet' || url.startsWith('/api/fleet/'));
       const usagePoll = typeof url === 'string' && url.startsWith('/api/usage');
       const infoPoll = url === '/api/info';
+      const quickRepliesPoll = url === '/api/quick-replies' && (!options || !options.method || options.method === 'GET');
       if (!fetchRequest || (fleetPoll && !overrides.allowFleetFetch) || (usagePoll && !overrides.allowUsageFetch)
-        || (infoPoll && !overrides.allowInfoFetch)) {
+        || (infoPoll && !overrides.allowInfoFetch) || (quickRepliesPoll && !overrides.allowQuickRepliesFetch)) {
         return new Promise(() => {});
       }
       return fetchRequest(url, options);
@@ -6349,4 +6350,369 @@ test('3-tier duplicate upload guard blocks metadata, sampled/full hash, and rest
   });
   await pick([blobFile('flaky.txt', 'retry-payload', { type: 'text/plain', lastModified: 4001 })]);
   assert.equal(uploads.length, 6);
+});
+
+test('upload progress bar tracks XHR percentage, zip/remote processing labels, and lightbox status', async () => {
+  const flush = async () => { for (let i = 0; i < 8; i += 1) await new Promise(r => setImmediate(r)); };
+  const xhrs = [];
+  class MockXMLHttpRequest {
+    constructor() {
+      this.headers = {};
+      this.upload = {};
+      this.status = 0;
+      this.responseText = '';
+      this.aborted = false;
+      xhrs.push(this);
+    }
+    open(method, url) { this.method = method; this.url = url; }
+    setRequestHeader(k, v) { this.headers[k] = v; }
+    send(body) { this.body = body; }
+    abort() {
+      this.aborted = true;
+      if (this.onabort) this.onabort();
+    }
+    emitProgress(loaded, total) {
+      if (this.upload.onprogress) this.upload.onprogress({ lengthComputable: true, loaded, total });
+    }
+    emitUploadDone() {
+      if (this.upload.onload) this.upload.onload();
+    }
+    respond(status, payload) {
+      this.status = status;
+      this.responseText = JSON.stringify(payload);
+      if (this.onload) this.onload();
+    }
+  }
+  const response = body => ({ ok: true, status: 200, json: async () => body });
+  const ui = dashboard({
+    globals: {
+      XMLHttpRequest: MockXMLHttpRequest,
+      URLSearchParams,
+      URL: { createObjectURL: () => 'blob:mock-preview', revokeObjectURL() {} },
+      FileReader: class {
+        readAsDataURL() {
+          this.result = 'data:application/octet-stream;base64,QUJD';
+          queueMicrotask(() => this.onload && this.onload());
+        }
+      },
+    },
+    fetchRequest: async (url) => {
+      if (url.startsWith('/api/preview')) return response({ ok: true, agent: 'ready', users: [] });
+      if (url.startsWith('/api/draft')) return response({ ok: true, draft: { text: '', attachments: [], updated_at: 0 } });
+      return response({ ok: true });
+    },
+  });
+
+  const localAgent = agent('lab', 'WAIT');
+  const remoteAgent = { host: 'gpu-peer', state: 'WAIT', tracked: true, pending: false, pane: '%2', pid: '456' };
+  ui.render({
+    agents: [localAgent, remoteAgent],
+    hosts: [
+      { name: 'lab', source: 'local', online: true },
+      { name: 'gpu-peer', source: 'peer', online: true },
+    ],
+  });
+  ui.open(localAgent);
+  await flush();
+
+  // Local zip upload: 0% -> 45% -> 99% clamp -> 解壓中… -> ready
+  ui.context.addAttachments([{ name: 'archive.zip', type: 'application/zip', size: 2048 }]);
+  await flush();
+  assert.equal(xhrs.length, 1);
+  assert.equal(xhrs[0].url, '/api/upload');
+  assert.equal(xhrs[0].headers['X-Tmux-Attn-Request'], '1');
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /· 0%/);
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /width:0%/);
+
+  // Open lightbox while uploading and verify live banner updates without throwing.
+  const firstKey = ui.elements.get('sheet-attachments').innerHTML.match(/data-key="([^"]+)"/)[1];
+  ui.context.openComposerAttachmentPreview(firstKey);
+  xhrs[0].emitProgress(45, 100);
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /· 45%/);
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /width:45%/);
+  assert.match(ui.elements.get('att-viewer-banner').textContent, /45%/);
+
+  xhrs[0].emitProgress(100, 100);
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /· 99%/);
+
+  xhrs[0].emitUploadDone();
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /解壓中…/);
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /data-indeterminate="true"/);
+  assert.match(ui.elements.get('att-viewer-banner').textContent, /正在解壓縮檔案/);
+
+  xhrs[0].respond(200, { ok: true, id: 'a'.repeat(32) + '.zip', bytes: 2048, extracted: 3 });
+  await flush();
+  assert.doesNotMatch(ui.elements.get('sheet-attachments').innerHTML, /attachment-progress/);
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /已解壓縮/);
+  ui.context.closeAttViewer({ restoreFocus: false });
+
+  // Remote peer host shows 轉傳中… after bytes reach the hub.
+  ui.open(remoteAgent);
+  await flush();
+  ui.context.addAttachments([{ name: 'demo.mp4', type: 'video/mp4', size: 5000 }]);
+  await flush();
+  assert.equal(xhrs.length, 2);
+  xhrs[1].emitProgress(70, 100);
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /· 70%/);
+  xhrs[1].emitUploadDone();
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /轉傳中…/);
+  xhrs[1].respond(200, { ok: true, id: 'b'.repeat(32) + '.mp4', bytes: 5000 });
+  await flush();
+  assert.doesNotMatch(ui.elements.get('sheet-attachments').innerHTML, /attachment-progress/);
+});
+
+test('removing an in-flight upload aborts XHR without error and transient 503 retries cleanly', async () => {
+  const flush = async () => { for (let i = 0; i < 8; i += 1) await new Promise(r => setImmediate(r)); };
+  const xhrs = [];
+  class MockXMLHttpRequest {
+    constructor() {
+      this.upload = {};
+      this.status = 0;
+      this.responseText = '';
+      this.aborted = false;
+      xhrs.push(this);
+    }
+    open(method, url) { this.method = method; this.url = url; }
+    setRequestHeader() {}
+    send(body) { this.body = body; }
+    abort() {
+      this.aborted = true;
+      if (this.onabort) this.onabort();
+    }
+    respond(status, payload) {
+      this.status = status;
+      this.responseText = JSON.stringify(payload);
+      if (this.onload) this.onload();
+    }
+  }
+  const response = body => ({ ok: true, status: 200, json: async () => body });
+  const ui = dashboard({
+    globals: {
+      XMLHttpRequest: MockXMLHttpRequest,
+      URLSearchParams,
+      URL: { createObjectURL: () => 'blob:mock-preview', revokeObjectURL() {} },
+      FileReader: class {
+        readAsDataURL() {
+          this.result = 'data:text/plain;base64,QUJD';
+          queueMicrotask(() => this.onload && this.onload());
+        }
+      },
+    },
+    fetchRequest: async (url) => {
+      if (url.startsWith('/api/preview')) return response({ ok: true, agent: 'ready', users: [] });
+      if (url.startsWith('/api/draft')) return response({ ok: true, draft: { text: '', attachments: [], updated_at: 0 } });
+      return response({ ok: true });
+    },
+  });
+
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  await flush();
+
+  // Removing an in-flight attachment aborts its XHR cleanly and shows no error status.
+  ui.context.addAttachments([{ name: 'cancel-me.pdf', type: 'application/pdf', size: 1024 }]);
+  await flush();
+  assert.equal(xhrs.length, 1);
+  const cancelKey = ui.elements.get('sheet-attachments').innerHTML.match(/data-key="([^"]+)"/)[1];
+  ui.context.removeAttachment(cancelKey);
+  await flush();
+  assert.equal(xhrs[0].aborted, true);
+  assert.equal(xhrs.length, 1);
+  assert.equal(ui.elements.get('sheet-status').textContent, '');
+
+  // Transient 503 on XHR automatically retries once and succeeds.
+  ui.context.addAttachments([{ name: 'retry.txt', type: 'text/plain', size: 128 }]);
+  await flush();
+  assert.equal(xhrs.length, 2);
+  xhrs[1].respond(503, { ok: false, error: 'tmux busy; retry upload' });
+  await flush();
+  assert.equal(xhrs.length, 3);
+  xhrs[2].respond(200, { ok: true, id: 'c'.repeat(32) + '.txt', bytes: 128 });
+  await flush();
+  assert.doesNotMatch(ui.elements.get('sheet-attachments').innerHTML, /error|uploading/);
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /retry\.txt/);
+});
+
+test('quick reply bar filters by agent, inserts without overwriting drafts, and auto-sends bolt items', async () => {
+  const flush = async () => { for (let i = 0; i < 8; i += 1) await new Promise(r => setImmediate(r)); };
+  const sent = [];
+  let qrPayload = {
+    ok: true,
+    pinned: [
+      { id: 'qr-aaaaaaaaaaaa', text: '好，照這樣做', label: '照這樣做', auto_send: true, agent: '', sort_order: 0 },
+      { id: 'qr-bbbbbbbbbbbb', text: '/compact', label: '/compact', auto_send: false, agent: 'claude', sort_order: 1 },
+      { id: 'qr-cccccccccccc', text: '跑測試並修到過', label: '', auto_send: false, agent: '', sort_order: 2 },
+    ],
+    learned: [
+      { norm: '繼續', text: '繼續', count: 4, last_used: 1700000000, agent: '' },
+    ],
+    hidden_count: 0,
+  };
+  const response = body => ({ ok: true, status: 200, json: async () => body });
+  const ui = dashboard({
+    allowQuickRepliesFetch: true,
+    fetchRequest: async (url, options = {}) => {
+      if (url === '/api/quick-replies' && (!options.method || options.method === 'GET')) return response(qrPayload);
+      if (url.startsWith('/api/preview')) return response({ ok: true, agent: 'done', users: [] });
+      if (url.startsWith('/api/draft')) return response({ ok: true, draft: { text: '', attachments: [], updated_at: 0 } });
+      if (url === '/api/send') {
+        sent.push(JSON.parse(options.body));
+        return response({ ok: true, pane: '%1', pid: '123', host: 'lab' });
+      }
+      return response({ ok: true });
+    },
+  });
+
+  const claudeAgent = { ...agent('lab', 'WAIT'), agent: 'claude' };
+  const codexAgent = { ...agent('lab', 'WAIT'), pane: '%2', pid: '456', agent: 'codex' };
+  ui.render({ agents: [claudeAgent, codexAgent] });
+
+  // Claude sheet sees /compact, global pinned, and learned chips.
+  ui.open(claudeAgent);
+  await flush();
+  const strip = ui.elements.get('sheet-qr-strip');
+  assert.match(strip.innerHTML, /照這樣做/);
+  assert.match(strip.innerHTML, /\/compact/);
+  assert.match(strip.innerHTML, /跑測試並修到過/);
+  assert.match(strip.innerHTML, /繼續/);
+
+  // Clicking non-auto-send chip inserts into empty textarea; clicking learned chip appends on a new line.
+  strip.listeners.click({
+    target: { closest: sel => sel === '[data-qr-pinned]' ? { dataset: { qrPinned: 'qr-bbbbbbbbbbbb' } } : null },
+  });
+  assert.equal(ui.elements.get('sheet-text').value, '/compact');
+  strip.listeners.click({
+    target: { closest: sel => sel === '[data-qr-learned]' ? { dataset: { qrLearned: '0' } } : null },
+  });
+  assert.equal(ui.elements.get('sheet-text').value, '/compact\n繼續');
+
+  // Clicking ⚡ auto_send chip sends immediately and keeps sheet open because composer still has a draft.
+  strip.listeners.click({
+    target: { closest: sel => sel === '[data-qr-pinned]' ? { dataset: { qrPinned: 'qr-aaaaaaaaaaaa' } } : null },
+  });
+  await flush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, '好，照這樣做');
+  assert.equal(sent[0].submit, true);
+  assert.equal(ui.elements.get('sheet-root').hidden, false);
+  assert.match(ui.elements.get('sheet-status').textContent, /已送出：照這樣做/);
+
+  // Clearing draft then clicking ⚡ auto_send sends and closes sheet.
+  ui.elements.get('sheet-text').value = '';
+  strip.listeners.click({
+    target: { closest: sel => sel === '[data-qr-pinned]' ? { dataset: { qrPinned: 'qr-aaaaaaaaaaaa' } } : null },
+  });
+  await flush();
+  assert.equal(sent.length, 2);
+  assert.equal(ui.elements.get('sheet-root').hidden, true);
+
+  // Opening Codex sheet hides Claude-only /compact chip.
+  ui.open(codexAgent);
+  await flush();
+  assert.doesNotMatch(strip.innerHTML, /\/compact/);
+  assert.match(strip.innerHTML, /跑測試並修到過/);
+});
+
+test('quick reply manager creates, edits, reorders, pins learned phrases, hides/unhides, and imports history', async () => {
+  const flush = async () => { for (let i = 0; i < 8; i += 1) await new Promise(r => setImmediate(r)); };
+  const actions = [];
+  let state = {
+    ok: true,
+    pinned: [
+      { id: 'qr-111111111111', text: '先跑測試', label: '', auto_send: false, agent: '', sort_order: 0 },
+      { id: 'qr-222222222222', text: '繼續', label: '', auto_send: true, agent: '', sort_order: 1 },
+    ],
+    learned: [
+      { norm: '幫我看一下 diff', text: '幫我看一下 diff', count: 3, last_used: 1700000000, agent: '' },
+    ],
+    hidden_count: 0,
+  };
+  const response = body => ({ ok: true, status: 200, json: async () => body });
+  const ui = dashboard({
+    allowQuickRepliesFetch: true,
+    fetchRequest: async (url, options = {}) => {
+      if (url === '/api/quick-replies' && (!options.method || options.method === 'GET')) return response(state);
+      if (url === '/api/quick-replies' && options.method === 'POST') {
+        const body = JSON.parse(options.body);
+        actions.push(body);
+        if (body.action === 'save') {
+          if (body.id) {
+            state.pinned = state.pinned.map(r => r.id === body.id ? { ...r, ...body } : r);
+          } else {
+            state.pinned = state.pinned.concat({ id: 'qr-333333333333', text: body.text, label: body.label || '', auto_send: !!body.auto_send, agent: body.agent || '', sort_order: state.pinned.length });
+          }
+        } else if (body.action === 'reorder') {
+          state.pinned = body.ids.map((id, idx) => ({ ...state.pinned.find(r => r.id === id), sort_order: idx }));
+        } else if (body.action === 'pin_learned') {
+          const hit = state.learned.find(r => r.norm === body.norm);
+          state.learned = state.learned.filter(r => r.norm !== body.norm);
+          state.pinned = state.pinned.concat({ id: 'qr-444444444444', text: hit.text, label: '', auto_send: !!body.auto_send, agent: '', sort_order: state.pinned.length });
+        } else if (body.action === 'hide_learned') {
+          state.learned = state.learned.filter(r => r.norm !== body.norm);
+          state.hidden_count += 1;
+        } else if (body.action === 'unhide_all') {
+          state.hidden_count = 0;
+        } else if (body.action === 'import_history') {
+          return response({ ...state, scanned_files: 4, imported: 2 });
+        } else if (body.action === 'delete') {
+          state.pinned = state.pinned.filter(r => r.id !== body.id);
+        }
+        return response(state);
+      }
+      if (url.startsWith('/api/preview')) return response({ ok: true, agent: 'ok', users: [] });
+      if (url.startsWith('/api/draft')) return response({ ok: true, draft: { text: '', attachments: [], updated_at: 0 } });
+      return response({ ok: true });
+    },
+  });
+
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  await flush();
+
+  // Open manager via manage button.
+  ui.elements.get('sheet-qr-manage').listeners.click();
+  await flush();
+  assert.equal(ui.elements.get('qr-overlay').hidden, false);
+  assert.match(ui.elements.get('qr-pinned-list').innerHTML, /先跑測試/);
+  assert.match(ui.elements.get('qr-learned-list').innerHTML, /用過 3 次/);
+
+  // Create a new pinned quick reply.
+  ui.elements.get('qr-input-text').value = 'commit 並 push';
+  ui.elements.get('qr-input-label').value = 'Commit';
+  ui.elements.get('qr-input-agent').value = 'codex';
+  ui.elements.get('qr-input-autosend').checked = true;
+  await ui.elements.get('qr-form').listeners.submit({ preventDefault() {} });
+  await flush();
+  assert.equal(actions[0].action, 'save');
+  assert.equal(actions[0].auto_send, true);
+  assert.match(ui.elements.get('qr-pinned-list').innerHTML, /Commit/);
+
+  // Move second item up -> reorder.
+  await ui.elements.get('qr-pinned-list').listeners.click({
+    target: { closest: sel => sel === '[data-qr-row-id]' ? { dataset: { qrRowId: 'qr-222222222222' } } : sel === '[data-qr-move]' ? { dataset: { qrMove: '-1' } } : null },
+  });
+  await flush();
+  assert.equal(actions[1].action, 'reorder');
+  assert.equal(actions[1].ids[0], 'qr-222222222222');
+
+  // Pin learned phrase with ⚡.
+  await ui.elements.get('qr-learned-list').listeners.click({
+    target: { closest: sel => sel === '[data-qr-learned-idx]' ? { dataset: { qrLearnedIdx: '0' } } : sel === '[data-qr-pin]' ? { dataset: { qrPin: 'send' } } : null },
+  });
+  await flush();
+  assert.equal(actions[2].action, 'pin_learned');
+  assert.equal(actions[2].auto_send, true);
+
+  // Import history button reports scanned count.
+  await ui.elements.get('qr-import-btn').listeners.click();
+  await flush();
+  assert.equal(actions[3].action, 'import_history');
+  assert.match(ui.elements.get('qr-status').textContent, /4 份近期對話匯入 2 句/);
+
+  // Escape closes manager without closing the underlying sheet.
+  ui.document.listeners.keydown({ key: 'Escape', preventDefault() {} });
+  assert.equal(ui.elements.get('qr-overlay').hidden, true);
+  assert.equal(ui.elements.get('sheet-root').hidden, false);
 });

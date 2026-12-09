@@ -2865,29 +2865,64 @@
     .attachment-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .attachment.file { width: 168px; }
     .attachment-file { display: flex; height: 100%; flex-direction: column; justify-content: center; gap: 3px; padding: 8px 32px 8px 10px; }
-    .attachment-file strong { color: var(--muted); font-size: 0.68rem; letter-spacing: 0.03em; display: inline-flex; align-items: center; gap: 4px; }
+    .attachment-file strong { color: var(--muted); font-size: 0.68rem; letter-spacing: 0.03em; display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+    .attachment-file-progress { color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .att-play-dot { color: var(--accent); font-size: 0.64rem; line-height: 1; }
     .attachment-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; }
     .attachment.error .attachment-file span { color: var(--danger); }
-    .attachment.uploading .attachment-file { opacity: 0.45; }
+    .attachment.uploading .attachment-file { opacity: 0.86; }
     .attachment img { width: 100%; height: 100%; object-fit: cover; display: block; transition: opacity 160ms var(--ease); }
-    .attachment.uploading img { opacity: 0.4; }
-    .attachment.uploading::after {
-      content: '';
+    .attachment.uploading img { opacity: 0.52; }
+    .attachment-progress {
       position: absolute;
       inset: 0;
-      margin: auto;
-      width: 18px;
-      height: 18px;
-      border-radius: 50%;
-      border: 2px solid var(--line);
-      border-top-color: var(--accent);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
       pointer-events: none;
     }
-    @media (prefers-reduced-motion: no-preference) {
-      .attachment.uploading::after { animation: attachment-spin 800ms linear infinite; }
+    .attachment-progress-badge {
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: rgb(10 13 18 / 0.78);
+      color: #fff;
+      font-size: 0.66rem;
+      font-weight: 700;
+      line-height: 1.25;
+      letter-spacing: 0.01em;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      box-shadow: 0 1px 4px rgb(0 0 0 / 0.28);
     }
-    @keyframes attachment-spin { to { transform: rotate(360deg); } }
+    .attachment-progress-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3px;
+      background: color-mix(in srgb, var(--fg) 16%, transparent);
+      overflow: hidden;
+    }
+    .attachment-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 120ms linear;
+    }
+    .attachment-progress-fill[data-indeterminate="true"] {
+      width: 42%;
+      transition: none;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .attachment-progress-fill[data-indeterminate="true"] {
+        animation: attachment-progress-slide 1100ms ease-in-out infinite;
+      }
+    }
+    @keyframes attachment-progress-slide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(260%); }
+    }
     .attachment.error { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--bg)); }
     .attachment.error img { opacity: 0.35; }
     .attachment.error::before {
@@ -4259,6 +4294,319 @@
       background: color-mix(in srgb, currentColor 11%, transparent);
     }
     .section[data-group="wait"] { color: var(--wait); }
+
+    /* Quick replies strip & manager modal */
+    .qr-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 6px;
+      min-height: 28px;
+    }
+    .qr-bar[hidden] { display: none; }
+    .qr-strip {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding: 1px 0;
+    }
+    .qr-strip::-webkit-scrollbar { display: none; }
+    .qr-chip {
+      flex: 0 0 auto;
+      max-width: 196px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--fg);
+      font: inherit;
+      font-size: var(--fs-xs);
+      font-weight: 500;
+      line-height: 1.3;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 120ms var(--ease), border-color 120ms var(--ease), transform 120ms var(--ease);
+    }
+    .qr-chip-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .qr-chip.auto-send {
+      border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+      background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    }
+    .qr-chip.learned {
+      border-style: dashed;
+      color: var(--muted);
+      background: transparent;
+    }
+    .qr-chip.empty-cta {
+      border-style: dashed;
+      color: var(--muted);
+      background: transparent;
+    }
+    .qr-bolt {
+      color: var(--accent);
+      font-size: 0.72rem;
+      line-height: 1;
+      flex: 0 0 auto;
+    }
+    @media (hover: hover) {
+      .qr-chip:hover:not(:disabled) {
+        border-color: color-mix(in srgb, var(--fg) 30%, var(--line));
+        background: color-mix(in srgb, var(--fg) 5%, var(--surface));
+        color: var(--fg);
+      }
+      .qr-chip.auto-send:hover:not(:disabled) {
+        border-color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+      }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .qr-chip:active:not(:disabled) { transform: scale(0.96); }
+    }
+    .qr-chip:disabled { opacity: 0.55; cursor: default; }
+    .qr-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .qr-manage-btn {
+      flex: 0 0 auto;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border-radius: 50%;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 120ms var(--ease), color 120ms var(--ease), border-color 120ms var(--ease);
+    }
+    .qr-manage-btn svg { width: 14px; height: 14px; display: block; }
+    @media (hover: hover) {
+      .qr-manage-btn:hover {
+        color: var(--fg);
+        border-color: color-mix(in srgb, var(--fg) 28%, var(--line));
+        background: color-mix(in srgb, var(--fg) 6%, var(--surface));
+      }
+    }
+    .qr-manage-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .qr-overlay[hidden] { display: none; }
+    .qr-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 48;
+      background: rgb(10 13 18 / 0.56);
+      display: grid;
+      place-items: center;
+      padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+    }
+    .qr-panel {
+      width: min(520px, 100%);
+      max-height: min(86dvh, 720px);
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      color: var(--fg);
+      border: 1px solid var(--line);
+      border-radius: calc(var(--radius) + 4px);
+      box-shadow: 0 22px 54px rgb(0 0 0 / 0.36);
+      overflow: hidden;
+    }
+    .qr-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 14px 16px 12px;
+      border-bottom: 1px solid var(--line);
+      flex: 0 0 auto;
+    }
+    .qr-head h2 { margin: 0; font-size: var(--fs-md); font-weight: 700; }
+    .qr-body {
+      overflow-y: auto;
+      padding: 14px 16px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-height: 0;
+    }
+    .qr-form {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+    }
+    .qr-form label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: var(--fs-xs);
+      color: var(--muted);
+    }
+    .qr-form textarea,
+    .qr-form input[type="text"],
+    .qr-form select {
+      width: 100%;
+      box-sizing: border-box;
+      font: inherit;
+      font-size: var(--fs-sm);
+      color: var(--fg);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 7px 10px;
+    }
+    .qr-form textarea { min-height: 58px; resize: vertical; line-height: 1.45; }
+    .qr-form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    @media (max-width: 480px) {
+      .qr-form-row { grid-template-columns: 1fr; }
+    }
+    .qr-check {
+      flex-direction: row !important;
+      align-items: center;
+      gap: 8px !important;
+      color: var(--fg) !important;
+      cursor: pointer;
+      user-select: none;
+    }
+    .qr-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+    .qr-form-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .qr-btn {
+      font: inherit;
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--fg);
+      cursor: pointer;
+    }
+    .qr-btn.primary {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: var(--accent-fg);
+    }
+    .qr-btn.danger { color: var(--danger); }
+    .qr-btn:disabled { opacity: 0.5; cursor: default; }
+    .qr-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .qr-status {
+      font-size: var(--fs-xs);
+      color: var(--muted);
+      min-height: 1em;
+    }
+    .qr-status.bad { color: var(--danger); }
+    .qr-status.ok { color: var(--accent); }
+    .qr-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .qr-section-head h3 {
+      margin: 0;
+      font-size: var(--fs-sm);
+      font-weight: 700;
+      color: var(--fg);
+    }
+    .qr-section-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .qr-list { display: flex; flex-direction: column; gap: 8px; }
+    .qr-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--bg);
+    }
+    .qr-row-main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; }
+    .qr-row-title {
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      word-break: break-word;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .qr-row-sub {
+      font-size: var(--fs-xs);
+      color: var(--muted);
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+    .qr-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 600;
+      border: 1px solid var(--line);
+      color: var(--muted);
+      background: var(--surface);
+    }
+    .qr-tag.bolt {
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+      color: var(--accent);
+    }
+    .qr-row-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      flex: 0 0 auto;
+    }
+    .qr-mini-btn {
+      font: inherit;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 3px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--fg);
+      cursor: pointer;
+    }
+    .qr-mini-btn.danger { color: var(--danger); }
+    .qr-mini-btn:disabled { opacity: 0.4; cursor: default; }
+    .qr-empty {
+      margin: 0;
+      font-size: var(--fs-xs);
+      color: var(--muted);
+      line-height: 1.5;
+    }
   </style>
 </head>
 <body class="is-loading">
@@ -4437,6 +4785,12 @@
       <div class="sheet-preview" id="sheet-preview" tabindex="0"></div>
       <section class="sheet-ask" id="sheet-ask" aria-label="待回答的問題" hidden></section>
       <form class="sheet-compose" id="sheet-form">
+        <div class="qr-bar" id="sheet-qr-bar" aria-label="快捷回覆">
+          <div class="qr-strip" id="sheet-qr-strip"></div>
+          <button type="button" class="qr-manage-btn" id="sheet-qr-manage" aria-label="管理快捷回覆" title="管理快捷回覆">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
         <div class="composer">
           <div class="attachments" id="sheet-attachments" aria-label="已加入的附件" hidden></div>
           <textarea id="sheet-text" placeholder="輸入訊息" enterkeyhint="enter"></textarea>
@@ -4581,6 +4935,69 @@
           <button type="button" class="work-open" id="work-edit" hidden>返回設定</button>
           <button type="button" class="work-open" id="work-background" hidden>返回列表，背景繼續啟動</button>
         </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="qr-overlay" id="qr-overlay" hidden>
+    <section class="qr-panel" id="qr-panel" role="dialog" aria-modal="true" aria-labelledby="qr-title" tabindex="-1">
+      <div class="qr-head">
+        <h2 id="qr-title">快捷回覆管理</h2>
+        <button type="button" class="work-open" id="qr-close" aria-label="關閉快捷回覆管理">✕</button>
+      </div>
+      <div class="qr-body">
+        <form class="qr-form" id="qr-form">
+          <label>
+            回覆內容
+            <textarea id="qr-input-text" maxlength="300" placeholder="例如：好，照這樣做 / 跑測試並修到過 / /compact" required></textarea>
+          </label>
+          <div class="qr-form-row">
+            <label>
+              按鈕簡稱（選填）
+              <input type="text" id="qr-input-label" maxlength="40" placeholder="留空直接顯示回覆內容">
+            </label>
+            <label>
+              適用 Agent
+              <select id="qr-input-agent">
+                <option value="">全部 Agent</option>
+                <option value="claude">Claude</option>
+                <option value="codex">Codex</option>
+                <option value="pi">Pi</option>
+                <option value="opencode">OpenCode</option>
+                <option value="agent">Cursor</option>
+                <option value="agy">Antigravity</option>
+                <option value="grok">Grok CLI</option>
+              </select>
+            </label>
+          </div>
+          <label class="qr-check">
+            <input type="checkbox" id="qr-input-autosend">
+            <span>⚡ 點擊直接送出（未勾選時預設填入輸入框）</span>
+          </label>
+          <div class="qr-form-actions">
+            <button type="submit" class="qr-btn primary" id="qr-submit">新增快捷回覆</button>
+            <button type="button" class="qr-btn" id="qr-cancel-edit" hidden>取消編輯</button>
+            <span class="qr-status" id="qr-status" role="status" aria-live="polite"></span>
+          </div>
+        </form>
+
+        <section aria-label="置頂快捷回覆">
+          <div class="qr-section-head">
+            <h3>置頂快捷回覆</h3>
+          </div>
+          <div class="qr-list" id="qr-pinned-list"></div>
+        </section>
+
+        <section aria-label="自動學習常用句">
+          <div class="qr-section-head">
+            <h3>自動學習常用句</h3>
+            <div class="qr-section-tools">
+              <button type="button" class="qr-mini-btn" id="qr-import-btn">從近期對話掃描</button>
+              <button type="button" class="qr-mini-btn" id="qr-unhide-btn" hidden>恢復已隱藏</button>
+            </div>
+          </div>
+          <div class="qr-list" id="qr-learned-list"></div>
+        </section>
       </div>
     </section>
   </div>
@@ -5103,10 +5520,11 @@
     const MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024;
     const UPLOAD_CONCURRENCY = 2;
     const UPLOADING_NOTICE = '附件上傳中，請稍候再送出';
-    let attachments = []; // { key, name, kind, previewUrl, localUrl, file, size, mime, status, uploadId, extracted, error }
+    let attachments = []; // { key, name, kind, previewUrl, localUrl, file, size, mime, status, uploadPhase, progress, remoteTarget, uploadId, extracted, error }
     let attachmentSeq = 0;
     let uploadQueue = [];
     let activeUploads = 0;
+    const activeUploadRequests = new Map();
     const STALE_HOST_TTL_MS = 35000;
     const lastGoodByHost = new Map();
 
@@ -5246,6 +5664,9 @@
             sha256: item.sha256 || prev.sha256 || '',
             rawSha256: item.raw_sha256 || prev.rawSha256 || '',
             status: 'ready',
+            uploadPhase: '',
+            progress: null,
+            remoteTarget: false,
             uploadId: item.id,
             error: '',
           };
@@ -5264,6 +5685,9 @@
           sha256: item.sha256 || '',
           rawSha256: item.raw_sha256 || '',
           status: 'ready',
+          uploadPhase: '',
+          progress: null,
+          remoteTarget: false,
           uploadId: item.id,
           extracted: 0,
           error: '',
@@ -5272,6 +5696,7 @@
       const keptKeys = new Set([...nextReady, ...pending].map(item => item.key));
       attachments.forEach(item => {
         if (keptKeys.has(item.key)) return;
+        abortAttachmentUpload(item.key);
         revokeAttachmentUrls(item);
       });
       if (!preserveActive || !sheetComposerDirty) {
@@ -7221,6 +7646,7 @@
       saveCurrentReplyDraft();
       sheetDraftToken += 1;
       if (attViewerOpen) closeAttViewer({ restoreFocus: false });
+      if (qrModalOpen) closeQuickReplyManager({ restoreFocus: false });
       if (readerOpen) hideReader();
       clearAttachments();
       sheetOpen = false;
@@ -7387,19 +7813,106 @@
       if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
       return `${(n / (1024 * 1024)).toFixed(1)} MB`;
     }
+    function isRemoteUploadTarget(agent) {
+      if (!agent || !agent.host) return false;
+      if (serverInfo && serverInfo.fleet_only) return true;
+      const localHost = (serverInfo && serverInfo.host)
+        || (latestHosts.find(h => h.source === 'local')?.name)
+        || '';
+      return Boolean(localHost && agent.host !== localHost);
+    }
+    function attachmentProgressMeta(item) {
+      const phase = (item && item.uploadPhase) || 'uploading';
+      if (phase === 'queued') {
+        return {
+          shortLabel: '排隊中',
+          pillLabel: '排隊中',
+          bannerText: '排隊等待上傳中…',
+          percent: 0,
+          indeterminate: true,
+        };
+      }
+      if (phase === 'preparing') {
+        return {
+          shortLabel: '準備中',
+          pillLabel: '準備中',
+          bannerText: '正在準備與編碼附件…',
+          percent: 0,
+          indeterminate: true,
+        };
+      }
+      if (phase === 'uploading' && Number.isFinite(item && item.progress)) {
+        const pct = Math.max(0, Math.min(99, Math.round(item.progress)));
+        return {
+          shortLabel: `${pct}%`,
+          pillLabel: `上傳中 ${pct}%`,
+          bannerText: `正在上傳至主機（${pct}%），你可以先滑動確認其他附件…`,
+          percent: pct,
+          indeterminate: false,
+        };
+      }
+      if (phase === 'processing') {
+        const isZip = fileExtension(item && item.name) === 'zip';
+        const label = item && item.remoteTarget ? '轉傳中' : (isZip ? '解壓中' : '處理中');
+        const bannerText = item && item.remoteTarget
+          ? '已上傳至中繼站，正在轉傳至目標主機…'
+          : (isZip ? '上傳完成，正在解壓縮檔案…' : '上傳完成，正在寫入主機…');
+        return {
+          shortLabel: `${label}…`,
+          pillLabel: `${label}…`,
+          bannerText,
+          percent: 100,
+          indeterminate: true,
+        };
+      }
+      return {
+        shortLabel: '上傳中',
+        pillLabel: '上傳中',
+        bannerText: '正在上傳至主機，你可以先滑動確認其他附件…',
+        percent: 0,
+        indeterminate: true,
+      };
+    }
+    function abortAttachmentUpload(key) {
+      const xhr = activeUploadRequests.get(key);
+      if (!xhr) return;
+      activeUploadRequests.delete(key);
+      try { xhr.abort(); } catch (_) {}
+    }
+    function abortAllAttachmentUploads() {
+      for (const xhr of activeUploadRequests.values()) {
+        try { xhr.abort(); } catch (_) {}
+      }
+      activeUploadRequests.clear();
+    }
     function attachmentHtml(item) {
       const unzipped = item.extracted > 0 ? `（已解壓縮 ${item.extracted} 個檔案，送出時請 AI 讀取）` : '';
-      const label = item.status === 'error' ? `${item.name}：${item.error || '上傳失敗'}` : item.name + unzipped;
+      const prog = item.status === 'uploading' ? attachmentProgressMeta(item) : null;
+      const label = item.status === 'error'
+        ? `${item.name}：${item.error || '上傳失敗'}`
+        : (prog ? `${item.name}（${prog.pillLabel}）` : item.name + unzipped);
       const isVideo = item.kind === 'file' && isVideoFile(item.name, item.mime);
       const ext = escapeHtml((fileExtension(item.name) || 'file').toUpperCase());
       const subText = item.status === 'error'
         ? escapeHtml(item.error || '上傳失敗')
         : escapeHtml(item.name) + (unzipped ? ' · 已解壓縮' : '');
+      const fileProgressSpan = prog
+        ? `<span class="attachment-file-progress" data-progress-text>· ${escapeHtml(prog.shortLabel)}</span>`
+        : '';
       const content = item.kind === 'image'
         ? `<img src="${escapeHtml(item.previewUrl)}" alt="${escapeHtml(label)}">`
-        : `<div class="attachment-file"><strong>${isVideo ? '<span class="att-play-dot" aria-hidden="true">▶</span> ' : ''}${ext}</strong><span>${subText}</span></div>`;
+        : `<div class="attachment-file"><strong>${isVideo ? '<span class="att-play-dot" aria-hidden="true">▶</span> ' : ''}${ext}${fileProgressSpan}</strong><span>${subText}</span></div>`;
+      const progressOverlay = prog
+        ? `<div class="attachment-progress" aria-hidden="true">
+          ${item.kind === 'image' ? `<span class="attachment-progress-badge" data-progress-badge>${escapeHtml(prog.shortLabel)}</span>` : ''}
+          <div class="attachment-progress-track">
+            <div class="attachment-progress-fill" data-progress-fill data-indeterminate="${prog.indeterminate ? 'true' : 'false'}" style="width:${prog.indeterminate ? 42 : prog.percent}%"></div>
+          </div>
+        </div>`
+        : '';
       return `<div class="attachment ${item.status}${item.kind === 'file' ? ' file' : ''}${isVideo ? ' video' : ''}" data-key="${escapeHtml(item.key)}" title="${escapeHtml(label)}">
         <button type="button" class="attachment-open" data-preview aria-label="預覽 ${escapeHtml(label)}">${content}</button>
+        ${progressOverlay}
         <button type="button" class="attachment-remove" data-remove aria-label="移除 ${escapeHtml(item.name)}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
@@ -7411,6 +7924,55 @@
       box.innerHTML = attachments.map(attachmentHtml).join('');
       document.getElementById('sheet-attach').disabled = document.getElementById('sheet-send').disabled || attachments.length >= MAX_ATTACHMENTS;
     }
+    function syncAttViewerProgress(item) {
+      if (!attViewerOpen || attViewerSource !== 'composer' || !item || item.status !== 'uploading') return;
+      const items = attViewerCurrentItems();
+      const active = items[attViewerIndex];
+      if (!active || active.key !== item.key) return;
+      const prog = attachmentProgressMeta(item);
+      const meta = document.getElementById('att-viewer-meta');
+      const pill = meta && typeof meta.querySelector === 'function'
+        ? meta.querySelector('.att-viewer-status-pill.uploading')
+        : null;
+      if (pill) pill.textContent = prog.pillLabel;
+      const banner = document.getElementById('att-viewer-banner');
+      if (banner && !banner.hidden) banner.textContent = prog.bannerText;
+    }
+    function updateAttachmentProgress(key, patch) {
+      const idx = attachments.findIndex(item => item.key === key);
+      if (idx < 0) return false;
+      const cur = attachments[idx];
+      if (cur.status !== 'uploading') return false;
+      const next = { ...cur, ...patch };
+      if (next.progress === cur.progress && next.uploadPhase === cur.uploadPhase && next.remoteTarget === cur.remoteTarget) {
+        return true;
+      }
+      attachments[idx] = next;
+      const prog = attachmentProgressMeta(next);
+      const box = document.getElementById('sheet-attachments');
+      const chip = box && typeof box.querySelector === 'function'
+        ? box.querySelector(`.attachment[data-key="${CSS.escape(key)}"]`)
+        : null;
+      if (chip) {
+        const label = `${next.name}（${prog.pillLabel}）`;
+        chip.title = label;
+        const openBtn = chip.querySelector('.attachment-open');
+        if (openBtn) openBtn.setAttribute('aria-label', `預覽 ${label}`);
+        const badge = chip.querySelector('[data-progress-badge]');
+        if (badge) badge.textContent = prog.shortLabel;
+        const fileProg = chip.querySelector('[data-progress-text]');
+        if (fileProg) fileProg.textContent = `· ${prog.shortLabel}`;
+        const fill = chip.querySelector('[data-progress-fill]');
+        if (fill) {
+          fill.setAttribute('data-indeterminate', prog.indeterminate ? 'true' : 'false');
+          fill.style.width = `${prog.indeterminate ? 42 : prog.percent}%`;
+        }
+      } else {
+        renderAttachments();
+      }
+      syncAttViewerProgress(next);
+      return true;
+    }
     function patchAttachment(key, patch) {
       if (!attachments.some(item => item.key === key)) return false;
       attachments = attachments.map(item => item.key === key ? { ...item, ...patch } : item);
@@ -7421,6 +7983,7 @@
     }
     function clearAttachments() {
       uploadQueue = [];
+      abortAllAttachmentUploads();
       attachments.forEach(revokeAttachmentUrls);
       attachments = [];
       renderAttachments();
@@ -7432,6 +7995,7 @@
       if (!item) return;
       sheetComposerDirty = true;
       uploadQueue = uploadQueue.filter(task => task.key !== key);
+      abortAttachmentUpload(key);
       revokeAttachmentUrls(item);
       attachments = attachments.filter(row => row.key !== key);
       renderAttachments();
@@ -7458,19 +8022,81 @@
       const item = attachments.find(row => row.key === key);
       if (!sheetOpen || !agent || !item || item.status !== 'error' || !item.file) return false;
       sheetComposerDirty = true;
-      patchAttachment(key, { status: 'uploading', error: '' });
+      patchAttachment(key, { status: 'uploading', uploadPhase: 'queued', progress: null, error: '' });
       setSheetStatus('');
       enqueueUpload(agent, key, item.file);
       return true;
     }
-    async function postUploadPayload(payload) {
+    function sendUploadRequestXhr(serializedBody, { key = '', onProgress = null } = {}) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        if (key) activeUploadRequests.set(key, xhr);
+        const cleanup = () => {
+          if (key && activeUploadRequests.get(key) === xhr) activeUploadRequests.delete(key);
+        };
+        xhr.open('POST', '/api/upload');
+        xhr.setRequestHeader('Content-Type', 'application/json');
+        xhr.setRequestHeader('X-Tmux-Attn-Request', '1');
+        if (onProgress) onProgress({ phase: 'uploading', progress: 0 });
+        if (xhr.upload) {
+          xhr.upload.onprogress = (event) => {
+            if (!onProgress || !event || !event.lengthComputable || !(event.total > 0)) return;
+            const pct = Math.min(99, Math.max(0, Math.round((event.loaded / event.total) * 100)));
+            onProgress({ phase: 'uploading', progress: pct });
+          };
+          xhr.upload.onload = () => {
+            if (onProgress) onProgress({ phase: 'processing', progress: 100 });
+          };
+        }
+        xhr.onload = () => {
+          cleanup();
+          if (xhr.status === 401 && window.location && typeof window.location.reload === 'function') {
+            window.location.reload();
+          }
+          let body = null;
+          try { body = JSON.parse(xhr.responseText || ''); } catch (_) { body = null; }
+          if (xhr.status >= 200 && xhr.status < 300 && body && body.ok) {
+            resolve(body);
+            return;
+          }
+          const serverError = body && body.error ? body.error : `HTTP ${xhr.status}`;
+          const transient = (xhr.status === 503 || xhr.status === 504
+            || (xhr.status === 502 && serverError !== PEER_OUTDATED));
+          const err = new Error(serverError);
+          err.transient = transient;
+          reject(err);
+        };
+        xhr.onerror = () => {
+          cleanup();
+          reject(new TypeError('Failed to fetch'));
+        };
+        xhr.ontimeout = () => {
+          cleanup();
+          reject(new TypeError('Upload timed out'));
+        };
+        xhr.onabort = () => {
+          cleanup();
+          const err = new Error('Upload aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        xhr.send(serializedBody);
+      });
+    }
+    async function postUploadPayload(payload, { key = '', onProgress = null } = {}) {
       let lastError = null;
+      const useXhr = typeof XMLHttpRequest === 'function';
+      const serialized = JSON.stringify(payload);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
+          if (useXhr) {
+            return await sendUploadRequestXhr(serialized, { key, onProgress });
+          }
+          if (onProgress) onProgress({ phase: 'uploading', progress: null });
           const res = await fetch('/api/upload', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
+            body: serialized,
           });
           let body = null;
           try { body = await res.json(); } catch (_) { body = null; }
@@ -7484,8 +8110,8 @@
           }
           throw new Error(serverError);
         } catch (err) {
-          const isNetwork = err && err.name === 'TypeError';
-          if (attempt === 0 && isNetwork) {
+          if (err && err.name === 'AbortError') throw err;
+          if (attempt === 0 && err && (err.transient || err.name === 'TypeError')) {
             lastError = err;
             continue;
           }
@@ -7613,7 +8239,10 @@
     async function uploadAttachment(agent, key, file) {
       const sheetKey = agentKey(agent);
       const stillWanted = () => sheetOpen && selectedKey === sheetKey && attachments.some(item => item.key === key);
+      const remoteTarget = isRemoteUploadTarget(agent);
       try {
+        if (!stillWanted()) return;
+        updateAttachmentProgress(key, { uploadPhase: 'preparing', progress: null, remoteTarget });
         const isImage = attachmentKind(file) === 'image';
         const blob = isImage ? await prepareImage(file) : file;
         if (!stillWanted()) return;
@@ -7641,6 +8270,12 @@
         const body = await postUploadPayload({
           host: agent.host || '', pane: agent.pane, pid: agent.pid, data,
           ...(uploadName ? { filename: uploadName } : {}),
+        }, {
+          key,
+          onProgress: ({ phase, progress }) => {
+            if (!stillWanted()) return;
+            updateAttachmentProgress(key, { uploadPhase: phase, progress, remoteTarget });
+          },
         });
         if (stillWanted()) {
           const cur = attachments.find(item => item.key === key);
@@ -7649,6 +8284,8 @@
           const finalSize = Number(body.bytes) || Number(blob.size) || (cur && cur.size) || 0;
           patchAttachment(key, {
             status: 'ready',
+            uploadPhase: '',
+            progress: null,
             uploadId: body.id,
             extracted: Number(body.extracted) || 0,
             size: finalSize,
@@ -7657,9 +8294,10 @@
           });
         }
       } catch (e) {
+        if (e && e.name === 'AbortError') return;
         if (stillWanted()) {
           const reason = friendlyError((e && e.message) || '上傳失敗');
-          patchAttachment(key, { status: 'error', error: reason });
+          patchAttachment(key, { status: 'error', uploadPhase: '', progress: null, error: reason });
           const failedItem = attachments.find(item => item.key === key);
           const name = failedItem ? failedItem.name : (file?.name || '附件');
           setSheetStatus(`${name} 上傳失敗：${reason}（點選附件可預覽並重試）`, 'bad');
@@ -7705,6 +8343,9 @@
         sha256: kind === 'file' ? rawSha256 : '',
         rawSha256,
         status: 'uploading',
+        uploadPhase: 'queued',
+        progress: null,
+        remoteTarget: false,
         uploadId: '',
         extracted: 0,
         error: '',
@@ -7936,7 +8577,7 @@
       const details = [
         formatBytes(item.size),
         item.extracted > 0 ? `已解壓縮 ${item.extracted} 個檔案` : '',
-        item.status === 'uploading' ? '上傳中…' : item.status === 'error' ? (item.error || '上傳失敗') : '',
+        item.status === 'uploading' ? attachmentProgressMeta(item).pillLabel : item.status === 'error' ? (item.error || '上傳失敗') : '',
       ].filter(Boolean).join(' · ');
       return `<div class="att-preview-card">
         <div class="att-preview-badge">${escapeHtml(ext)}</div>
@@ -8032,7 +8673,7 @@
       let statusPill = '';
       if (attViewerSource === 'composer') {
         if (item.status === 'ready') statusPill = '<span class="att-viewer-status-pill ready">已上傳</span>';
-        else if (item.status === 'uploading') statusPill = '<span class="att-viewer-status-pill uploading">上傳中</span>';
+        else if (item.status === 'uploading') statusPill = `<span class="att-viewer-status-pill uploading">${escapeHtml(attachmentProgressMeta(item).pillLabel)}</span>`;
         else if (item.status === 'error') statusPill = '<span class="att-viewer-status-pill error">上傳失敗</span>';
       }
       document.getElementById('att-viewer-meta').innerHTML = `<span>${escapeHtml(parts.join(' · '))}</span>${statusPill}`;
@@ -8057,7 +8698,7 @@
       } else if (attViewerSource === 'composer' && item.status === 'uploading') {
         banner.hidden = false;
         banner.className = 'att-viewer-banner uploading';
-        banner.textContent = '正在上傳至主機，你可以先滑動確認其他附件…';
+        banner.textContent = attachmentProgressMeta(item).bannerText;
       } else {
         banner.hidden = true;
         banner.className = 'att-viewer-banner';
@@ -8655,6 +9296,8 @@
       renderSheetQuestions();
       sheetComposerDirty = false;
       applyDraftToComposer(agent, local);
+      renderQuickReplyBar(agent);
+      fetchQuickReplies();
       setRetryMessage('');
       fillSheet(agent, { refreshPreview: true });
       document.getElementById('sheet-status').textContent = '';
@@ -9340,7 +9983,8 @@
         return;
       }
       if (event.key !== 'Escape') return;
-      if (workOpen) closeWork();
+      if (qrModalOpen) closeQuickReplyManager();
+      else if (workOpen) closeWork();
       else if (infoOpen) closeInfo({ focusToggle: true });
       else if (moreOpen()) { setMoreOpen(false); moreToggle.focus(); }
       else if (tableViewerOpen) closeTableViewer();
@@ -9845,6 +10489,374 @@
       resetAttDrag();
       renderAttViewer();
     });
+    // ---- quick replies strip & manager modal -------------------------------
+    const QR_STORAGE_KEY = 'tmux-attn:quick-replies-v1';
+    let qrState = (() => {
+      try {
+        const raw = localStorage.getItem(QR_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && Array.isArray(parsed.pinned) && Array.isArray(parsed.learned)) {
+          return {
+            pinned: parsed.pinned,
+            learned: parsed.learned,
+            hidden_count: Number(parsed.hidden_count) || 0,
+          };
+        }
+      } catch (_) {}
+      return { pinned: [], learned: [], hidden_count: 0 };
+    })();
+    let qrLoaded = false;
+    let qrFetchPromise = null;
+    let qrModalOpen = false;
+    let qrEditingId = '';
+    let qrBusy = false;
+    let qrSendingKey = '';
+    let qrReturnFocus = null;
+
+    function normalizeQrAgent(agent) {
+      const raw = String((agent && (agent.agent || agent.cli)) || '').trim().toLowerCase();
+      return raw === 'cursor' ? 'agent' : raw;
+    }
+    function applyQuickRepliesState(data) {
+      if (!data || !data.ok) return;
+      qrState = {
+        pinned: Array.isArray(data.pinned) ? data.pinned : [],
+        learned: Array.isArray(data.learned) ? data.learned : [],
+        hidden_count: Number(data.hidden_count) || 0,
+      };
+      qrLoaded = true;
+      try { localStorage.setItem(QR_STORAGE_KEY, JSON.stringify(qrState)); } catch (_) {}
+      if (sheetOpen) renderQuickReplyBar();
+      if (qrModalOpen) renderQuickReplyManager();
+    }
+    async function fetchQuickReplies({ force = false } = {}) {
+      if (qrLoaded && !force) return qrState;
+      if (qrFetchPromise && !force) return qrFetchPromise;
+      const run = (async () => {
+        try {
+          const res = await fetch('/api/quick-replies', { cache: 'no-store' });
+          const data = await res.json();
+          if (res.ok && data && data.ok) applyQuickRepliesState(data);
+        } catch (_) { /* Keep cached quick replies when hub is briefly unreachable. */ }
+        return qrState;
+      })();
+      qrFetchPromise = run;
+      try { return await run; }
+      finally { if (qrFetchPromise === run) qrFetchPromise = null; }
+    }
+    function setQrModalStatus(message, kind = '') {
+      const el = document.getElementById('qr-status');
+      el.className = kind ? `qr-status ${kind}` : 'qr-status';
+      el.textContent = message;
+    }
+    async function mutateQuickReplies(payload, successMessage = '') {
+      qrBusy = true;
+      if (qrModalOpen) renderQuickReplyManager();
+      try {
+        const res = await fetch('/api/quick-replies', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+        applyQuickRepliesState(data);
+        if (successMessage) setQrModalStatus(successMessage, 'ok');
+        return data;
+      } catch (err) {
+        setQrModalStatus(friendlyError((err && err.message) || '操作失敗'), 'bad');
+        return null;
+      } finally {
+        qrBusy = false;
+        if (qrModalOpen) renderQuickReplyManager();
+      }
+    }
+    function renderQuickReplyBar(agentOverride = null) {
+      const strip = document.getElementById('sheet-qr-strip');
+      const agent = agentOverride || latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
+      const cli = normalizeQrAgent(agent);
+      const pinned = qrState.pinned.filter(item => !item.agent || !cli || item.agent === cli);
+      const learned = qrState.learned;
+      if (!pinned.length && !learned.length) {
+        strip.innerHTML = '<button type="button" class="qr-chip empty-cta" data-qr-open-manager>＋ 快捷回覆</button>';
+        return;
+      }
+      const disabledAll = Boolean(qrSendingKey);
+      const pinnedHtml = pinned.map((item) => {
+        const titleText = item.label || item.text;
+        const sending = qrSendingKey === item.id;
+        const tip = item.auto_send
+          ? `${item.text}（點擊直接送出）`
+          : `${item.text}（點擊填入輸入框）`;
+        return `<button type="button" class="qr-chip${item.auto_send ? ' auto-send' : ''}" data-qr-pinned="${escapeHtml(item.id)}" title="${escapeHtml(tip)}"${disabledAll ? ' disabled' : ''}>${item.auto_send ? '<span class="qr-bolt" aria-hidden="true">⚡</span>' : ''}<span class="qr-chip-label">${escapeHtml(sending ? '送出中…' : titleText)}</span></button>`;
+      }).join('');
+      const learnedHtml = learned.map((item, idx) => {
+        const tip = `${item.text}（常用 ${Number(item.count) || 0} 次 · 點擊填入輸入框）`;
+        return `<button type="button" class="qr-chip learned" data-qr-learned="${idx}" title="${escapeHtml(tip)}"${disabledAll ? ' disabled' : ''}><span class="qr-chip-label">${escapeHtml(item.text)}</span></button>`;
+      }).join('');
+      strip.innerHTML = pinnedHtml + learnedHtml;
+    }
+    function insertQuickReplyText(text) {
+      const input = document.getElementById('sheet-text');
+      const cur = input.value || '';
+      if (!cur.trim()) {
+        input.value = text;
+      } else if (/\s$/.test(cur)) {
+        input.value = cur + text;
+      } else {
+        input.value = cur + '\n' + text;
+      }
+      sheetComposerDirty = true;
+      saveCurrentReplyDraft();
+      if (readerOpen) refreshReaderReplyTrigger();
+      if (typeof input.focus === 'function') input.focus();
+      if (typeof input.setSelectionRange === 'function') {
+        const pos = input.value.length;
+        try { input.setSelectionRange(pos, pos); } catch (_) {}
+      }
+    }
+    async function sendQuickReplyImmediate(item) {
+      const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
+      const sendBtn = document.getElementById('sheet-send');
+      if (!agent || !item || qrSendingKey || sendBtn.disabled) return;
+      const targetKey = agentKey(agent);
+      qrSendingKey = item.id;
+      renderQuickReplyBar(agent);
+      setSheetStatus('送出中…');
+      try {
+        const res = await fetch('/api/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            host: agent.host || '', pane: agent.pane, pid: agent.pid,
+            text: item.text, submit: true, images: [],
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+        sentAt.set(targetKey, Date.now());
+        fetchQuickReplies({ force: true });
+        refresh();
+        setTimeout(refresh, 1500);
+        if (/^\s*\/(?:new|clear|reset)\s*$/i.test(item.text)) setTimeout(refresh, 4000);
+        if (!sheetOpen || selectedKey !== targetKey) return;
+        const hasDraft = Boolean((document.getElementById('sheet-text').value || '').trim()) || attachments.length > 0;
+        if (!hasDraft) {
+          closeSheet();
+        } else {
+          setSheetStatus(`已送出：${item.label || item.text}`, 'ok');
+        }
+      } catch (e) {
+        if (sheetOpen && selectedKey === targetKey) {
+          setSheetStatus((e && e.message) || '送出失敗', 'bad');
+        }
+      } finally {
+        qrSendingKey = '';
+        if (sheetOpen) renderQuickReplyBar();
+      }
+    }
+    function resetQuickReplyForm() {
+      qrEditingId = '';
+      document.getElementById('qr-input-text').value = '';
+      document.getElementById('qr-input-label').value = '';
+      document.getElementById('qr-input-agent').value = '';
+      document.getElementById('qr-input-autosend').checked = false;
+      document.getElementById('qr-submit').textContent = '新增快捷回覆';
+      document.getElementById('qr-cancel-edit').hidden = true;
+    }
+    function startEditQuickReply(id) {
+      const item = qrState.pinned.find(row => row.id === id);
+      if (!item) return;
+      qrEditingId = item.id;
+      document.getElementById('qr-input-text').value = item.text || '';
+      document.getElementById('qr-input-label').value = item.label || '';
+      document.getElementById('qr-input-agent').value = item.agent || '';
+      document.getElementById('qr-input-autosend').checked = Boolean(item.auto_send);
+      document.getElementById('qr-submit').textContent = '儲存變更';
+      document.getElementById('qr-cancel-edit').hidden = false;
+      setQrModalStatus('');
+      document.getElementById('qr-input-text').focus();
+    }
+    function renderQuickReplyManager() {
+      const pinnedBox = document.getElementById('qr-pinned-list');
+      const learnedBox = document.getElementById('qr-learned-list');
+      const unhideBtn = document.getElementById('qr-unhide-btn');
+      const importBtn = document.getElementById('qr-import-btn');
+      const submitBtn = document.getElementById('qr-submit');
+      submitBtn.disabled = qrBusy;
+      importBtn.disabled = qrBusy;
+      unhideBtn.hidden = !(qrState.hidden_count > 0);
+      unhideBtn.disabled = qrBusy;
+      if (qrState.hidden_count > 0) unhideBtn.textContent = `恢復已隱藏 (${qrState.hidden_count})`;
+
+      if (!qrState.pinned.length) {
+        pinnedBox.innerHTML = '<p class="qr-empty">尚未新增置頂快捷回覆。你可以在上方新增常用語，或將下方自動學習到的句子置頂。</p>';
+      } else {
+        pinnedBox.innerHTML = qrState.pinned.map((item, idx) => {
+          const title = item.label || item.text;
+          const showSub = Boolean(item.label && item.label !== item.text);
+          const tags = [
+            item.auto_send ? '<span class="qr-tag bolt">⚡ 直接送出</span>' : '',
+            item.agent ? `<span class="qr-tag">${escapeHtml(AGENT_LABELS[item.agent] || item.agent)}</span>` : '',
+          ].join('');
+          return `<div class="qr-row" data-qr-row-id="${escapeHtml(item.id)}">
+            <div class="qr-row-main">
+              <div class="qr-row-title"><span>${escapeHtml(title)}</span>${tags}</div>
+              ${showSub ? `<div class="qr-row-sub">${escapeHtml(item.text)}</div>` : ''}
+            </div>
+            <div class="qr-row-actions">
+              <button type="button" class="qr-mini-btn" data-qr-move="-1" aria-label="上移"${qrBusy || idx === 0 ? ' disabled' : ''}>↑</button>
+              <button type="button" class="qr-mini-btn" data-qr-move="1" aria-label="下移"${qrBusy || idx === qrState.pinned.length - 1 ? ' disabled' : ''}>↓</button>
+              <button type="button" class="qr-mini-btn" data-qr-edit${qrBusy ? ' disabled' : ''}>編輯</button>
+              <button type="button" class="qr-mini-btn danger" data-qr-delete${qrBusy ? ' disabled' : ''}>刪除</button>
+            </div>
+          </div>`;
+        }).join('');
+      }
+
+      if (!qrState.learned.length) {
+        learnedBox.innerHTML = '<p class="qr-empty">當你從網頁送出相同的短句達 2 次以上，會自動出現在這裡；也可以點上方「從近期對話掃描」立即匯入。</p>';
+      } else {
+        learnedBox.innerHTML = qrState.learned.map((item, idx) => `<div class="qr-row" data-qr-learned-idx="${idx}">
+          <div class="qr-row-main">
+            <div class="qr-row-title"><span>${escapeHtml(item.text)}</span><span class="qr-tag">用過 ${Number(item.count) || 0} 次</span></div>
+          </div>
+          <div class="qr-row-actions">
+            <button type="button" class="qr-mini-btn" data-qr-pin="insert"${qrBusy ? ' disabled' : ''}>置頂</button>
+            <button type="button" class="qr-mini-btn" data-qr-pin="send"${qrBusy ? ' disabled' : ''}>⚡置頂</button>
+            <button type="button" class="qr-mini-btn danger" data-qr-hide${qrBusy ? ' disabled' : ''}>隱藏</button>
+          </div>
+        </div>`).join('');
+      }
+    }
+    function openQuickReplyManager() {
+      qrReturnFocus = document.activeElement || null;
+      qrModalOpen = true;
+      resetQuickReplyForm();
+      setQrModalStatus('');
+      document.getElementById('qr-overlay').hidden = false;
+      renderQuickReplyManager();
+      fetchQuickReplies({ force: true });
+      requestAnimationFrame(() => document.getElementById('qr-input-text').focus());
+    }
+    function closeQuickReplyManager({ restoreFocus = true } = {}) {
+      if (!qrModalOpen) return;
+      qrModalOpen = false;
+      resetQuickReplyForm();
+      document.getElementById('qr-overlay').hidden = true;
+      const target = qrReturnFocus;
+      qrReturnFocus = null;
+      if (restoreFocus && target && typeof target.focus === 'function') target.focus();
+    }
+
+    document.getElementById('sheet-qr-manage').addEventListener('click', openQuickReplyManager);
+    document.getElementById('sheet-qr-strip').addEventListener('click', (event) => {
+      if (event.target.closest('[data-qr-open-manager]')) {
+        openQuickReplyManager();
+        return;
+      }
+      const pinnedBtn = event.target.closest('[data-qr-pinned]');
+      if (pinnedBtn) {
+        const item = qrState.pinned.find(row => row.id === pinnedBtn.dataset.qrPinned);
+        if (!item) return;
+        if (item.auto_send) sendQuickReplyImmediate(item);
+        else insertQuickReplyText(item.text);
+        return;
+      }
+      const learnedBtn = event.target.closest('[data-qr-learned]');
+      if (learnedBtn) {
+        const item = qrState.learned[Number(learnedBtn.dataset.qrLearned)];
+        if (item) insertQuickReplyText(item.text);
+      }
+    });
+    document.getElementById('qr-close').addEventListener('click', () => closeQuickReplyManager());
+    document.getElementById('qr-overlay').addEventListener('click', (event) => {
+      if (event.target === document.getElementById('qr-overlay')) closeQuickReplyManager();
+    });
+    document.getElementById('qr-cancel-edit').addEventListener('click', () => {
+      resetQuickReplyForm();
+      setQrModalStatus('');
+    });
+    document.getElementById('qr-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (qrBusy) return;
+      const text = (document.getElementById('qr-input-text').value || '').trim();
+      const label = (document.getElementById('qr-input-label').value || '').trim();
+      const agent = document.getElementById('qr-input-agent').value || '';
+      const auto_send = Boolean(document.getElementById('qr-input-autosend').checked);
+      if (!text) {
+        setQrModalStatus('請輸入回覆內容', 'bad');
+        return;
+      }
+      const editing = qrEditingId;
+      const res = await mutateQuickReplies({
+        action: 'save',
+        ...(editing ? { id: editing } : {}),
+        text, label, agent, auto_send,
+      }, editing ? '已更新快捷回覆' : '已新增快捷回覆');
+      if (res) resetQuickReplyForm();
+    });
+    document.getElementById('qr-pinned-list').addEventListener('click', async (event) => {
+      if (qrBusy) return;
+      const row = event.target.closest('[data-qr-row-id]');
+      if (!row) return;
+      const id = row.dataset.qrRowId;
+      if (event.target.closest('[data-qr-edit]')) {
+        startEditQuickReply(id);
+        return;
+      }
+      if (event.target.closest('[data-qr-delete]')) {
+        if (qrEditingId === id) resetQuickReplyForm();
+        await mutateQuickReplies({ action: 'delete', id }, '已刪除快捷回覆');
+        return;
+      }
+      const moveBtn = event.target.closest('[data-qr-move]');
+      if (moveBtn) {
+        const delta = Number(moveBtn.dataset.qrMove);
+        const ids = qrState.pinned.map(item => item.id);
+        const idx = ids.indexOf(id);
+        const nextIdx = idx + delta;
+        if (idx < 0 || nextIdx < 0 || nextIdx >= ids.length) return;
+        [ids[idx], ids[nextIdx]] = [ids[nextIdx], ids[idx]];
+        await mutateQuickReplies({ action: 'reorder', ids }, '已更新排序');
+      }
+    });
+    document.getElementById('qr-learned-list').addEventListener('click', async (event) => {
+      if (qrBusy) return;
+      const row = event.target.closest('[data-qr-learned-idx]');
+      if (!row) return;
+      const item = qrState.learned[Number(row.dataset.qrLearnedIdx)];
+      if (!item) return;
+      const pinBtn = event.target.closest('[data-qr-pin]');
+      if (pinBtn) {
+        const autoSend = pinBtn.dataset.qrPin === 'send';
+        await mutateQuickReplies(
+          { action: 'pin_learned', norm: item.norm, auto_send: autoSend },
+          autoSend ? '已置頂並設為 ⚡ 直接送出' : '已置頂至快捷回覆',
+        );
+        return;
+      }
+      if (event.target.closest('[data-qr-hide]')) {
+        await mutateQuickReplies({ action: 'hide_learned', norm: item.norm }, '已隱藏該常用句');
+      }
+    });
+    document.getElementById('qr-import-btn').addEventListener('click', async () => {
+      if (qrBusy) return;
+      setQrModalStatus('正在掃描近期對話…');
+      const res = await mutateQuickReplies({ action: 'import_history' });
+      if (res) {
+        const imported = Number(res.imported) || 0;
+        const scanned = Number(res.scanned_files) || 0;
+        setQrModalStatus(imported > 0
+          ? `已從 ${scanned} 份近期對話匯入 ${imported} 句常用回覆`
+          : `已掃描 ${scanned} 份近期對話，暫無重複達 2 次的新短句`, 'ok');
+      }
+    });
+    document.getElementById('qr-unhide-btn').addEventListener('click', async () => {
+      if (qrBusy) return;
+      await mutateQuickReplies({ action: 'unhide_all' }, '已恢復所有隱藏的常用句');
+    });
+
     const sheetForm = document.getElementById('sheet-form');
     sheetForm.addEventListener('dragenter', (event) => {
       if (!hasDraggedFiles(event)) return;
@@ -9919,6 +10931,7 @@
         clearAttachments();
         if (input.value) saveCurrentReplyDraft();
         sentAt.set(agentKey(agent), Date.now());
+        fetchQuickReplies({ force: true });
         refresh();
         setTimeout(refresh, 1500);
         // /new, /clear and /reset replace the whole conversation; the host's snapshot can lag a few seconds.

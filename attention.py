@@ -5987,6 +5987,21 @@ def web_later_db():
             pane TEXT NOT NULL, pid TEXT NOT NULL, sent_at INTEGER NOT NULL,
             text TEXT NOT NULL, items TEXT NOT NULL)''')
         con.execute('CREATE INDEX IF NOT EXISTS sent_attachments_pane ON sent_attachments(pane, pid, sent_at)')
+        con.execute('''CREATE TABLE IF NOT EXISTS quick_replies (
+            id TEXT PRIMARY KEY,
+            text TEXT NOT NULL,
+            label TEXT NOT NULL DEFAULT '',
+            auto_send INTEGER NOT NULL DEFAULT 0,
+            agent TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0)''')
+        con.execute('''CREATE TABLE IF NOT EXISTS sent_phrases (
+            norm TEXT PRIMARY KEY,
+            text TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
+            last_used INTEGER NOT NULL DEFAULT 0,
+            agent TEXT NOT NULL DEFAULT '',
+            hidden INTEGER NOT NULL DEFAULT 0)''')
         return con
     except Exception:
         con.close()
@@ -6250,6 +6265,367 @@ def draft_get_response(query):
     if draft['attachments']:
         draft = {**draft, 'attachments': enrich_draft_attachments(host, draft['attachments'])}
     return 200, {'ok': True, 'draft': draft}
+
+
+QUICK_REPLY_MAX_ITEMS = 60
+QUICK_REPLY_MAX_TEXT = 300
+QUICK_REPLY_MAX_LABEL = 40
+QUICK_REPLY_LEARN_MIN_CHARS = 2
+QUICK_REPLY_LEARN_MAX_CHARS = 100
+QUICK_REPLY_LEARN_MIN_COUNT = 2
+QUICK_REPLY_AUTO_LIMIT = 8
+QUICK_REPLY_MAX_LEARNED_ROWS = 500
+QUICK_REPLY_MAX_HIDDEN_ROWS = 200
+QUICK_REPLY_AGENTS = frozenset({'', 'claude', 'codex', 'pi', 'opencode', 'agent', 'agy', 'grok'})
+QUICK_REPLY_ID_RE = re.compile(r'^qr-[0-9a-f]{8,24}\Z')
+_QR_PURE_URL_RE = re.compile(r'^https?://\S+\Z', re.I)
+_QR_SECRET_RE = re.compile(
+    r'(?:\bsk-[A-Za-z0-9_-]{12,}|\bgh[pousr]_[A-Za-z0-9]{16,}|\bgithub_pat_[A-Za-z0-9_]{20,}'
+    r'|\bxox[baprs]-[A-Za-z0-9-]{12,}|\bAIza[0-9A-Za-z_-]{20,}|\bAKIA[0-9A-Z]{16}\b'
+    r'|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|-----BEGIN\s+[A-Z ]+-----'
+    r'|\b(?:password|passwd|secret|api[_-]?key|access[_-]?token)\s*[:=]\s*\S+)',
+    re.I,
+)
+_QR_LONG_OPAQUE_TOKEN_RE = re.compile(r'(?<!\S)(?=[A-Za-z0-9._+/=-]{36,}(?!\S))(?=[A-Za-z0-9._+/=-]*[A-Za-z])(?=[A-Za-z0-9._+/=-]*[0-9])[A-Za-z0-9._+/=-]+(?!\S)')
+
+
+def normalize_quick_reply_key(text):
+    if not isinstance(text, str):
+        return ''
+    return re.sub(r'\s+', ' ', text.strip()).lower()
+
+
+def sanitize_quick_reply_agent(value):
+    if value is None or value == '':
+        return ''
+    if not isinstance(value, str):
+        return None
+    agent = value.strip().lower()
+    if agent == 'cursor':
+        agent = 'agent'
+    return agent if agent in QUICK_REPLY_AGENTS else None
+
+
+def sanitize_learnable_phrase(text):
+    """Return trimmed short phrase eligible for auto-learned quick replies, or None."""
+    if not isinstance(text, str):
+        return None
+    cleaned = text.replace('\r\n', '\n').replace('\r', '\n').strip()
+    if not (QUICK_REPLY_LEARN_MIN_CHARS <= len(cleaned) <= QUICK_REPLY_LEARN_MAX_CHARS):
+        return None
+    if cleaned.count('\n') > 1:
+        return None
+    if has_control_chars(cleaned, '\n\t'):
+        return None
+    if '```' in cleaned:
+        return None
+    if _QR_PURE_URL_RE.fullmatch(cleaned):
+        return None
+    if _QR_SECRET_RE.search(cleaned) or _QR_LONG_OPAQUE_TOKEN_RE.search(cleaned):
+        return None
+    norm = normalize_quick_reply_key(cleaned)
+    if len(norm) < QUICK_REPLY_LEARN_MIN_CHARS:
+        return None
+    return cleaned
+
+
+def _prune_sent_phrases(con):
+    con.execute('''DELETE FROM sent_phrases WHERE hidden=0 AND norm NOT IN (
+        SELECT norm FROM sent_phrases WHERE hidden=0 ORDER BY last_used DESC, count DESC LIMIT ?)''',
+        (QUICK_REPLY_MAX_LEARNED_ROWS,))
+    con.execute('''DELETE FROM sent_phrases WHERE hidden=1 AND norm NOT IN (
+        SELECT norm FROM sent_phrases WHERE hidden=1 ORDER BY last_used DESC LIMIT ?)''',
+        (QUICK_REPLY_MAX_HIDDEN_ROWS,))
+
+
+def record_sent_phrase(text, agent='', now=None):
+    """Record a short sent message for auto-learned quick replies on the web hub."""
+    cleaned = sanitize_learnable_phrase(text)
+    if not cleaned:
+        return False
+    norm = normalize_quick_reply_key(cleaned)
+    safe_agent = sanitize_quick_reply_agent(agent) or ''
+    ts = int(time.time() if now is None else now)
+    with closing(web_later_db()) as con, con:
+        con.execute('''INSERT INTO sent_phrases(norm, text, count, last_used, agent, hidden)
+            VALUES(?, ?, 1, ?, ?, 0)
+            ON CONFLICT(norm) DO UPDATE SET
+                text=excluded.text,
+                count=sent_phrases.count + 1,
+                last_used=MAX(sent_phrases.last_used, excluded.last_used),
+                agent=CASE WHEN excluded.agent != '' THEN excluded.agent ELSE sent_phrases.agent END''',
+            (norm, cleaned, ts, safe_agent))
+        _prune_sent_phrases(con)
+    return True
+
+
+def read_quick_replies(now=None):
+    """Return pinned quick replies plus frecency-ranked auto-learned suggestions."""
+    ts = float(time.time() if now is None else now)
+    with closing(web_later_db()) as con:
+        pinned_rows = con.execute('''SELECT id, text, label, auto_send, agent, sort_order, updated_at
+            FROM quick_replies ORDER BY sort_order ASC, updated_at ASC, id ASC''').fetchall()
+        learned_rows = con.execute('''SELECT norm, text, count, last_used, agent
+            FROM sent_phrases WHERE hidden=0 AND count>=?''', (QUICK_REPLY_LEARN_MIN_COUNT,)).fetchall()
+        hidden_count = con.execute('SELECT COUNT(*) FROM sent_phrases WHERE hidden=1').fetchone()[0]
+    pinned = [{
+        'id': row[0],
+        'text': row[1],
+        'label': row[2] or '',
+        'auto_send': bool(row[3]),
+        'agent': row[4] or '',
+        'sort_order': int(row[5]),
+    } for row in pinned_rows]
+    pinned_norms = {normalize_quick_reply_key(item['text']) for item in pinned}
+    scored = []
+    for norm, text, count, last_used, agent in learned_rows:
+        if norm in pinned_norms:
+            continue
+        age_days = max(0.0, (ts - float(last_used or 0)) / 86400.0)
+        score = float(count) / (1.0 + age_days / 14.0)
+        scored.append((score, int(count), int(last_used or 0), {
+            'norm': norm,
+            'text': text,
+            'count': int(count),
+            'last_used': int(last_used or 0),
+            'agent': agent or '',
+        }))
+    scored.sort(key=lambda item: (-item[0], -item[1], -item[2], item[3]['text']))
+    learned = [item[3] for item in scored[:QUICK_REPLY_AUTO_LIMIT]]
+    return {'ok': True, 'pinned': pinned, 'learned': learned, 'hidden_count': int(hidden_count)}
+
+
+def _recent_local_transcripts(limit=30):
+    """Collect up to `limit` newest local transcript files across active panes and agent stores."""
+    candidates = {}
+    try:
+        with closing(db()) as con:
+            rows = con.execute("SELECT transcript_path, agent FROM panes WHERE transcript_path != ''").fetchall()
+        for row in rows:
+            p = Path(row['transcript_path'])
+            if p.is_file():
+                try:
+                    candidates[str(p)] = (p.stat().st_mtime, p, (row['agent'] or '').lower())
+                except OSError:
+                    pass
+    except (OSError, sqlite3.Error):
+        pass
+    home = Path.home()
+    roots = [
+        (home / '.claude' / 'projects', '*.jsonl', 'claude'),
+        (home / '.codex' / 'sessions', '*.jsonl', 'codex'),
+        (home / '.pi' / 'agent' / 'sessions', '*.jsonl', 'pi'),
+        (home / '.gemini' / 'antigravity-cli' / 'brain', 'transcript.jsonl', 'agy'),
+    ]
+    for root, pattern, agent in roots:
+        if not root.is_dir():
+            continue
+        try:
+            for path in root.rglob(pattern):
+                if str(path) in candidates:
+                    continue
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                if st.st_size <= 0 or st.st_size > 25 * 1024 * 1024:
+                    continue
+                candidates[str(path)] = (st.st_mtime, path, agent)
+                if len(candidates) >= limit * 4:
+                    break
+        except OSError:
+            continue
+    ordered = sorted(candidates.values(), key=lambda item: -item[0])[:limit]
+    return [(path, agent, mtime) for mtime, path, agent in ordered]
+
+
+def import_quick_reply_history(now=None, *, transcript_files=None):
+    """Idempotently scan recent transcripts & cached previews to seed auto-learned phrases."""
+    ts = int(time.time() if now is None else now)
+    counts = {}  # norm -> [text, count, last_used, agent]
+
+    def tally(messages, agent, mtime):
+        seen_ts = int(mtime or ts)
+        safe_agent = sanitize_quick_reply_agent(agent) or ''
+        for msg in messages or []:
+            cleaned = sanitize_learnable_phrase(msg)
+            if not cleaned:
+                continue
+            norm = normalize_quick_reply_key(cleaned)
+            entry = counts.get(norm)
+            if entry is None:
+                counts[norm] = [cleaned, 1, seen_ts, safe_agent]
+            else:
+                entry[1] += 1
+                if seen_ts >= entry[2]:
+                    entry[0] = cleaned
+                    entry[2] = seen_ts
+                    if safe_agent:
+                        entry[3] = safe_agent
+
+    files = _recent_local_transcripts(limit=30) if transcript_files is None else list(transcript_files)
+    scanned_files = 0
+    for item in files:
+        path, agent, mtime = item if len(item) == 3 else (item[0], item[1], ts)
+        users, _ = read_transcript(path, agent)
+        if users:
+            scanned_files += 1
+            tally(users, agent, mtime)
+
+    # Also include cached preview_users for panes whose transcript wasn't on disk.
+    if transcript_files is None:
+        try:
+            with closing(db()) as con:
+                rows = con.execute("SELECT preview_users, agent, preview_mtime FROM panes WHERE preview_users != '[]' AND transcript_path = ''").fetchall()
+            for row in rows:
+                try:
+                    users = json.loads(row['preview_users'] or '[]')
+                except ValueError:
+                    users = []
+                if isinstance(users, list) and users:
+                    tally(users, row['agent'] or '', row['preview_mtime'] or ts)
+        except (OSError, sqlite3.Error):
+            pass
+
+    imported = 0
+    with closing(web_later_db()) as con, con:
+        for norm, (text, count, last_used, agent) in counts.items():
+            if count < QUICK_REPLY_LEARN_MIN_COUNT:
+                continue
+            con.execute('''INSERT INTO sent_phrases(norm, text, count, last_used, agent, hidden)
+                VALUES(?, ?, ?, ?, ?, 0)
+                ON CONFLICT(norm) DO UPDATE SET
+                    text=CASE WHEN excluded.last_used >= sent_phrases.last_used THEN excluded.text ELSE sent_phrases.text END,
+                    count=MAX(sent_phrases.count, excluded.count),
+                    last_used=MAX(sent_phrases.last_used, excluded.last_used),
+                    agent=CASE WHEN excluded.agent != '' THEN excluded.agent ELSE sent_phrases.agent END''',
+                (norm, text, count, last_used, agent))
+            imported += 1
+        _prune_sent_phrases(con)
+    return {'scanned_files': scanned_files, 'imported': imported}
+
+
+def dispatch_quick_replies(payload, now=None):
+    """Create, update, reorder, pin, hide, or import hub-synced quick replies."""
+    if not isinstance(payload, dict):
+        return 400, {'ok': False, 'error': 'invalid json'}
+    action = payload.get('action') or ''
+    ts = int(time.time() if now is None else now)
+
+    if action == 'save':
+        raw_id = payload.get('id') or ''
+        if raw_id and (not isinstance(raw_id, str) or not QUICK_REPLY_ID_RE.fullmatch(raw_id)):
+            return 400, {'ok': False, 'error': 'invalid quick reply id'}
+        raw_text = payload.get('text')
+        if not isinstance(raw_text, str):
+            return 400, {'ok': False, 'error': 'text is required'}
+        text = raw_text.replace('\r\n', '\n').replace('\r', '\n').strip()
+        if not text or len(text) > QUICK_REPLY_MAX_TEXT:
+            return 400, {'ok': False, 'error': f'text must be 1 to {QUICK_REPLY_MAX_TEXT} characters'}
+        if has_control_chars(text, '\n\t'):
+            return 400, {'ok': False, 'error': 'text contains control characters'}
+        raw_label = payload.get('label', '')
+        if not isinstance(raw_label, str) or len(raw_label.strip()) > QUICK_REPLY_MAX_LABEL:
+            return 400, {'ok': False, 'error': f'label must be at most {QUICK_REPLY_MAX_LABEL} characters'}
+        label = clean(raw_label)
+        agent = sanitize_quick_reply_agent(payload.get('agent', ''))
+        if agent is None:
+            return 400, {'ok': False, 'error': 'invalid agent filter'}
+        auto_send = 1 if payload.get('auto_send') else 0
+        with closing(web_later_db()) as con, con:
+            if raw_id:
+                existing = con.execute('SELECT sort_order FROM quick_replies WHERE id=?', (raw_id,)).fetchone()
+                if not existing:
+                    return 404, {'ok': False, 'error': 'quick reply not found'}
+                con.execute('''UPDATE quick_replies
+                    SET text=?, label=?, auto_send=?, agent=?, updated_at=? WHERE id=?''',
+                    (text, label, auto_send, agent, ts, raw_id))
+                saved_id = raw_id
+            else:
+                norm = normalize_quick_reply_key(text)
+                rows = con.execute('SELECT id, text, sort_order FROM quick_replies').fetchall()
+                dup = next((row for row in rows if normalize_quick_reply_key(row[1]) == norm), None)
+                if dup:
+                    saved_id = dup[0]
+                    con.execute('''UPDATE quick_replies
+                        SET text=?, label=?, auto_send=?, agent=?, updated_at=? WHERE id=?''',
+                        (text, label, auto_send, agent, ts, saved_id))
+                else:
+                    if len(rows) >= QUICK_REPLY_MAX_ITEMS:
+                        return 409, {'ok': False, 'error': f'maximum {QUICK_REPLY_MAX_ITEMS} pinned quick replies reached'}
+                    next_order = max((int(row[2]) for row in rows), default=-1) + 1
+                    saved_id = 'qr-' + secrets.token_hex(6)
+                    con.execute('''INSERT INTO quick_replies(id, text, label, auto_send, agent, sort_order, updated_at)
+                        VALUES(?, ?, ?, ?, ?, ?, ?)''',
+                        (saved_id, text, label, auto_send, agent, next_order, ts))
+        result = read_quick_replies(now=ts)
+        result['saved_id'] = saved_id
+        return 200, result
+
+    if action == 'delete':
+        raw_id = payload.get('id') or ''
+        if not isinstance(raw_id, str) or not QUICK_REPLY_ID_RE.fullmatch(raw_id):
+            return 400, {'ok': False, 'error': 'invalid quick reply id'}
+        with closing(web_later_db()) as con, con:
+            con.execute('DELETE FROM quick_replies WHERE id=?', (raw_id,))
+        return 200, read_quick_replies(now=ts)
+
+    if action == 'reorder':
+        ids = payload.get('ids')
+        if not isinstance(ids, list) or not all(isinstance(i, str) and QUICK_REPLY_ID_RE.fullmatch(i) for i in ids):
+            return 400, {'ok': False, 'error': 'invalid ids list'}
+        with closing(web_later_db()) as con, con:
+            existing = [row[0] for row in con.execute(
+                'SELECT id FROM quick_replies ORDER BY sort_order ASC, updated_at ASC, id ASC').fetchall()]
+            seen = set()
+            ordered = []
+            for item_id in ids:
+                if item_id in existing and item_id not in seen:
+                    ordered.append(item_id)
+                    seen.add(item_id)
+            for item_id in existing:
+                if item_id not in seen:
+                    ordered.append(item_id)
+            for index, item_id in enumerate(ordered):
+                con.execute('UPDATE quick_replies SET sort_order=? WHERE id=?', (index, item_id))
+        return 200, read_quick_replies(now=ts)
+
+    if action == 'pin_learned':
+        norm = normalize_quick_reply_key(payload.get('norm') or '')
+        if not norm:
+            return 400, {'ok': False, 'error': 'norm is required'}
+        with closing(web_later_db()) as con:
+            row = con.execute('SELECT text FROM sent_phrases WHERE norm=?', (norm,)).fetchone()
+        if not row:
+            return 404, {'ok': False, 'error': 'learned phrase not found'}
+        return dispatch_quick_replies({
+            'action': 'save',
+            'text': row[0],
+            'label': payload.get('label', ''),
+            'auto_send': bool(payload.get('auto_send', False)),
+            'agent': payload.get('agent', ''),
+        }, now=ts)
+
+    if action == 'hide_learned':
+        norm = normalize_quick_reply_key(payload.get('norm') or '')
+        if not norm:
+            return 400, {'ok': False, 'error': 'norm is required'}
+        with closing(web_later_db()) as con, con:
+            con.execute('UPDATE sent_phrases SET hidden=1 WHERE norm=?', (norm,))
+        return 200, read_quick_replies(now=ts)
+
+    if action == 'unhide_all':
+        with closing(web_later_db()) as con, con:
+            con.execute('UPDATE sent_phrases SET hidden=0 WHERE hidden=1')
+        return 200, read_quick_replies(now=ts)
+
+    if action == 'import_history':
+        stats = import_quick_reply_history(now=ts)
+        result = read_quick_replies(now=ts)
+        result.update(stats)
+        return 200, result
+
+    return 400, {'ok': False, 'error': 'invalid quick reply action'}
 
 def upload_file_content_type(upload_id):
     ext = Path(upload_id).suffix.lower()
@@ -9477,6 +9853,15 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                 code, body = draft_get_response(parse_qs(urlparse(self.path).query))
                 self._send(code, json.dumps(body, ensure_ascii=False), 'application/json; charset=utf-8')
                 return
+            if path == '/api/quick-replies':
+                try:
+                    body = read_quick_replies()
+                    code = 200
+                except Exception as exc:
+                    sys.stderr.write(f'web GET /api/quick-replies: {type(exc).__name__}: {exc}\n')
+                    code, body = 500, {'ok': False, 'error': 'failed to load quick replies'}
+                self._send(code, json.dumps(body, ensure_ascii=False), 'application/json; charset=utf-8')
+                return
             if path in ('/api/work-options', '/api/work-usage'):
                 host = parse_qs(urlparse(self.path).query).get('host', [''])[0]
                 try:
@@ -9668,6 +10053,14 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                     code, body = 500, {'ok': False, 'error': 'failed to update draft'}
                 self._send(code, json.dumps(body, ensure_ascii=False), 'application/json; charset=utf-8')
                 return
+            if path == '/api/quick-replies':
+                try:
+                    code, body = dispatch_quick_replies(payload)
+                except Exception as exc:
+                    sys.stderr.write(f'web /api/quick-replies: {type(exc).__name__}: {exc}\n')
+                    code, body = 500, {'ok': False, 'error': 'failed to update quick replies'}
+                self._send(code, json.dumps(body, ensure_ascii=False), 'application/json; charset=utf-8')
+                return
             if path == '/api/update':
                 code, body = start_local_update(payload.get('ref'))
                 self._send(code, json.dumps(body, ensure_ascii=False), 'application/json; charset=utf-8')
@@ -9696,6 +10089,11 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                     clear_web_draft(clean(str(payload.get('host') or '')),
                                    clean(payload.get('pane') or ''),
                                    clean(str(payload.get('pid') or '')))
+                    if payload.get('submit', True):
+                        try:
+                            record_sent_phrase(payload.get('text') or '', agent=payload.get('agent') or '')
+                        except Exception as exc:
+                            sys.stderr.write(f'web /api/send quick-reply learn: {type(exc).__name__}: {exc}\n')
                 self._send(code, json.dumps(body, ensure_ascii=False), 'application/json; charset=utf-8')
                 return
             self._send(404, json.dumps({'ok': False, 'error': 'not found'}), 'application/json; charset=utf-8')
