@@ -1726,7 +1726,7 @@
     }
     .env > .host-chip::before { content: none; }
     .env > span + .host-chip { margin-left: 0.45em; }
-    .sheet-host { margin-bottom: 4px; }
+    .sheet-host { margin-bottom: 0; flex: 0 0 auto; display: inline-flex; align-items: center; }
     .sheet-host[hidden] { display: none; }
     .env .model { flex: 0 0 auto; color: var(--muted); white-space: nowrap; }
     .env .loc {
@@ -1756,11 +1756,11 @@
       text-transform: none;
     }
     .sheet-env {
-      display: flex;
+      display: inline-flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 4px 8px;
-      width: 100%;
+      flex: 1 1 auto;
       min-width: 0;
       font: 0.68rem/1.4 var(--mono);
       color: var(--muted);
@@ -1895,13 +1895,18 @@
     }
     .sheet-tasks {
       flex: 0 0 auto;
-      margin: 0 0 10px;
+      order: 1;
+      margin: 0;
       padding: 8px 10px;
-      border-radius: 8px;
+      border-radius: 10px;
       border: 1px solid var(--line);
       background: color-mix(in srgb, var(--bg) 52%, var(--sheet-bg));
-      max-height: 11.5rem;
-      overflow-y: auto;
+    }
+    .sheet-tasks.all-done-collapsed {
+      padding: 6px 10px;
+    }
+    .sheet-tasks.all-done-collapsed .sheet-tasks-bar {
+      margin-bottom: 0;
     }
     .sheet-tasks-bar {
       display: flex;
@@ -2059,9 +2064,10 @@
     }
     .sheet-activity {
       flex: 0 0 auto;
-      margin: 0 0 10px;
+      order: 0;
+      margin: 0;
       padding: 8px 10px;
-      border-radius: 8px;
+      border-radius: 10px;
       border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
       background: color-mix(in srgb, var(--accent) 6%, var(--sheet-bg));
       display: flex;
@@ -2489,14 +2495,14 @@
       position: relative;
       z-index: 1;
       width: min(100%, var(--sheet-max));
-      max-height: min(88%, 720px);
+      max-height: min(94%, 880px);
       display: flex;
       flex-direction: column;
       background: var(--sheet-bg);
       border: 1px solid var(--line);
       border-bottom: 0;
       border-radius: 16px 16px 0 0;
-      padding: 0 14px calc(12px + env(safe-area-inset-bottom));
+      padding: 0 14px calc(10px + env(safe-area-inset-bottom));
       box-shadow: 0 -12px 40px rgb(0 0 0 / 0.12);
       overscroll-behavior-x: none;
     }
@@ -2528,14 +2534,14 @@
       height: 4px;
       border-radius: 999px;
       background: var(--line);
-      margin: 8px auto 6px;
+      margin: 6px auto 4px;
       cursor: grab;
     }
     .sheet-top {
       display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      margin-bottom: 4px;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 2px;
     }
     .sheet-cli:empty { display: none; }
     .sheet-actions {
@@ -2548,8 +2554,8 @@
       flex: 1 1 auto;
       min-width: 0;
       margin: 0;
-      padding-top: 6px;
-      font-size: 1.05rem;
+      padding-top: 0;
+      font-size: 1rem;
       font-weight: 600;
       letter-spacing: -0.025em;
       overflow: hidden;
@@ -2571,11 +2577,24 @@
     .sheet-context[hidden] { display: none; }
     .sheet-meta {
       display: flex;
-      flex-direction: column;
-      align-items: stretch;
-      gap: 2px;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 8px;
       margin-top: 3px;
+      margin-bottom: 6px;
       min-width: 0;
+    }
+    .sheet-scroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-bottom: 8px;
     }
     .icon-btn.refresh.fresh {
       width: auto;
@@ -2593,7 +2612,9 @@
       clip: auto;
     }
     .sheet-path {
-      margin: 0 0 8px;
+      flex: 0 0 auto;
+      order: -2;
+      margin: 0;
       padding: 6px 10px;
       border: 1px solid var(--line);
       border-radius: var(--radius);
@@ -2604,7 +2625,7 @@
       user-select: all;
     }
     .sheet-path[hidden] { display: none; }
-    .sheet-progress { position: relative; height: 2px; margin-bottom: 6px; overflow: hidden; }
+    .sheet-progress { position: relative; height: 2px; margin-bottom: 4px; overflow: hidden; flex: 0 0 auto; }
     .sheet-progress[hidden] { display: none; }
     .sheet-progress::after {
       content: "";
@@ -2619,16 +2640,32 @@
     }
     .sheet-retry {
       flex: 0 0 auto;
+      order: -1;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 4px 10px;
-      margin: 2px 0 8px;
+      margin: 0;
       padding: 6px 8px;
       border: 1px solid var(--line);
       border-radius: var(--radius);
       font-size: 0.75rem;
       line-height: 1.35;
+    }
+    .sheet-retry.compact {
+      order: 4;
+      padding: 2px 0 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      gap: 6px;
+    }
+    .sheet-retry.compact button {
+      min-height: 28px;
+      padding: 3px 10px;
+      font-size: 0.72rem;
+      color: var(--muted);
+      border-radius: 999px;
     }
     .sheet-retry[hidden], .sheet-root.kb-open .sheet-retry { display: none; }
     .sheet-retry-state { flex: 1 1 9rem; color: var(--muted); overflow-wrap: anywhere; }
@@ -2666,20 +2703,22 @@
     }
     .icon-btn svg { width: 18px; height: 18px; display: block; }
     .sheet-reason {
-      font-size: 0.8125rem;
-      color: color-mix(in srgb, var(--fg) 70%, var(--muted));
+      flex: 0 0 auto;
+      font-size: 0.78rem;
+      color: color-mix(in srgb, var(--fg) 72%, var(--muted));
       text-wrap: pretty;
     }
     .sheet-preview {
-      flex: 1 1 auto;
+      flex: 1 0 auto;
+      order: 2;
       min-height: 0;
-      overflow: auto;
-      margin-bottom: 10px;
+      overflow: visible;
+      margin-bottom: 0;
       -webkit-overflow-scrolling: touch;
       overscroll-behavior: contain;
       outline: none;
     }
-    .sheet-preview .preview { margin-top: 0; padding-top: 0; border-top: 0; gap: 10px; }
+    .sheet-preview .preview { margin-top: 0; padding-top: 0; border-top: 0; gap: 8px; }
     /* Sheet transcript: earlier prompts fold away, the latest prompt is context, the result is the content. */
     .sheet-preview .preview-line { grid-template-columns: minmax(0, 1fr) auto; }
     .sheet-preview .preview-line .who {
@@ -2692,14 +2731,14 @@
     }
     .sheet-preview .preview-line.user {
       position: relative;
-      padding-left: 0.95rem;
+      padding: 4px 2px 4px 0.95rem;
       font-size: 0.875rem;
     }
     .sheet-preview .preview-line.user::before {
       content: '›';
       position: absolute;
       left: 0.1rem;
-      top: 0;
+      top: 4px;
       color: var(--muted);
       font-weight: 600;
     }
@@ -2712,9 +2751,28 @@
     }
     .sheet-preview .preview-line.agent {
       grid-template-areas: "who open" "text text";
-      margin-top: 0;
-      padding-top: 10px;
+      align-items: center;
+      row-gap: 6px;
+      margin-top: 2px;
+      padding: 12px 14px;
+      border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--bg-elevated) 86%, var(--sheet-bg));
+      min-height: 68px;
       font-size: 0.9375rem;
+      transition: border-color 140ms var(--ease), background 140ms var(--ease), transform 120ms var(--ease);
+    }
+    .sheet-preview .preview-line.agent[data-role] {
+      -webkit-tap-highlight-color: transparent;
+    }
+    @media (hover: hover) {
+      .sheet-preview .preview-line.agent[data-role]:hover {
+        border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+        background: color-mix(in srgb, var(--accent) 5%, var(--bg-elevated));
+      }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .sheet-preview .preview-line.agent[data-role]:active { transform: scale(0.992); }
     }
     .sheet-preview .preview-line.agent .who {
       grid-area: who;
@@ -2723,12 +2781,18 @@
       height: auto;
       clip: auto;
       padding: 0;
-      font: 600 0.68rem var(--mono);
+      font: 600 0.72rem var(--mono);
       letter-spacing: 0.04em;
       color: var(--muted);
     }
-    .sheet-preview .preview-line.agent .text { grid-area: text; color: var(--fg); }
-    .sheet-preview .preview-line.agent .open-full { grid-area: open; }
+    .sheet-preview .preview-line.agent .text { grid-area: text; color: var(--fg); line-height: 1.55; }
+    .sheet-preview .preview-line.agent .open-full {
+      grid-area: open;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      font-weight: 600;
+    }
     .sheet-preview .preview-line .open-full { grid-column: auto; justify-self: end; }
     .earlier-toggle {
       display: flex;
@@ -2754,7 +2818,7 @@
     .sheet-compose {
       flex: 0 0 auto;
       border-top: 1px solid var(--line);
-      padding-top: 10px;
+      padding-top: 8px;
     }
     .composer {
       display: flex;
@@ -2776,13 +2840,13 @@
     .composer textarea {
       display: block;
       width: 100%;
-      min-height: 76px;
+      min-height: 40px;
       max-height: min(28dvh, calc(var(--vv-h, 100dvh) * 0.28));
       field-sizing: content;
       resize: none;
       border: 0;
       border-radius: 16px 16px 0 0;
-      padding: 12px 14px 4px;
+      padding: 10px 14px 4px;
       /* 16px keeps iOS Safari from zooming the page when the box takes focus */
       font: 1rem/1.45 var(--font);
       background: transparent;
@@ -2793,7 +2857,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 2px 8px 8px;
+      padding: 2px 8px 6px;
     }
     .composer-btn {
       position: relative;
@@ -3504,10 +3568,12 @@
     .sheet-root.kb-open .sheet-handle,
     .sheet-root.kb-open .sheet-context,
     .sheet-root.kb-open .sheet-meta,
-    .sheet-root.kb-open .sheet-path { display: none; }
+    .sheet-root.kb-open .sheet-path,
+    .sheet-root.kb-open .sheet-tasks,
+    .sheet-root.kb-open .sheet-activity { display: none; }
     @media (min-width: 720px) and (min-height: 560px) {
       .sheet-root { align-items: center; }
-      .sheet { border-bottom: 1px solid var(--line); border-radius: 16px; max-height: min(86%, 760px); padding-bottom: 14px; }
+      .sheet { border-bottom: 1px solid var(--line); border-radius: 16px; max-height: min(90%, 880px); padding-top: 12px; padding-bottom: 12px; }
       .sheet-handle { display: none; }
     }
     .sheet-feedback {
@@ -3516,6 +3582,7 @@
       font-size: 0.75rem;
       color: var(--muted);
     }
+    .sheet-feedback:empty { display: none; }
     .sheet-feedback.bad { color: var(--danger); }
     .sheet-feedback.ok { color: var(--running); }
 
@@ -4745,7 +4812,6 @@
       <div class="sheet-edge-swipe" id="sheet-edge-swipe" aria-hidden="true"></div>
       <div class="sheet-drag" id="sheet-drag">
         <div class="sheet-handle" aria-hidden="true"></div>
-        <div class="sheet-host" id="sheet-host" hidden></div>
         <div class="sheet-top">
           <span class="sheet-cli" id="sheet-cli"></span>
           <h2 class="sheet-title" id="sheet-title">回覆</h2>
@@ -4762,27 +4828,30 @@
         </div>
         <div class="sheet-context" id="sheet-context" hidden></div>
         <div class="sheet-meta">
+          <div class="sheet-host" id="sheet-host" hidden></div>
           <span class="sheet-reason" id="sheet-reason"></span>
           <span class="sheet-env" id="sheet-env" hidden></span>
         </div>
       </div>
-      <div class="sheet-path" id="sheet-path" hidden></div>
       <div class="sheet-progress" id="sheet-progress" hidden></div>
-      <section class="sheet-retry" id="sheet-retry" aria-label="自動續跑" hidden>
-        <span class="sheet-retry-state" id="sheet-retry-state"></span>
-        <div class="sheet-retry-actions">
-          <button type="button" id="sheet-retry-toggle" aria-label="tmux-attn 自動續跑" aria-pressed="false"
-            title="由 tmux-attn 自動送出 continue">自動續跑 · 關閉</button>
-          <button type="button" id="sheet-retry-pause" hidden>暫停</button>
-          <button type="button" id="sheet-retry-continue" hidden>現在繼續</button>
-          <button type="button" id="sheet-quick-continue" class="quick-reply" hidden
-            title="貼上 continue 並送出">continue</button>
-        </div>
-        <span class="sheet-retry-message" id="sheet-retry-message" role="status"></span>
-      </section>
-      <section class="sheet-tasks" id="sheet-tasks" aria-label="任務清單" hidden></section>
-      <section class="sheet-activity" id="sheet-activity" aria-label="目前進度" hidden></section>
-      <div class="sheet-preview" id="sheet-preview" tabindex="0"></div>
+      <div class="sheet-scroll" id="sheet-scroll">
+        <div class="sheet-path" id="sheet-path" hidden></div>
+        <section class="sheet-retry" id="sheet-retry" aria-label="自動續跑" hidden>
+          <span class="sheet-retry-state" id="sheet-retry-state"></span>
+          <div class="sheet-retry-actions">
+            <button type="button" id="sheet-retry-toggle" aria-label="tmux-attn 自動續跑" aria-pressed="false"
+              title="由 tmux-attn 自動送出 continue">自動續跑 · 關閉</button>
+            <button type="button" id="sheet-retry-pause" hidden>暫停</button>
+            <button type="button" id="sheet-retry-continue" hidden>現在繼續</button>
+            <button type="button" id="sheet-quick-continue" class="quick-reply" hidden
+              title="貼上 continue 並送出">continue</button>
+          </div>
+          <span class="sheet-retry-message" id="sheet-retry-message" role="status"></span>
+        </section>
+        <section class="sheet-tasks" id="sheet-tasks" aria-label="任務清單" hidden></section>
+        <section class="sheet-activity" id="sheet-activity" aria-label="目前進度" hidden></section>
+        <div class="sheet-preview" id="sheet-preview" tabindex="0"></div>
+      </div>
       <section class="sheet-ask" id="sheet-ask" aria-label="待回答的問題" hidden></section>
       <form class="sheet-compose" id="sheet-form">
         <div class="qr-bar" id="sheet-qr-bar" aria-label="快捷回覆">
@@ -7067,18 +7136,24 @@
       `</div>`;
     }
     let sheetTasksDoneOpen = true;
+    let sheetTasksAllDoneOpen = false;
     function sheetTasksHtml(rawTasks) {
       const tasks = normalizeTasks(rawTasks);
       if (!tasks) return '';
       const { items, total, completed } = tasks;
       const completedIds = new Set(items.filter(t => t.status === 'completed').map(t => Number(t.id)));
+      const allDone = completed > 0 && completed === total;
       const canFoldDone = completed > 0 && completed < total;
+      const showList = !allDone || sheetTasksAllDoneOpen;
       const showDone = !canFoldDone || sheetTasksDoneOpen;
-      const visibleItems = showDone ? items : items.filter(t => t.status !== 'completed');
-      const toggle = canFoldDone
-        ? `<button type="button" class="sheet-tasks-toggle" data-tasks-done-toggle aria-expanded="${sheetTasksDoneOpen}">${
-            sheetTasksDoneOpen ? `收合已完成 (${completed})` : `展開已完成 (${completed})`}</button>`
-        : '';
+      const visibleItems = showList ? (showDone ? items : items.filter(t => t.status !== 'completed')) : [];
+      const toggle = allDone
+        ? `<button type="button" class="sheet-tasks-toggle" data-tasks-all-toggle aria-expanded="${sheetTasksAllDoneOpen}">${
+            sheetTasksAllDoneOpen ? '收合清單' : '展開清單'}</button>`
+        : (canFoldDone
+          ? `<button type="button" class="sheet-tasks-toggle" data-tasks-done-toggle aria-expanded="${sheetTasksDoneOpen}">${
+              sheetTasksDoneOpen ? `收合已完成 (${completed})` : `展開已完成 (${completed})`}</button>`
+          : '');
       const rows = visibleItems.map(t => {
         const deps = Array.isArray(t.blocked_by) ? t.blocked_by : [];
         const depBadges = deps.length
@@ -7101,13 +7176,15 @@
           `<span class="sheet-tasks-heading"><span>任務清單</span>${taskBarHtml(items)}<span class="task-count">${completed}/${total}</span></span>` +
           toggle +
         `</div>` +
-        `<ol class="sheet-task-list">${rows}</ol>`;
+        (showList ? `<ol class="sheet-task-list">${rows}</ol>` : '');
     }
     function renderSheetTasks(agent) {
       const box = document.getElementById('sheet-tasks');
       if (!box) return;
-      const html = sheetTasksHtml(agent?.tasks);
+      const tasks = normalizeTasks(agent?.tasks);
+      const html = sheetTasksHtml(tasks);
       box.hidden = !html;
+      box.classList.toggle('all-done-collapsed', Boolean(tasks && tasks.completed > 0 && tasks.completed === tasks.total && !sheetTasksAllDoneOpen));
       box.innerHTML = html;
     }
     function normalizeActivity(raw) {
@@ -7330,12 +7407,16 @@
       setText(quick, quickReplyBusy.has(agentKey(agent)) ? '送出中…' : 'continue');
       const status = retryStatusText(agent, retry) || (stale ? '續跑狀態未更新' : '');
       setText(document.getElementById('sheet-retry-state'), status);
+      const message = (document.getElementById('sheet-retry-message').textContent || '').trim();
+      const compact = !status && !message && !retry.enabled && pause.hidden && resume.hidden && quick.hidden;
+      section.classList.toggle('compact', compact);
       section.hidden = !status && toggle.hidden && pause.hidden && resume.hidden && quick.hidden;
     }
     function setRetryMessage(message, bad = false) {
       const feedback = document.getElementById('sheet-retry-message');
       feedback.classList.toggle('bad', bad);
       setText(feedback, message);
+      if (message) document.getElementById('sheet-retry').classList.remove('compact');
     }
     async function changeRetry(action) {
       const key = selectedKey;
@@ -9292,6 +9373,9 @@
       sheetPathOpen = false;
       sheetEarlierOpen = false;
       sheetTasksDoneOpen = (normalizeTasks(agent?.tasks)?.total || 0) <= 6;
+      sheetTasksAllDoneOpen = false;
+      const sheetScroll = document.getElementById('sheet-scroll');
+      if (sheetScroll) sheetScroll.scrollTop = 0;
       sheetQuestions = [];
       renderSheetQuestions();
       sheetComposerDirty = false;
@@ -10180,6 +10264,13 @@
       window.visualViewport.addEventListener('scroll', applyViewport);
     }
     document.getElementById('sheet-tasks').addEventListener('click', (event) => {
+      const allToggle = event.target?.closest?.('[data-tasks-all-toggle]');
+      if (allToggle) {
+        sheetTasksAllDoneOpen = !sheetTasksAllDoneOpen;
+        const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
+        if (agent) renderSheetTasks(agent);
+        return;
+      }
       const toggle = event.target?.closest?.('[data-tasks-done-toggle]');
       if (!toggle) return;
       sheetTasksDoneOpen = !sheetTasksDoneOpen;

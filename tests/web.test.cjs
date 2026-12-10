@@ -6716,3 +6716,77 @@ test('quick reply manager creates, edits, reorders, pins learned phrases, hides/
   assert.equal(ui.elements.get('qr-overlay').hidden, true);
   assert.equal(ui.elements.get('sheet-root').hidden, false);
 });
+
+test('sheet layout keeps AI reply spacious: unified scroll, collapsed all-done tasks, and compact idle retry', () => {
+  const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
+  const scrollStart = html.indexOf('id="sheet-scroll"');
+  const scrollEnd = html.indexOf('id="sheet-ask"');
+  assert.ok(scrollStart > 0 && scrollEnd > scrollStart, 'sheet-scroll wraps middle content before sheet-ask');
+  const scrollBlock = html.slice(scrollStart, scrollEnd);
+  for (const id of ['sheet-path', 'sheet-retry', 'sheet-tasks', 'sheet-activity', 'sheet-preview']) {
+    assert.ok(scrollBlock.includes(`id="${id}"`), `${id} lives inside #sheet-scroll`);
+  }
+
+  const classes = { tasks: new Set(), retry: new Set() };
+  const makeClassList = bag => ({
+    add: cls => bag.add(cls),
+    remove: cls => bag.delete(cls),
+    toggle: (cls, force) => {
+      if (force === undefined) bag.has(cls) ? bag.delete(cls) : bag.add(cls);
+      else if (force) bag.add(cls);
+      else bag.delete(cls);
+    },
+  });
+
+  const ui = dashboard();
+  ui.elements.get('sheet-tasks').classList = makeClassList(classes.tasks);
+  ui.elements.get('sheet-retry').classList = makeClassList(classes.retry);
+
+  const doneSession = {
+    ...agent('lab', 'IDLE'),
+    agent: 'agy',
+    tasks: {
+      items: [
+        { id: '1', subject: 'Step 1', status: 'completed' },
+        { id: '2', subject: 'Step 2', status: 'completed' },
+        { id: '3', subject: 'Step 3', status: 'completed' },
+      ],
+    },
+    retry: { enabled: false, can_enable: true, phase: 'idle', can_continue: false, revision: 1, attempts: 0, max_attempts: 5 },
+  };
+  const activeRetrySession = {
+    ...agent('lab', 'WAIT'),
+    pane: '%2',
+    pid: '456',
+    agent: 'claude',
+    retry: { enabled: true, can_enable: true, phase: 'scheduled', next_at: 200, revision: 1, attempts: 1, max_attempts: 5, can_continue: true },
+  };
+
+  ui.render({
+    hosts: [{ name: 'lab', ok: true, source: 'local' }],
+    agents: [doneSession, activeRetrySession],
+  });
+  ui.open(doneSession);
+
+  // All-done tasks collapse to a single summary bar by default.
+  const tasksEl = ui.elements.get('sheet-tasks');
+  assert.equal(tasksEl.hidden, false);
+  assert.equal(classes.tasks.has('all-done-collapsed'), true);
+  assert.match(tasksEl.innerHTML, /3\/3/);
+  assert.match(tasksEl.innerHTML, /展開清單/);
+  assert.doesNotMatch(tasksEl.innerHTML, /Step 1/);
+
+  // Tapping 展開清單 expands the full list; tapping 收合清單 collapses it again.
+  tasksEl.listeners.click({ target: { closest: sel => sel === '[data-tasks-all-toggle]' ? {} : null } });
+  assert.equal(classes.tasks.has('all-done-collapsed'), false);
+  assert.match(tasksEl.innerHTML, /Step 1/);
+  assert.match(tasksEl.innerHTML, /收合清單/);
+  tasksEl.listeners.click({ target: { closest: sel => sel === '[data-tasks-all-toggle]' ? {} : null } });
+  assert.equal(classes.tasks.has('all-done-collapsed'), true);
+  assert.doesNotMatch(tasksEl.innerHTML, /Step 1/);
+
+  // Idle/disabled auto-retry uses compact mode; active scheduled retry does not.
+  assert.equal(classes.retry.has('compact'), true);
+  ui.open(activeRetrySession);
+  assert.equal(classes.retry.has('compact'), false);
+});
