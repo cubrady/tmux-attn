@@ -22,6 +22,7 @@ function dashboard(firstArg = {}, animationFrame = callback => callback()) {
     },
     addEventListener(type, listener) { this.listeners[type] = listener; },
     contains(node) { return node === this; },
+    querySelectorAll() { return []; },
     setAttribute(name, value) { this.attrs[name] = String(value); },
     getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; },
     removeAttribute(name) { delete this.attrs[name]; },
@@ -6789,4 +6790,150 @@ test('sheet layout keeps AI reply spacious: unified scroll, collapsed all-done t
   assert.equal(classes.retry.has('compact'), true);
   ui.open(activeRetrySession);
   assert.equal(classes.retry.has('compact'), false);
+});
+
+test('every CSS custom property used without a fallback is defined', () => {
+  const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
+  const css = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m => m[1]).join('\n');
+  const defined = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map(m => m[1]));
+  // Set per element from JS through an inline style attribute.
+  const setInline = new Set(['--project-tint']);
+  const undefinedVars = new Set();
+  for (const [, name] of css.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)) {
+    if (!defined.has(name) && !setInline.has(name)) undefinedVars.add(name);
+  }
+  // An undefined --surface once left the quick-reply manager panel transparent.
+  assert.deepEqual([...undefinedVars], []);
+});
+
+function memoryStorage(initial = {}) {
+  const values = { ...initial };
+  return {
+    values,
+    getItem: key => (key in values ? values[key] : null),
+    setItem: (key, value) => { values[key] = String(value); },
+    removeItem: key => { delete values[key]; },
+  };
+}
+
+function visibilityUsage() {
+  const window = usedPercent => [{ label: 'Weekly', shortLabel: '週', usedPercent }];
+  return {
+    ok: true,
+    host: 'local',
+    providers: ['codex', 'claude'],
+    accounts: [
+      { provider: 'codex', account: 'alice', windows: window(10) },
+      { provider: 'codex', account: 'bob', windows: window(20) },
+      { provider: 'claude', account: 'carol', windows: window(30) },
+    ],
+  };
+}
+
+function toggleUsageVisibility(box, key, checked) {
+  const input = { checked, dataset: { usageVis: key } };
+  box.listeners.change({ target: { closest: sel => (sel === '[data-usage-vis]' ? input : null) } });
+}
+
+function clickUsage(box, selector) {
+  box.listeners.click({ target: { closest: sel => (sel === selector ? {} : null) } });
+}
+
+test('quota visibility panel hides single accounts or whole providers and persists the choice', () => {
+  const localStorage = memoryStorage();
+  const ui = dashboard({ globals: { localStorage } });
+  ui.renderUsage(visibilityUsage());
+  const box = ui.elements.get('agent-usage');
+  assert.match(box.innerHTML, /data-usage-filter-toggle/);
+  assert.doesNotMatch(box.innerHTML, /id="usage-filter"/);
+  for (const name of ['alice', 'bob', 'carol']) assert.match(box.innerHTML, new RegExp(`data-usage-account="${name}"`));
+
+  clickUsage(box, '[data-usage-filter-toggle]');
+  assert.match(box.innerHTML, /id="usage-filter"/);
+  for (const key of ['codex', 'codex/alice', 'codex/bob', 'claude']) {
+    assert.match(box.innerHTML, new RegExp(`data-usage-vis="${key}" checked`));
+  }
+  // A provider with a single account needs no nested account row.
+  assert.doesNotMatch(box.innerHTML, /data-usage-vis="claude\/carol"/);
+
+  toggleUsageVisibility(box, 'codex/bob', false);
+  assert.doesNotMatch(box.innerHTML, /data-usage-account="bob"/);
+  assert.match(box.innerHTML, /data-usage-account="alice"/);
+  assert.match(box.innerHTML, /data-usage-account="carol"/);
+  assert.match(box.innerHTML, /隱藏 1/);
+  assert.deepEqual(JSON.parse(localStorage.values['tmux-attn:usage-hidden']), ['codex/bob']);
+
+  toggleUsageVisibility(box, 'claude', false);
+  assert.doesNotMatch(box.innerHTML, /data-usage-account="carol"/);
+  assert.deepEqual(JSON.parse(localStorage.values['tmux-attn:usage-hidden']).sort(), ['claude', 'codex/bob']);
+
+  // Hiding a provider disables its account rows without losing their own choice.
+  toggleUsageVisibility(box, 'codex', false);
+  assert.match(box.innerHTML, /data-usage-vis="codex\/alice" disabled/);
+  toggleUsageVisibility(box, 'codex', true);
+  assert.match(box.innerHTML, /data-usage-account="alice"/);
+  assert.doesNotMatch(box.innerHTML, /data-usage-account="bob"/);
+});
+
+test('hiding every quota item keeps the panel reachable, explains why, and can be reset', () => {
+  const localStorage = memoryStorage();
+  const ui = dashboard({ globals: { localStorage } });
+  ui.renderUsage(visibilityUsage());
+  const box = ui.elements.get('agent-usage');
+  clickUsage(box, '[data-usage-filter-toggle]');
+  toggleUsageVisibility(box, 'codex', false);
+  toggleUsageVisibility(box, 'claude', false);
+
+  assert.doesNotMatch(box.innerHTML, /暫時無法讀取用量/);
+  assert.match(box.innerHTML, /已隱藏全部額度/);
+  assert.match(box.innerHTML, /id="usage-filter"/);
+  assert.doesNotMatch(box.innerHTML, /data-usage-toggle/);
+
+  clickUsage(box, '[data-usage-vis-reset]');
+  for (const name of ['alice', 'bob', 'carol']) assert.match(box.innerHTML, new RegExp(`data-usage-account="${name}"`));
+  assert.equal('tmux-attn:usage-hidden' in localStorage.values, false);
+  assert.doesNotMatch(box.innerHTML, /data-usage-vis-reset/);
+});
+
+test('saved quota visibility is restored on load and ignores malformed storage', () => {
+  const restored = dashboard({ globals: { localStorage: memoryStorage({ 'tmux-attn:usage-hidden': JSON.stringify(['codex/alice', 'claude', 7, null]) }) } });
+  restored.renderUsage(visibilityUsage());
+  const html = restored.elements.get('agent-usage').innerHTML;
+  assert.doesNotMatch(html, /data-usage-account="alice"/);
+  assert.doesNotMatch(html, /data-usage-account="carol"/);
+  assert.match(html, /data-usage-account="bob"/);
+
+  for (const raw of ['not json', '{"a":1}', '"codex"']) {
+    const ui = dashboard({ globals: { localStorage: memoryStorage({ 'tmux-attn:usage-hidden': raw }) } });
+    ui.renderUsage(visibilityUsage());
+    for (const name of ['alice', 'bob', 'carol']) assert.match(ui.elements.get('agent-usage').innerHTML, new RegExp(`data-usage-account="${name}"`));
+  }
+});
+
+test('quota visibility still works in memory when browser storage is blocked', () => {
+  const blocked = {
+    getItem() { throw new Error('blocked'); },
+    setItem() { throw new Error('blocked'); },
+    removeItem() { throw new Error('blocked'); },
+  };
+  const ui = dashboard({ globals: { localStorage: blocked } });
+  ui.renderUsage(visibilityUsage());
+  const box = ui.elements.get('agent-usage');
+  toggleUsageVisibility(box, 'codex/alice', false);
+  assert.doesNotMatch(box.innerHTML, /data-usage-account="alice"/);
+  assert.match(box.innerHTML, /data-usage-account="bob"/);
+});
+
+test('the new-work agent picker hides quota for hidden items but still offers the agent', () => {
+  const ui = dashboard({ globals: { localStorage: memoryStorage({ 'tmux-attn:usage-hidden': JSON.stringify(['codex/alice', 'claude']) }) } });
+  const run = code => vm.runInContext(code, ui.context);
+  run(`workAccounts = ${JSON.stringify(visibilityUsage().accounts)}`);
+  const codex = run("workQuotaHtml('codex')");
+  assert.doesNotMatch(codex, /alice/);
+  assert.match(codex, /work-quota-meter/);
+  assert.match(run("workQuotaText('codex')"), /剩 80%/);
+  assert.doesNotMatch(run("workQuotaText('codex')"), /剩 90%/);
+  const claude = run("workQuotaHtml('claude')");
+  assert.doesNotMatch(claude, /work-quota-meter/);
+  assert.match(claude, /額度已隱藏/);
 });
