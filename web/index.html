@@ -185,10 +185,40 @@
       flex-shrink: 1;
       min-width: 0;
     }
-    /* The ⋯ menu only exists on phones. Elsewhere its wrappers vanish and the controls keep their old order. */
-    .more-wrap, .more-panel { display: contents; }
-    .more-btn, .more-meta { display: none; }
-    .more-dot {
+    /* work-open is last in the DOM (phone tab order) but first on screen. */
+    .topbar { display: flex; flex-direction: column; }
+    .brand { order: -1; }
+    .brand-actions > .work-open { order: -1; }
+    .brand-actions > .live { order: 1; }
+    .brand-actions > .settings-btn { order: 2; }
+    .settings-btn {
+      appearance: none;
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--line) 35%, var(--card));
+      color: var(--muted);
+      cursor: pointer;
+      transition: color 140ms var(--ease), background 140ms var(--ease), border-color 140ms var(--ease);
+    }
+    .settings-btn svg { width: 16px; height: 16px; display: block; }
+    @media (hover: hover) {
+      .settings-btn:hover { color: var(--fg); }
+    }
+    .settings-btn[aria-expanded="true"] {
+      color: var(--fg);
+      background: var(--card);
+      border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+    }
+    .settings-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .settings-dot {
       position: absolute;
       top: -2px;
       right: -2px;
@@ -198,14 +228,7 @@
       background: var(--wait);
       box-shadow: 0 0 0 2px var(--bg);
     }
-    .more-dot[hidden] { display: none; }
-    /* work-open is last in the DOM (phone tab order) but first on screen. */
-    .topbar { display: flex; flex-direction: column; }
-    .brand { order: -1; }
-    .brand-actions > .work-open { order: -1; }
-    .brand-actions .font-size-ctrl, .brand-actions .notify-btn { order: 1; }
-    .brand-actions > .live { order: 2; }
-    .brand-actions .info-wrap { order: 3; }
+    .settings-dot[hidden] { display: none; }
     .notify-btn {
       appearance: none;
       position: relative;
@@ -268,60 +291,7 @@
       box-shadow: 0 0 0 2px var(--bg);
     }
     .notify-dot[hidden] { display: none; }
-    .info-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
-    .info-btn {
-      appearance: none;
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 26px;
-      height: 26px;
-      padding: 0;
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      background: color-mix(in srgb, var(--line) 35%, var(--card));
-      color: var(--muted);
-      font: 700 0.75rem/1 var(--font);
-      cursor: pointer;
-      transition: color 140ms var(--ease), background 140ms var(--ease), border-color 140ms var(--ease);
-    }
-    @media (hover: hover) {
-      .info-btn:hover { color: var(--fg); }
-    }
-    .info-btn[aria-expanded="true"] {
-      color: var(--fg);
-      background: var(--card);
-      border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
-    }
-    .info-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .info-dot {
-      position: absolute;
-      top: -2px;
-      right: -2px;
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--wait);
-      box-shadow: 0 0 0 2px var(--bg);
-    }
-    .info-dot[hidden] { display: none; }
-    /* The padding bridges the gap to the button, so moving the pointer down onto the card keeps it open. */
-    .info-pop { position: absolute; top: 100%; right: 0; z-index: 30; padding-top: 8px; }
-    .info-pop[hidden] { display: none; }
-    .info-card {
-      width: min(340px, calc(100vw - 32px));
-      max-height: min(70vh, 520px);
-      overflow: auto;
-      padding: 12px 14px;
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      background: var(--card);
-      color: var(--fg);
-      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
-      text-align: left;
-      font-size: 0.8125rem;
-    }
+    .info-card { color: var(--fg); text-align: left; font-size: 0.8125rem; }
     .info-section + .info-section { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
     .info-heading { margin: 0 0 6px; color: var(--muted); font: 700 0.75rem/1.2 var(--font); }
     .info-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
@@ -3597,6 +3567,7 @@
       color: var(--running);
     }
     .sent-tag::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .sent-tag.stalled { background: color-mix(in srgb, var(--wait) 14%, var(--card)); color: var(--wait); }
     .kill-note { margin-top: 6px; font-size: 0.75rem; color: var(--danger); }
     .sheet-root.kb-open .sheet { max-height: 100%; border-radius: 12px 12px 0 0; padding-bottom: 8px; }
     .sheet-root.kb-open .sheet-handle,
@@ -4206,55 +4177,15 @@
       .live { order: 2; }
       .live[data-state="loading"], .live[data-state="live"], .live[data-state="updating"] { font-size: 0; gap: 0; padding: 7px; max-width: none; }
       .live[data-state="offline"], .live[data-state="stale"] { order: 4; flex: 1 0 100%; justify-content: center; max-width: none; }
-      .more-wrap { order: 3; display: block; position: relative; }
-      .more-btn {
-        appearance: none;
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+      .settings-btn {
+        order: 3;
         width: 40px;
         height: 40px;
-        padding: 0;
-        border: 1px solid var(--line);
         border-radius: 8px;
         background: var(--card);
         color: var(--fg);
-        font: 700 1.15rem/1 var(--font);
-        cursor: pointer;
       }
-      .more-btn[aria-expanded="true"] { border-color: var(--accent); }
-      .more-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-      .more-panel {
-        display: none;
-        position: absolute;
-        top: calc(100% + 8px);
-        right: 0;
-        z-index: 30;
-        flex-direction: column;
-        gap: 8px;
-        width: min(320px, calc(100vw - 24px));
-        max-height: calc(100dvh - 96px);
-        overflow: auto;
-        padding: 10px;
-        border: 1px solid var(--line);
-        border-radius: var(--radius);
-        background: var(--card);
-        box-shadow: 0 12px 32px rgba(15, 23, 42, 0.28);
-      }
-      .more-btn[aria-expanded="true"] + .more-panel { display: flex; }
-      .more-panel > * { order: 0; }
-      .more-panel .more-meta { display: block; padding: 2px 4px 0; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
-      .more-panel .font-size-ctrl { display: flex; justify-content: flex-end; border-radius: 12px; padding: 3px; gap: 4px; }
-      .more-panel .font-size-ctrl::before { content: "字型大小"; margin-right: auto; padding-left: 8px; align-self: center; color: var(--muted); font-size: 0.8125rem; font-weight: 600; }
-      .more-panel .font-btn { width: 44px; height: 36px; border-radius: 8px; font-size: 0.9375rem; }
-      .more-panel .notify-btn { width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 12px; font-size: 0.8125rem; }
-      .more-panel .info-wrap { display: block; width: 100%; }
-      .more-panel .info-btn { width: 100%; height: 40px; justify-content: flex-start; gap: 8px; padding: 0 12px; border-radius: 12px; }
-      .more-panel .info-btn::after { content: "連線資訊"; font-size: 0.8125rem; font-weight: 600; }
-      .more-panel .info-dot { top: 6px; right: 8px; }
-      .more-panel .info-pop { position: static; padding-top: 8px; }
-      .more-panel .info-card { width: auto; max-height: none; box-shadow: none; background: var(--bg); }
+      .settings-btn svg { width: 20px; height: 20px; }
       /* New work: a thumb-reach FAB instead of a header button. */
       .brand-actions > .work-open {
         position: fixed;
@@ -4364,13 +4295,13 @@
     }
     .stat:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, var(--card)); }
     @media (prefers-reduced-motion: no-preference) {
-      :is(.project-filter, .notify-btn, .info-btn, .font-btn, .work-open, .more-btn, .card-later, .sheet-later, .card-kill):active:not(:disabled) {
+      :is(.project-filter, .notify-btn, .settings-btn, .font-btn, .work-open, .card-later, .sheet-later, .card-kill):active:not(:disabled) {
         scale: 0.94;
       }
     }
     @media (pointer: coarse) {
-      :is(.font-btn, .info-btn, .notify-btn, .card-later, .card-kill) { position: relative; }
-      :is(.font-btn, .info-btn, .notify-btn, .card-later, .card-kill)::before {
+      :is(.font-btn, .settings-btn, .notify-btn, .card-later, .card-kill) { position: relative; }
+      :is(.font-btn, .settings-btn, .notify-btn, .card-later, .card-kill)::before {
         content: "";
         position: absolute;
         inset: -8px;
@@ -4505,8 +4436,8 @@
     }
     .qr-manage-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-    .qr-overlay[hidden] { display: none; }
-    .qr-overlay {
+    .settings-overlay[hidden] { display: none; }
+    .settings-overlay {
       position: fixed;
       inset: 0;
       z-index: 48;
@@ -4515,9 +4446,9 @@
       place-items: center;
       padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
     }
-    .qr-panel {
-      width: min(520px, 100%);
-      max-height: min(86dvh, 720px);
+    .settings-panel {
+      width: min(780px, 100%);
+      height: min(86dvh, 660px);
       display: flex;
       flex-direction: column;
       background: var(--surface);
@@ -4527,7 +4458,7 @@
       box-shadow: 0 22px 54px rgb(0 0 0 / 0.36);
       overflow: hidden;
     }
-    .qr-head {
+    .settings-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -4536,14 +4467,94 @@
       border-bottom: 1px solid var(--line);
       flex: 0 0 auto;
     }
-    .qr-head h2 { margin: 0; font-size: var(--fs-md); font-weight: 700; }
-    .qr-body {
-      overflow-y: auto;
-      padding: 14px 16px 16px;
+    .settings-head h2 { margin: 0; font-size: var(--fs-md); font-weight: 700; }
+    .settings-main {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 172px minmax(0, 1fr);
+    }
+    .settings-nav {
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 2px;
+      padding: 10px;
+      border-right: 1px solid var(--line);
+      overflow: auto;
+    }
+    .settings-tab {
+      appearance: none;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 40px;
+      padding: 8px 12px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      font: 600 0.8125rem/1.2 var(--font);
+      text-align: left;
+      cursor: pointer;
+    }
+    @media (hover: hover) {
+      .settings-tab:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
+    }
+    .settings-tab[aria-selected="true"] {
+      color: var(--fg);
+      background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    }
+    .settings-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .settings-nav-dot {
+      width: 8px;
+      height: 8px;
+      flex: 0 0 auto;
+      border-radius: 50%;
+      background: var(--wait);
+    }
+    .settings-nav-dot[hidden] { display: none; }
+    .settings-body {
+      min-width: 0;
       min-height: 0;
+      overflow-y: auto;
+      padding: 16px 18px 20px;
+    }
+    .settings-pane[hidden] { display: none; }
+    .settings-pane { display: flex; flex-direction: column; gap: 14px; }
+    .settings-pane:focus { outline: none; }
+    .settings-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .settings-pane-head h3 { margin: 0; font-size: var(--fs-md); font-weight: 700; }
+    .settings-scope {
+      flex: 0 0 auto;
+      padding: 1px 8px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 0.6875rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .settings-hint { margin: 0; color: var(--muted); font-size: 0.75rem; line-height: 1.5; }
+    .settings-meta { display: none; padding: 2px 0; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+    .settings-pane .font-size-ctrl { display: flex; justify-content: flex-end; border-radius: 12px; padding: 3px; gap: 4px; }
+    .settings-pane .font-size-ctrl::before { content: "字型大小"; margin-right: auto; padding-left: 8px; align-self: center; color: var(--muted); font-size: 0.8125rem; font-weight: 600; }
+    .settings-pane .font-btn { width: 44px; height: 36px; border-radius: 8px; font-size: 0.9375rem; }
+    .settings-pane .notify-btn { width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 12px; font-size: 0.8125rem; }
+    .settings-pane .usage-filter { padding: 0; border: 0; background: transparent; }
+    .qr-stack { display: flex; flex-direction: column; gap: 16px; }
+    @media (max-width: 640px) {
+      .settings-overlay { padding: 0; place-items: stretch; }
+      .settings-panel { width: 100%; height: 100dvh; border: 0; border-radius: 0; }
+      .settings-head { padding-top: max(12px, env(safe-area-inset-top)); }
+      .settings-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+      .settings-nav { flex-direction: row; gap: 6px; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
+      .settings-tab { flex: 0 0 auto; white-space: nowrap; }
+      .settings-body { padding: 14px 12px calc(20px + env(safe-area-inset-bottom)); }
+    }
+    @media (max-width: 600px) {
+      .settings-meta { display: block; }
     }
     .qr-form {
       display: flex;
@@ -4722,67 +4733,10 @@
         <h1>Attention</h1>
         <div class="brand-actions">
           <div class="live" id="clock" data-state="loading">…</div>
-          <div class="more-wrap" id="more-wrap">
-            <button type="button" class="more-btn" id="more-toggle" aria-expanded="false" aria-controls="more-panel" aria-label="更多設定">⋯<span class="more-dot" id="more-dot" hidden aria-hidden="true"></span></button>
-            <div class="more-panel" id="more-panel">
-          <div class="more-meta" id="more-meta"></div>
-          <div class="font-size-ctrl" id="font-size-ctrl" role="group" aria-label="調整字型大小">
-            <button type="button" class="font-btn" id="font-dec" aria-label="縮小字型" title="縮小字型">−</button>
-            <button type="button" class="font-btn font-reset" id="font-reset" aria-label="重設字型大小" title="重設字型大小 (100%)">A</button>
-            <button type="button" class="font-btn" id="font-inc" aria-label="放大字型" title="放大字型">+</button>
-          </div>
-          <button type="button" class="notify-btn" id="notify-toggle" aria-pressed="false" hidden>
-            <span class="notify-icon" id="notify-icon" aria-hidden="true"></span>
-            <span id="notify-label">通知</span>
-            <span class="notify-dot" id="notify-dot" hidden aria-hidden="true"></span>
+          <button type="button" class="settings-btn" id="settings-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-overlay" aria-label="設定" title="設定">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="settings-dot" id="settings-dot" hidden aria-hidden="true"></span>
           </button>
-          <div class="info-wrap" id="info-wrap">
-            <button type="button" class="info-btn" id="info-toggle" aria-label="伺服器連線資訊" aria-expanded="false" aria-controls="info-panel">
-              ?
-              <span class="info-dot" id="info-dot" hidden aria-hidden="true"></span>
-            </button>
-            <div class="info-pop" id="info-panel" role="dialog" aria-label="連線到這台 server" hidden>
-              <div class="info-card">
-                <section class="info-section">
-                  <h2 class="info-heading">連線到這台 server</h2>
-                  <div class="info-row">
-                    <span class="info-label">網址</span>
-                    <code class="info-value" id="info-url"></code>
-                    <button type="button" class="copy-cmd" id="info-url-copy" disabled>複製</button>
-                  </div>
-                  <label class="info-field">
-                    <span class="info-label">這台 client 的名稱</span>
-                    <input type="text" id="info-peer-name" placeholder="例如 work-mac" maxlength="64" autocomplete="off" spellcheck="false">
-                  </label>
-                  <div class="info-row">
-                    <code class="info-cmd" id="info-cmd"></code>
-                    <button type="button" class="copy-cmd" id="info-cmd-copy" disabled>複製</button>
-                  </div>
-                  <p class="info-hint" id="info-hint"></p>
-                </section>
-                <section class="info-section">
-                  <h2 class="info-heading">Server</h2>
-                  <dl class="info-grid">
-                    <dt>主機</dt><dd id="info-host"></dd>
-                    <dt>版本</dt><dd id="info-version"></dd>
-                    <dt>模式</dt><dd id="info-mode"></dd>
-                    <dt>Peers</dt><dd id="info-peers-count"></dd>
-                  </dl>
-                  <ul class="info-peers" id="info-peers"></ul>
-                  <p class="info-note" id="info-stale" hidden>程式已更新，web 服務尚未重啟；重啟後生效。</p>
-                </section>
-                <details class="info-section info-advanced">
-                  <summary>進階</summary>
-                  <dl class="info-grid">
-                    <dt>監聽</dt><dd id="info-bind"></dd>
-                    <dt>Peers 檔</dt><dd id="info-peers-path"></dd>
-                  </dl>
-                </details>
-              </div>
-            </div>
-          </div>
-            </div>
-          </div>
           <button type="button" class="work-open" id="work-open"><span class="work-open-plus" aria-hidden="true">＋</span><span class="work-open-label"> 開新工作</span></button>
         </div>
       </div>
@@ -5042,13 +4996,37 @@
     </section>
   </div>
 
-  <div class="qr-overlay" id="qr-overlay" hidden>
-    <section class="qr-panel" id="qr-panel" role="dialog" aria-modal="true" aria-labelledby="qr-title" tabindex="-1">
-      <div class="qr-head">
-        <h2 id="qr-title">快捷回覆管理</h2>
-        <button type="button" class="work-open" id="qr-close" aria-label="關閉快捷回覆管理">✕</button>
+  <div class="settings-overlay" id="settings-overlay" hidden>
+    <section class="settings-panel" id="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
+      <div class="settings-head">
+        <h2 id="settings-title">設定</h2>
+        <button type="button" class="work-open" id="settings-close" aria-label="關閉設定">✕</button>
       </div>
-      <div class="qr-body">
+      <div class="settings-main">
+        <div class="settings-nav" id="settings-nav" role="tablist" aria-label="設定分區" aria-orientation="vertical">
+          <button type="button" class="settings-tab" role="tab" id="settings-tab-general" data-settings-tab="general" aria-controls="settings-pane-general" aria-selected="true" tabindex="0">一般</button>
+          <button type="button" class="settings-tab" role="tab" id="settings-tab-replies" data-settings-tab="replies" aria-controls="settings-pane-replies" aria-selected="false" tabindex="-1">快捷回覆</button>
+          <button type="button" class="settings-tab" role="tab" id="settings-tab-usage" data-settings-tab="usage" aria-controls="settings-pane-usage" aria-selected="false" tabindex="-1">額度顯示</button>
+          <button type="button" class="settings-tab" role="tab" id="settings-tab-server" data-settings-tab="server" aria-controls="settings-pane-server" aria-selected="false" tabindex="-1">連線與伺服器<span class="settings-nav-dot" id="info-dot" hidden aria-label="程式已更新，需要重啟"></span></button>
+        </div>
+        <div class="settings-body">
+          <section class="settings-pane" id="settings-pane-general" role="tabpanel" aria-labelledby="settings-tab-general" tabindex="-1">
+            <div class="settings-pane-head"><h3>一般</h3><span class="settings-scope">僅此裝置</span></div>
+            <div class="settings-meta" id="settings-meta"></div>
+            <div class="font-size-ctrl" id="font-size-ctrl" role="group" aria-label="調整字型大小">
+              <button type="button" class="font-btn" id="font-dec" aria-label="縮小字型" title="縮小字型">−</button>
+              <button type="button" class="font-btn font-reset" id="font-reset" aria-label="重設字型大小" title="重設字型大小 (100%)">A</button>
+              <button type="button" class="font-btn" id="font-inc" aria-label="放大字型" title="放大字型">+</button>
+            </div>
+            <button type="button" class="notify-btn" id="notify-toggle" aria-pressed="false" hidden>
+              <span class="notify-icon" id="notify-icon" aria-hidden="true"></span>
+              <span id="notify-label">通知</span>
+              <span class="notify-dot" id="notify-dot" hidden aria-hidden="true"></span>
+            </button>
+          </section>
+          <section class="settings-pane" id="settings-pane-replies" role="tabpanel" aria-labelledby="settings-tab-replies" tabindex="-1" hidden>
+            <div class="settings-pane-head"><h3>快捷回覆</h3><span class="settings-scope">多裝置同步</span></div>
+            <div class="qr-stack">
         <form class="qr-form" id="qr-form">
           <label>
             回覆內容
@@ -5101,6 +5079,54 @@
           </div>
           <div class="qr-list" id="qr-learned-list"></div>
         </section>
+            </div>
+          </section>
+          <section class="settings-pane" id="settings-pane-usage" role="tabpanel" aria-labelledby="settings-tab-usage" tabindex="-1" hidden>
+            <div class="settings-pane-head"><h3>額度顯示</h3><span class="settings-scope">僅存於此瀏覽器</span></div>
+            <p class="settings-hint">選擇首頁「額度與重置」要顯示哪些 agent 與帳號。隱藏只影響顯示，背景仍會持續更新。</p>
+            <div id="settings-usage"></div>
+          </section>
+          <section class="settings-pane" id="settings-pane-server" role="tabpanel" aria-labelledby="settings-tab-server" tabindex="-1" hidden>
+            <div class="settings-pane-head"><h3>連線與伺服器</h3><span class="settings-scope">唯讀</span></div>
+            <div class="info-card" id="info-panel">
+                <section class="info-section">
+                  <h2 class="info-heading">連線到這台 server</h2>
+                  <div class="info-row">
+                    <span class="info-label">網址</span>
+                    <code class="info-value" id="info-url"></code>
+                    <button type="button" class="copy-cmd" id="info-url-copy" disabled>複製</button>
+                  </div>
+                  <label class="info-field">
+                    <span class="info-label">這台 client 的名稱</span>
+                    <input type="text" id="info-peer-name" placeholder="例如 work-mac" maxlength="64" autocomplete="off" spellcheck="false">
+                  </label>
+                  <div class="info-row">
+                    <code class="info-cmd" id="info-cmd"></code>
+                    <button type="button" class="copy-cmd" id="info-cmd-copy" disabled>複製</button>
+                  </div>
+                  <p class="info-hint" id="info-hint"></p>
+                </section>
+                <section class="info-section">
+                  <h2 class="info-heading">Server</h2>
+                  <dl class="info-grid">
+                    <dt>主機</dt><dd id="info-host"></dd>
+                    <dt>版本</dt><dd id="info-version"></dd>
+                    <dt>模式</dt><dd id="info-mode"></dd>
+                    <dt>Peers</dt><dd id="info-peers-count"></dd>
+                  </dl>
+                  <ul class="info-peers" id="info-peers"></ul>
+                  <p class="info-note" id="info-stale" hidden>程式已更新，web 服務尚未重啟；重啟後生效。</p>
+                </section>
+                <details class="info-section info-advanced">
+                  <summary>進階</summary>
+                  <dl class="info-grid">
+                    <dt>監聽</dt><dd id="info-bind"></dd>
+                    <dt>Peers 檔</dt><dd id="info-peers-path"></dd>
+                  </dl>
+                </details>
+            </div>
+          </section>
+        </div>
       </div>
     </section>
   </div>
@@ -5568,7 +5594,8 @@
       } catch (_) { /* Keep the choice in memory when browser storage is unavailable. */ }
     }
     let usageHidden = readUsageHidden();
-    let usageFilterOpen = false;
+    let settingsOpen = false;
+    let settingsSection = 'general';
     function usageAccountKey(acc) { return `${acc.provider}/${acc.account || acc.label || ''}`; }
     function isUsageAccountHidden(acc) {
       return usageHidden.has(acc.provider) || usageHidden.has(usageAccountKey(acc));
@@ -6401,20 +6428,33 @@
         return `<div class="usage-filter-group"><label class="usage-filter-item provider"><input type="checkbox" data-usage-vis="${escapeHtml(provider)}"${providerHidden ? '' : ' checked'}><span>${escapeHtml(name)}</span></label>${accountRows}</div>`;
       }).join('');
       return `<div class="usage-filter" id="usage-filter" role="group" aria-label="額度顯示項目">${groups}` +
-        `<div class="usage-filter-foot"><span>只影響顯示，背景仍會更新；僅存於此瀏覽器。</span>` +
-        (usageHidden.size ? '<button type="button" class="usage-refresh" data-usage-vis-reset>全部顯示</button>' : '') +
-        `</div></div>`;
+        (usageHidden.size ? '<div class="usage-filter-foot"><button type="button" class="usage-refresh" data-usage-vis-reset>全部顯示</button></div>' : '') +
+        `</div>`;
+    }
+    function collectUsageAccounts() {
+      const all = [];
+      for (const p of USAGE_PROVIDERS) {
+        for (const row of usageByProvider.get(p) || []) {
+          if (row && Array.isArray(row.windows) && row.windows.length) all.push(row);
+        }
+      }
+      return all;
+    }
+    // The visibility checklist lives in Settings → 額度顯示; the ribbon only links to it.
+    function renderSettingsUsage() {
+      const box = document.getElementById('settings-usage');
+      if (!box) return;
+      const all = collectUsageAccounts();
+      const markup = all.length || usageHidden.size
+        ? usageFilterHtml(all)
+        : '<p class="settings-hint">尚未取得任何額度資料。</p>';
+      if (box.innerHTML !== markup) box.innerHTML = markup;
     }
     function renderAgentUsage() {
       const box = document.getElementById('agent-usage');
       if (!box) return;
-      const allAccounts = [];
-      for (const p of USAGE_PROVIDERS) {
-        const rows = usageByProvider.get(p) || [];
-        for (const row of rows) {
-          if (row && Array.isArray(row.windows) && row.windows.length) allAccounts.push(row);
-        }
-      }
+      const allAccounts = collectUsageAccounts();
+      if (settingsOpen && settingsSection === 'usage') renderSettingsUsage();
       const accounts = allAccounts.filter(acc => !isUsageAccountHidden(acc));
       if (!allAccounts.length) {
         if (!usageSettled) {
@@ -6464,7 +6504,7 @@
         `<span class="usage-chev" aria-hidden="true">${usageExpanded ? '▴' : '▾'}</span>` +
       `</button>`;
       const hiddenCount = allAccounts.length - accounts.length;
-      const filterBtnHtml = `<button type="button" class="usage-refresh" data-usage-filter-toggle aria-expanded="${usageFilterOpen ? 'true' : 'false'}" aria-controls="usage-filter" aria-label="選擇要顯示的額度項目">顯示${hiddenCount ? ` · 隱藏 ${hiddenCount}` : ''}</button>`;
+      const filterBtnHtml = `<button type="button" class="usage-refresh" data-usage-filter-toggle aria-haspopup="dialog" aria-label="設定要顯示的額度項目">顯示${hiddenCount ? ` · 隱藏 ${hiddenCount}` : ''}</button>`;
       const refreshBtnHtml = `<button type="button" class="usage-refresh" data-usage-refresh${usageRefreshing ? ' disabled' : ''}>${usageRefreshing ? '更新中…' : '重新整理'}</button>`;
       const ribbonHtml = accounts.length
         ? `<div class="usage-ribbon" id="usage-ribbon"${usageExpanded ? ' hidden' : ''}>${accounts.map(renderCompactCardHtml).join('')}</div>`
@@ -6530,7 +6570,7 @@
         `</span>` +
         `<span class="usage-bar-actions">${filterBtnHtml}${refreshBtnHtml}${toggleHtml}</span>` +
       `</div>`;
-      const nextMarkup = `${headHtml}${usageFilterOpen ? usageFilterHtml(allAccounts) : ''}${ribbonHtml}${panelHtml}`;
+      const nextMarkup = `${headHtml}${ribbonHtml}${panelHtml}`;
       if (box.innerHTML !== nextMarkup) box.innerHTML = nextMarkup;
     }
     function renderUsage(data, { persist = true } = {}) {
@@ -7100,8 +7140,7 @@
         if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
         questions.forEach(q => askState.delete(targetKey + '|' + q.id));
         sentAt.set(targetKey, Date.now());
-        refresh();
-        setTimeout(refresh, 1500);
+        refreshAfterAction(targetKey);
         if (!sheetOpen || selectedKey !== targetKey) return;
         sheetQuestions = sheetQuestions.filter(q => q.group !== group);
         if (!sheetQuestions.length) {
@@ -7544,8 +7583,7 @@
         if (sheetOpen && selectedKey === key) {
           renderSheetRetry(latestAgents.find(row => agentKey(row) === key));
         }
-        refresh();
-        setTimeout(refresh, 2000);
+        refreshAfterAction(key);
       }
     }
     function paintRetryStatuses() {
@@ -7644,7 +7682,9 @@
       const tint = projectCardTints.get(cardProjectKey(a));
       const tintStyle = tint ? ` style="--project-tint: ${tint}"` : '';
       if (cat === 'running') sentAt.delete(key); // it started: the tag has done its job and must not return later
-      const sentTag = sentRecently(key) && cat !== 'running' ? '<span class="sent-tag">已送出</span>' : '';
+      const sentPhaseNow = cat === 'running' ? '' : sentPhase(key);
+      const sentTag = sentPhaseNow === 'sent' ? '<span class="sent-tag">已送出</span>'
+        : sentPhaseNow === 'stalled' ? '<span class="sent-tag stalled">已送出 · 尚無回應</span>' : '';
       const label = sessionLabel(a);
       const name = projectName(a);
       const identity = label && label !== name ? `${name} · ${label}` : name;
@@ -7687,12 +7727,47 @@
     // Closing a pane is destructive, so a card's trash needs two taps. The state lives here rather than in the
     // DOM because the poll re-renders every card.
     // A send is acknowledged on the card at once; the agent's own state arrives with the next poll.
+    // "已送出" for the first 8 s; if the agent still has not reacted by then the tag turns into "尚無回應"
+    // for a while longer, so a lost send is visible instead of silently looking like nothing happened.
     const SENT_TAG_MS = 8000;
+    const SENT_STALL_MS = 30000;
     const sentAt = new Map();
     const quickReplyBusy = new Set();
-    function sentRecently(key) {
+    function sentPhase(key) {
       const at = sentAt.get(key);
-      return at !== undefined && Date.now() - at < SENT_TAG_MS;
+      if (at === undefined) return '';
+      const age = Date.now() - at;
+      return age < SENT_TAG_MS ? 'sent' : age < SENT_STALL_MS ? 'stalled' : '';
+    }
+    // After a send the host's snapshot lags the pane, and a poll already in flight predates the send.
+    // Re-read on a backoff until this agent visibly changes instead of waiting for the next 20 s poll.
+    const ACTION_RECHECK_AT_MS = [0, 400, 900, 1600, 2600, 4000, 6000, 8500];
+    const actionWatch = new Map();
+    function agentProgressSignature(key) {
+      const a = latestAgents.find(row => agentKey(row) === key);
+      return a ? [category(a), a.revision || 0, a.updated || 0].join('|') : '';
+    }
+    async function refreshAfterAction(key) {
+      const token = (actionWatch.get(key) || 0) + 1;
+      actionWatch.set(key, token);
+      const started = Date.now();
+      const baseline = agentProgressSignature(key);
+      for (const at of ACTION_RECHECK_AT_MS) {
+        const wait = started + at - Date.now();
+        if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+        if (actionWatch.get(key) !== token) return; // a newer action on this agent took over
+        // refresh() skips while a poll is in flight, and that poll may predate the action: let it settle, then read again.
+        while (refreshInFlight) await new Promise(resolve => setTimeout(resolve, 50));
+        await refresh();
+        const now = agentProgressSignature(key);
+        if (!now) break;
+        if (now !== baseline) {
+          sentAt.delete(key); // the agent reacted: the "已送出" tag has done its job and must not turn into a stall warning
+          break;
+        }
+      }
+      if (actionWatch.get(key) === token) actionWatch.delete(key);
+      replaceCard(key);
     }
     const KILL_ARM_MS = 5000;
     const KILL_NOTE_MS = 6000;
@@ -7818,7 +7893,7 @@
       saveCurrentReplyDraft();
       sheetDraftToken += 1;
       if (attViewerOpen) closeAttViewer({ restoreFocus: false });
-      if (qrModalOpen) closeQuickReplyManager({ restoreFocus: false });
+      if (settingsOpen) closeSettings({ restoreFocus: false });
       if (readerOpen) hideReader();
       clearAttachments();
       sheetOpen = false;
@@ -9769,7 +9844,7 @@
         filterNote +
         '，約 20 秒更新';
       document.getElementById('meta').textContent = metaText;
-      document.getElementById('more-meta').textContent = metaText;
+      document.getElementById('settings-meta').textContent = metaText;
       paintNotifyButton();
       updateAttentionIndicators(latestAgents);
       notifyAttentionTransitions(latestAgents, hosts);
@@ -10004,15 +10079,22 @@
       setProjectFilter(button.dataset.projectFilter);
       if (latestPayload) render(latestPayload);
     });
-    document.getElementById('agent-usage').addEventListener('change', (event) => {
+    document.getElementById('settings-usage').addEventListener('change', (event) => {
       const input = event.target.closest('[data-usage-vis]');
       if (!input) return;
       const key = input.dataset.usageVis;
       setUsageHidden(key, !input.checked);
       renderAgentUsage();
-      // The panel is rebuilt on every change; hand keyboard focus back to the same checkbox.
-      [...document.getElementById('agent-usage').querySelectorAll('[data-usage-vis]')]
+      renderSettingsUsage();
+      // The checklist is rebuilt on every change; hand keyboard focus back to the same checkbox.
+      [...document.getElementById('settings-usage').querySelectorAll('[data-usage-vis]')]
         .find(el => el.dataset.usageVis === key)?.focus();
+    });
+    document.getElementById('settings-usage').addEventListener('click', (event) => {
+      if (!event.target.closest('[data-usage-vis-reset]')) return;
+      resetUsageHidden();
+      renderAgentUsage();
+      renderSettingsUsage();
     });
     document.getElementById('agent-usage').addEventListener('click', (event) => {
       if (event.target.closest('[data-usage-refresh]')) {
@@ -10020,13 +10102,7 @@
         return;
       }
       if (event.target.closest('[data-usage-filter-toggle]')) {
-        usageFilterOpen = !usageFilterOpen;
-        renderAgentUsage();
-        return;
-      }
-      if (event.target.closest('[data-usage-vis-reset]')) {
-        resetUsageHidden();
-        renderAgentUsage();
+        openSettings('usage');
         return;
       }
       if (event.target.closest('[data-usage-close]')) {
@@ -10073,8 +10149,7 @@
         if (fromSheet && sheetOpen && selectedKey === key && sheetDraftToken === draftToken) {
           setRetryMessage('已送出 continue');
         }
-        refresh();
-        setTimeout(refresh, 1500);
+        refreshAfterAction(key);
       } catch (error) {
         if (fromSheet && sheetOpen && selectedKey === key && sheetDraftToken === draftToken) {
           setRetryMessage('送出 continue 失敗：' + error.message, true);
@@ -10141,8 +10216,7 @@
         if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
         if (shellDrafts.get(key) === text) shellDrafts.delete(key);
         shellSend.delete(key);
-        refresh();
-        setTimeout(refresh, 1500);
+        refreshAfterAction(key);
       } catch (e) {
         shellSend.set(key, { error: e.message });
       }
@@ -10178,10 +10252,8 @@
         return;
       }
       if (event.key !== 'Escape') return;
-      if (qrModalOpen) closeQuickReplyManager();
+      if (settingsOpen) closeSettings();
       else if (workOpen) closeWork();
-      else if (infoOpen) closeInfo({ focusToggle: true });
-      else if (moreOpen()) { setMoreOpen(false); moreToggle.focus(); }
       else if (tableViewerOpen) closeTableViewer();
       else if (readerOpen && readerComposeExpanded) setReaderComposeExpanded(false);
       else if (readerOpen) closeReader();
@@ -10196,7 +10268,7 @@
     });
     window.addEventListener('hashchange', () => { routeSettled = applyRoute(); });
     // Line wraps change when the web font arrives or the window resizes, so the clipped marks must follow.
-    window.addEventListener('resize', () => { markClippedPreviews(); dismissMoreOutsidePhone(); });
+    window.addEventListener('resize', () => { markClippedPreviews(); });
     if (document.fonts) document.fonts.addEventListener('loadingdone', markClippedPreviews);
     document.getElementById('sheet-env').addEventListener('click', (event) => {
       const toggle = event.target.closest('[data-toggle-path]');
@@ -10709,11 +10781,9 @@
     })();
     let qrLoaded = false;
     let qrFetchPromise = null;
-    let qrModalOpen = false;
     let qrEditingId = '';
     let qrBusy = false;
     let qrSendingKey = '';
-    let qrReturnFocus = null;
 
     function normalizeQrAgent(agent) {
       const raw = String((agent && (agent.agent || agent.cli)) || '').trim().toLowerCase();
@@ -10729,7 +10799,7 @@
       qrLoaded = true;
       try { localStorage.setItem(QR_STORAGE_KEY, JSON.stringify(qrState)); } catch (_) {}
       if (sheetOpen) renderQuickReplyBar();
-      if (qrModalOpen) renderQuickReplyManager();
+      if (qrManagerVisible()) renderQuickReplyManager();
     }
     async function fetchQuickReplies({ force = false } = {}) {
       if (qrLoaded && !force) return qrState;
@@ -10753,7 +10823,7 @@
     }
     async function mutateQuickReplies(payload, successMessage = '') {
       qrBusy = true;
-      if (qrModalOpen) renderQuickReplyManager();
+      if (qrManagerVisible()) renderQuickReplyManager();
       try {
         const res = await fetch('/api/quick-replies', {
           method: 'POST',
@@ -10770,7 +10840,7 @@
         return null;
       } finally {
         qrBusy = false;
-        if (qrModalOpen) renderQuickReplyManager();
+        if (qrManagerVisible()) renderQuickReplyManager();
       }
     }
     function renderQuickReplyBar(agentOverride = null) {
@@ -10838,8 +10908,7 @@
         if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
         sentAt.set(targetKey, Date.now());
         fetchQuickReplies({ force: true });
-        refresh();
-        setTimeout(refresh, 1500);
+        refreshAfterAction(targetKey);
         if (/^\s*\/(?:new|clear|reset)\s*$/i.test(item.text)) setTimeout(refresh, 4000);
         if (!sheetOpen || selectedKey !== targetKey) return;
         const hasDraft = Boolean((document.getElementById('sheet-text').value || '').trim()) || attachments.length > 0;
@@ -10931,30 +11000,89 @@
         </div>`).join('');
       }
     }
-    function openQuickReplyManager() {
-      qrReturnFocus = document.activeElement || null;
-      qrModalOpen = true;
+    // ---- settings dialog (一般 / 快捷回覆 / 額度顯示 / 連線與伺服器) --------------
+    const SETTINGS_SECTIONS = ['general', 'replies', 'usage', 'server'];
+    let settingsReturnFocus = null;
+    function qrManagerVisible() { return settingsOpen && settingsSection === 'replies'; }
+    function selectSettingsSection(requested, { focusTab = false } = {}) {
+      const section = SETTINGS_SECTIONS.includes(requested) ? requested : 'general';
+      const leavingReplies = settingsSection === 'replies' && section !== 'replies';
+      settingsSection = section;
+      for (const id of SETTINGS_SECTIONS) {
+        const tab = document.getElementById('settings-tab-' + id);
+        const selected = id === section;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.setAttribute('tabindex', selected ? '0' : '-1');
+        document.getElementById('settings-pane-' + id).hidden = !selected;
+        if (selected && focusTab) tab.focus();
+      }
+      if (leavingReplies) {
+        resetQuickReplyForm();
+        setQrModalStatus('');
+      }
+      if (section === 'replies') {
+        renderQuickReplyManager();
+        fetchQuickReplies({ force: true });
+      } else if (section === 'usage') {
+        renderSettingsUsage();
+      } else if (section === 'server') {
+        loadServerInfo();
+      }
+    }
+    function openSettings(section = 'general') {
+      if (!settingsOpen) settingsReturnFocus = document.activeElement || null;
+      settingsOpen = true;
+      document.getElementById('settings-overlay').hidden = false;
+      document.getElementById('settings-toggle').setAttribute('aria-expanded', 'true');
       resetQuickReplyForm();
       setQrModalStatus('');
-      document.getElementById('qr-overlay').hidden = false;
-      renderQuickReplyManager();
-      fetchQuickReplies({ force: true });
-      requestAnimationFrame(() => document.getElementById('qr-input-text').focus());
+      selectSettingsSection(section);
+      requestAnimationFrame(() => document.getElementById('settings-tab-' + settingsSection).focus());
     }
-    function closeQuickReplyManager({ restoreFocus = true } = {}) {
-      if (!qrModalOpen) return;
-      qrModalOpen = false;
+    function closeSettings({ restoreFocus = true } = {}) {
+      if (!settingsOpen) return;
+      settingsOpen = false;
       resetQuickReplyForm();
-      document.getElementById('qr-overlay').hidden = true;
-      const target = qrReturnFocus;
-      qrReturnFocus = null;
+      document.getElementById('settings-overlay').hidden = true;
+      document.getElementById('settings-toggle').setAttribute('aria-expanded', 'false');
+      const target = settingsReturnFocus;
+      settingsReturnFocus = null;
       if (restoreFocus && target && typeof target.focus === 'function') target.focus();
     }
-
-    document.getElementById('sheet-qr-manage').addEventListener('click', openQuickReplyManager);
+    document.getElementById('settings-toggle').addEventListener('click', () => openSettings('general'));
+    document.getElementById('settings-close').addEventListener('click', () => closeSettings());
+    document.getElementById('settings-overlay').addEventListener('click', (event) => {
+      if (event.target === document.getElementById('settings-overlay')) closeSettings();
+    });
+    document.getElementById('settings-nav').addEventListener('click', (event) => {
+      const tab = event.target.closest('[data-settings-tab]');
+      if (tab) selectSettingsSection(tab.dataset.settingsTab);
+    });
+    // Arrow keys move between sections (roving tabindex), as a tablist should.
+    document.getElementById('settings-nav').addEventListener('keydown', (event) => {
+      const last = SETTINGS_SECTIONS.length - 1;
+      const at = SETTINGS_SECTIONS.indexOf(settingsSection);
+      const target = { ArrowDown: at + 1, ArrowRight: at + 1, ArrowUp: at - 1, ArrowLeft: at - 1, Home: 0, End: last }[event.key];
+      if (target === undefined) return;
+      event.preventDefault();
+      selectSettingsSection(SETTINGS_SECTIONS[(target + last + 1) % (last + 1)], { focusTab: true });
+    });
+    // Keep Tab inside the dialog: the page behind is not inert when it opens from the top bar.
+    document.getElementById('settings-panel').addEventListener('keydown', (event) => {
+      if (event.key !== 'Tab') return;
+      const panel = document.getElementById('settings-panel');
+      const focusable = [...panel.querySelectorAll('button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary')]
+        .filter(el => el.getClientRects().length);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const end = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); end.focus(); }
+      else if (!event.shiftKey && document.activeElement === end) { event.preventDefault(); first.focus(); }
+    });
+    document.getElementById('sheet-qr-manage').addEventListener('click', () => openSettings('replies'));
     document.getElementById('sheet-qr-strip').addEventListener('click', (event) => {
       if (event.target.closest('[data-qr-open-manager]')) {
-        openQuickReplyManager();
+        openSettings('replies');
         return;
       }
       const pinnedBtn = event.target.closest('[data-qr-pinned]');
@@ -10970,10 +11098,6 @@
         const item = qrState.learned[Number(learnedBtn.dataset.qrLearned)];
         if (item) insertQuickReplyText(item.text);
       }
-    });
-    document.getElementById('qr-close').addEventListener('click', () => closeQuickReplyManager());
-    document.getElementById('qr-overlay').addEventListener('click', (event) => {
-      if (event.target === document.getElementById('qr-overlay')) closeQuickReplyManager();
     });
     document.getElementById('qr-cancel-edit').addEventListener('click', () => {
       resetQuickReplyForm();
@@ -11134,8 +11258,7 @@
         if (input.value) saveCurrentReplyDraft();
         sentAt.set(agentKey(agent), Date.now());
         fetchQuickReplies({ force: true });
-        refresh();
-        setTimeout(refresh, 1500);
+        refreshAfterAction(targetKey);
         // /new, /clear and /reset replace the whole conversation; the host's snapshot can lag a few seconds.
         if (/^\s*\/(?:new|clear|reset)\s*$/i.test(text)) setTimeout(refresh, 4000);
         if (!input.value) closeSheet();
@@ -11499,19 +11622,15 @@
         }
       }
     }
-    // ? popover: how a client joins this server, plus the facts that explain this server's state.
+    // Settings → 連線與伺服器: how a client joins this server, plus the facts that explain this server's state.
     const INFO_POLL_MS = 60000;
     // Shell-safe on purpose: the name ends up inside single quotes in a command the user pastes.
     const PEER_NAME_RE = /^[\p{L}\p{N}._-]{1,64}$/u;
     const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-    const infoWrap = document.getElementById('info-wrap');
-    const infoToggle = document.getElementById('info-toggle');
     const infoPanel = document.getElementById('info-panel');
     const infoPeerName = document.getElementById('info-peer-name');
     let serverInfo = null;
     let infoFailed = false;
-    let infoOpen = false;
-    let infoPinned = false;
     function setText(el, text) {
       // Rewriting identical text would drop the selection the user is copying from.
       if (el.textContent !== text) el.textContent = text;
@@ -11552,10 +11671,9 @@
       if (info) {
         const stale = !!info.version && !!info.started_version && info.version !== info.started_version;
         document.getElementById('info-dot').hidden = !stale;
-        document.getElementById('more-dot').hidden = !stale;
-        moreToggle.setAttribute('aria-label', stale ? '更多設定（程式已更新，需要重啟）' : '更多設定');
+        document.getElementById('settings-dot').hidden = !stale;
+        document.getElementById('settings-toggle').setAttribute('aria-label', stale ? '設定（程式已更新，需要重啟）' : '設定');
         document.getElementById('info-stale').hidden = !stale;
-        infoToggle.setAttribute('aria-label', stale ? '伺服器連線資訊（程式已更新，需要重啟）' : '伺服器連線資訊');
         setText(document.getElementById('info-host'), info.host || '未知');
         setText(document.getElementById('info-version'), info.version ? shortVersion(info.version) : '未知');
         setText(document.getElementById('info-mode'),
@@ -11583,62 +11701,6 @@
       }
       renderServerInfo();
     }
-    // Phones fold font size, notifications and server info into this menu; on wider screens it is inert.
-    const moreWrap = document.getElementById('more-wrap');
-    const moreToggle = document.getElementById('more-toggle');
-    function moreOpen() { return moreToggle.getAttribute('aria-expanded') === 'true'; }
-    function setMoreOpen(open) {
-      moreToggle.setAttribute('aria-expanded', String(open));
-      if (!open && infoOpen) closeInfo();
-    }
-    moreToggle.addEventListener('click', () => setMoreOpen(!moreOpen()));
-    // Rotating or widening past the phone layout leaves nothing to dismiss, so drop the stale open state.
-    function dismissMoreOutsidePhone() {
-      if (moreOpen() && typeof window.matchMedia === 'function' && !window.matchMedia('(max-width: 600px)').matches) setMoreOpen(false);
-    }
-    function setInfoOpen(open) {
-      infoOpen = open;
-      infoToggle.setAttribute('aria-expanded', String(open));
-      infoPanel.hidden = !open;
-      if (open) loadServerInfo();
-    }
-    function closeInfo({ focusToggle = false } = {}) {
-      infoPinned = false;
-      setInfoOpen(false);
-      if (focusToggle) infoToggle.focus();
-    }
-    // Mouse: hover previews, click pins. Touch has no hover, so a tap opens and pins.
-    infoWrap.addEventListener('pointerenter', (event) => {
-      if (event.pointerType === 'mouse' && !infoOpen) setInfoOpen(true);
-    });
-    infoWrap.addEventListener('pointerleave', (event) => {
-      if (event.pointerType === 'mouse' && !infoPinned) setInfoOpen(false);
-    });
-    infoToggle.addEventListener('click', () => {
-      if (infoOpen && infoPinned) return closeInfo();
-      infoPinned = true;
-      if (!infoOpen) setInfoOpen(true);
-    });
-    // The tap that dismisses the menu must not also open the card underneath it. The guard lasts for that one
-    // click; if no click follows (the touch became a scroll), the next gesture's pointerdown disarms it.
-    let swallowNextClick = null;
-    document.addEventListener('pointerdown', (event) => {
-      if (swallowNextClick) {
-        document.removeEventListener('click', swallowNextClick, true);
-        swallowNextClick = null;
-      }
-      if (infoOpen && !infoWrap.contains(event.target)) closeInfo();
-      if (moreOpen() && !moreWrap.contains(event.target)) {
-        setMoreOpen(false);
-        swallowNextClick = (clickEvent) => {
-          clickEvent.preventDefault();
-          clickEvent.stopPropagation();
-          document.removeEventListener('click', swallowNextClick, true);
-          swallowNextClick = null;
-        };
-        document.addEventListener('click', swallowNextClick, true);
-      }
-    });
     infoPeerName.addEventListener('input', renderJoin);
     infoPanel.addEventListener('click', async (event) => {
       const button = event.target.closest('[data-copy]');
@@ -11660,6 +11722,11 @@
     if (cachedUsage) renderUsage(cachedUsage, { persist: false });
     refresh();
     setInterval(refresh, POLL_MS);
+    // A backgrounded tab throttles its timers; show fresh data the moment it is visible again.
+    const VISIBLE_REFRESH_MIN_MS = 5000;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastSuccessAt > VISIBLE_REFRESH_MIN_MS) refresh();
+    });
     setInterval(() => {
       const state = document.getElementById('clock')?.dataset.state;
       if (state === 'live' || state === 'offline' || state === 'updating' || state === 'stale') paintClock();

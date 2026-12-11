@@ -3606,11 +3606,10 @@ test('the reader makes the sheet beneath it inert and gives it back when it clos
   assert.equal(t.el('sheet-root').inert, false);
 });
 
-test('a send closes the sheet immediately, schedules a refresh follow-up and tags the card for eight seconds', async () => {
+test('a send closes the sheet immediately and tags the card 已送出, then 尚無回應 if the agent stays silent', async () => {
   const clock = { now: 5_000_000 };
   const FakeDate = class extends Date { static now() { return clock.now; } };
-  const delays = [];
-  const ui = dashboard({ globals: { Date: FakeDate, setTimeout: (fn, ms) => { delays.push(ms); } },
+  const ui = dashboard({ globals: { Date: FakeDate },
     fetchRequest: async url => response(url === '/api/preview' ? FULL : { ok: true }) });
   const a = sheetAgent({ state: 'WAIT', pending: true, category: 'wait' });
   ui.render({ agents: [a] });
@@ -3619,12 +3618,89 @@ test('a send closes the sheet immediately, schedules a refresh follow-up and tag
   ui.elements.get('sheet-text').value = 'go';
   await ui.elements.get('sheet-form').listeners.submit({ preventDefault() {} });
   assert.equal(ui.elements.get('sheet-root').hidden, true);
-  assert.deepEqual(delays.filter(ms => ms === 280 || ms === 1500), [1500]);
-  const tagged = () => { ui.render({ agents: [a] }); return /sent-tag/.test(ui.elements.get('list').innerHTML); };
+  const tag = () => {
+    ui.render({ agents: [a] });
+    const hit = ui.elements.get('list').innerHTML.match(/class="sent-tag( stalled)?">([^<]*)</);
+    return hit ? [hit[1] || '', hit[2]] : null;
+  };
   clock.now += 7999;
-  assert.equal(tagged(), true);
+  assert.deepEqual(tag(), ['', '已送出']);
   clock.now += 2;
-  assert.equal(tagged(), false);
+  assert.deepEqual(tag(), [' stalled', '已送出 · 尚無回應'], 'still waiting after 8 s: say so instead of going quiet');
+  clock.now += 22000;
+  assert.equal(tag(), null, 'the warning does not linger past 30 s');
+});
+
+function actionHarness({ flipAtRead = 0 } = {}) {
+  const reads = [];
+  const waiting = { ...agent('lab', 'WAIT'), category: 'wait', updated: 100 };
+  const running = { ...waiting, state: 'RUNNING', category: 'running', updated: 101 };
+  let gate = null;
+  const harness = {
+    reads,
+    hold() { harness.release = null; gate = new Promise(resolve => { harness.release = resolve; }); },
+    free() { harness.release(); gate = null; },
+  };
+  const ui = dashboard({
+    allowFleetFetch: true,
+    // Backoff waits run at once; the 15 s request timeout must never fire.
+    globals: { setTimeout: (fn, ms) => { if (ms < 15000) setImmediate(fn); } },
+    fetchRequest: async url => {
+      if (url === '/api/fleet/plan') return response({ ok: true, hosts: [{ name: 'lab' }], version: 'v' });
+      reads.push(url);
+      if (gate) await gate;
+      const flipped = flipAtRead && reads.length >= flipAtRead;
+      return response({ ok: true, hosts: [{ name: 'lab', ok: true }], agents: [flipped ? running : waiting], summary: {} });
+    },
+  });
+  harness.ui = ui;
+  harness.key = 'lab|%1|123';
+  // The page already starts a refresh of its own on load; wait for it so the counts below start from one read.
+  harness.idle = async () => { while (vm.runInContext('refreshInFlight', ui.context)) await new Promise(resolve => setImmediate(resolve)); };
+  return harness;
+}
+
+test('after an action the card is re-read on a backoff and stops as soon as the agent visibly changes', async () => {
+  const h = actionHarness({ flipAtRead: 4 });
+  await h.idle();
+  assert.equal(h.reads.length, 1);
+  vm.runInContext(`sentAt.set(${JSON.stringify(h.key)}, Date.now())`, h.ui.context);
+  await h.ui.context.refreshAfterAction(h.key);
+  assert.equal(h.reads.length, 4, 'initial read plus three re-reads, then it stops: the agent reported running');
+  assert.equal(vm.runInContext(`sentAt.has(${JSON.stringify(h.key)})`, h.ui.context), false, 'the sent tag is retired once the agent reacts');
+});
+
+test('an action re-reads every step of the backoff when the agent stays silent, even if a poll was already in flight', async () => {
+  const h = actionHarness();
+  await h.idle();
+  h.hold();
+  const inFlight = h.ui.context.refresh(); // a poll that predates the action
+  await settle();
+  const watch = h.ui.context.refreshAfterAction(h.key);
+  await settle();
+  assert.equal(h.reads.length, 2, 'the action waits for the in-flight poll instead of being skipped');
+  h.free();
+  await Promise.all([inFlight, watch]);
+  const steps = vm.runInContext('ACTION_RECHECK_AT_MS.length', h.ui.context);
+  assert.equal(h.reads.length, 2 + steps, 'one fresh read per backoff step after the stale poll finished');
+});
+
+test('coming back to the tab refreshes at once, but not when the data is already fresh', async () => {
+  const h = actionHarness();
+  await h.idle();
+  assert.equal(h.reads.length, 1);
+  h.ui.visibility('visible');
+  h.ui.document.listeners.visibilitychange();
+  await settle();
+  assert.equal(h.reads.length, 1, 'a poll finished moments ago, so nothing is re-read');
+  h.ui.visibility('hidden');
+  h.ui.document.listeners.visibilitychange();
+  assert.equal(h.reads.length, 1, 'hiding the tab never triggers a read');
+  vm.runInContext('lastSuccessAt = Date.now() - 6000', h.ui.context); // the tab sat in the background for a while
+  h.ui.visibility('visible');
+  h.ui.document.listeners.visibilitychange();
+  await h.idle();
+  assert.equal(h.reads.length, 2, 'stale data is replaced the moment the tab is visible again');
 });
 
 test('once the agent has been seen running, a quick finish does not bring the sent tag back', async () => {
@@ -4995,13 +5071,21 @@ function infoDashboard(info, { location, navigator, fetchRequest } = {}) {
     fetchRequest: fetchRequest || (async (url) => { calls.push(url); return response(info); }),
   });
   // The fake DOM does not read the HTML `hidden` attribute, so start in the state index.html declares.
-  ui.elements.get('info-panel').hidden = true;
-  ui.elements.get('info-toggle').setAttribute('aria-expanded', 'false');
+  ui.elements.get('settings-overlay').hidden = true;
+  ui.elements.get('settings-toggle').setAttribute('aria-expanded', 'false');
   return { ui, calls };
 }
 
+// Opens Settings, then picks a section the way a tap on its tab does.
+function openSettingsSection(ui, section = 'general') {
+  ui.elements.get('settings-toggle').listeners.click();
+  if (section !== 'general') {
+    ui.elements.get('settings-nav').listeners.click({ target: { closest: () => ({ dataset: { settingsTab: section } }) } });
+  }
+}
+
 async function openInfo(ui) {
-  ui.elements.get('info-toggle').listeners.click();
+  openSettingsSection(ui, 'server');
   for (let i = 0; i < 8; i++) await settle();
 }
 
@@ -5011,14 +5095,13 @@ function typeName(ui, value) {
   input.listeners.input();
 }
 
-test('? popover starts closed, reads server facts on boot, and lists peers', async () => {
+test('settings starts closed, reads server facts on boot, and lists peers', async () => {
   const { ui, calls } = infoDashboard(serverInfo({
     peers: [{ name: 'work-mac', url: 'http://100.1.2.3:7788' }],
   }));
   for (let i = 0; i < 8; i++) await settle();
-  const toggle = ui.elements.get('info-toggle');
-  assert.equal(ui.elements.get('info-panel').hidden, true);
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(ui.elements.get('settings-overlay').hidden, true);
+  assert.equal(ui.elements.get('settings-toggle').getAttribute('aria-expanded'), 'false');
   assert.deepEqual(calls, ['/api/info']);
   assert.equal(ui.elements.get('info-host').textContent, 'workstation');
   assert.equal(ui.elements.get('info-version').textContent, '1b3a8a0');
@@ -5028,32 +5111,65 @@ test('? popover starts closed, reads server facts on boot, and lists peers', asy
   assert.equal(ui.elements.get('info-bind').textContent, '0.0.0.0:7788');
 });
 
-test('hover previews the popover for a mouse, click pins it, and a second click closes it', async () => {
+test('the gear opens Settings on 一般 and a tab shows exactly one pane', () => {
   const { ui } = infoDashboard(serverInfo());
-  const wrap = ui.elements.get('info-wrap');
-  const panel = ui.elements.get('info-panel');
-  const toggle = ui.elements.get('info-toggle');
-
-  wrap.listeners.pointerenter({ pointerType: 'mouse' });
-  assert.equal(panel.hidden, false);
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  wrap.listeners.pointerleave({ pointerType: 'mouse' });
-  assert.equal(panel.hidden, true, 'a hover preview closes when the pointer leaves');
-
-  toggle.listeners.click();
-  wrap.listeners.pointerleave({ pointerType: 'mouse' });
-  assert.equal(panel.hidden, false, 'a click pins the card so moving away keeps it open');
-  toggle.listeners.click();
-  assert.equal(panel.hidden, true);
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  openSettingsSection(ui);
+  assert.equal(ui.elements.get('settings-overlay').hidden, false);
+  assert.equal(ui.elements.get('settings-toggle').getAttribute('aria-expanded'), 'true');
+  const panes = () => ['general', 'replies', 'usage', 'server'].filter(id => !ui.elements.get('settings-pane-' + id).hidden);
+  assert.deepEqual(panes(), ['general']);
+  ui.elements.get('settings-nav').listeners.click({ target: { closest: () => ({ dataset: { settingsTab: 'usage' } }) } });
+  assert.deepEqual(panes(), ['usage']);
+  assert.equal(ui.elements.get('settings-tab-usage').getAttribute('aria-selected'), 'true');
+  assert.equal(ui.elements.get('settings-tab-usage').getAttribute('tabindex'), '0');
+  assert.equal(ui.elements.get('settings-tab-general').getAttribute('aria-selected'), 'false');
+  assert.equal(ui.elements.get('settings-tab-general').getAttribute('tabindex'), '-1');
+  ui.elements.get('settings-nav').listeners.click({ target: { closest: () => null } });
+  assert.deepEqual(panes(), ['usage'], 'a tap outside any tab changes nothing');
 });
 
-test('touch has no hover preview, so only a tap opens the popover', () => {
+test('arrow keys, Home and End move between settings tabs and wrap around', () => {
   const { ui } = infoDashboard(serverInfo());
-  ui.elements.get('info-wrap').listeners.pointerenter({ pointerType: 'touch' });
-  assert.equal(ui.elements.get('info-panel').hidden, true);
-  ui.elements.get('info-toggle').listeners.click();
-  assert.equal(ui.elements.get('info-panel').hidden, false);
+  openSettingsSection(ui);
+  const press = key => {
+    const event = { key, prevented: false, preventDefault() { this.prevented = true; } };
+    ui.elements.get('settings-nav').listeners.keydown(event);
+    return event;
+  };
+  const selected = () => ['general', 'replies', 'usage', 'server']
+    .find(id => ui.elements.get('settings-tab-' + id).getAttribute('aria-selected') === 'true');
+  assert.equal(press('ArrowDown').prevented, true);
+  assert.equal(selected(), 'replies');
+  press('ArrowRight');
+  assert.equal(selected(), 'usage');
+  press('End');
+  assert.equal(selected(), 'server');
+  press('ArrowDown');
+  assert.equal(selected(), 'general', 'wraps past the last tab');
+  press('ArrowUp');
+  assert.equal(selected(), 'server', 'wraps before the first tab');
+  press('Home');
+  assert.equal(selected(), 'general');
+  assert.equal(press('a').prevented, false, 'other keys are left alone');
+});
+
+test('Settings closes with ✕, Escape or the backdrop but not from a click inside the panel', () => {
+  const { ui } = infoDashboard(serverInfo());
+  const overlay = ui.elements.get('settings-overlay');
+  openSettingsSection(ui);
+  ui.elements.get('settings-close').listeners.click();
+  assert.equal(overlay.hidden, true);
+  assert.equal(ui.elements.get('settings-toggle').getAttribute('aria-expanded'), 'false');
+
+  openSettingsSection(ui);
+  ui.document.listeners.keydown({ key: 'Escape' });
+  assert.equal(overlay.hidden, true);
+
+  openSettingsSection(ui);
+  overlay.listeners.click({ target: ui.elements.get('settings-panel') });
+  assert.equal(overlay.hidden, false, 'a click inside the panel keeps it open');
+  overlay.listeners.click({ target: overlay });
+  assert.equal(overlay.hidden, true);
 });
 
 test('connect command points the client at this server and at its own Tailscale address', async () => {
@@ -5111,27 +5227,15 @@ test('a version changed on disk but not in the running process raises the dot an
   for (let i = 0; i < 8; i++) await settle();
   assert.equal(stale.ui.elements.get('info-dot').hidden, false);
   assert.equal(stale.ui.elements.get('info-stale').hidden, false);
-  assert.match(stale.ui.elements.get('info-toggle').getAttribute('aria-label'), /需要重啟/);
+  assert.equal(stale.ui.elements.get('settings-dot').hidden, false);
+  assert.match(stale.ui.elements.get('settings-toggle').getAttribute('aria-label'), /需要重啟/);
 
   const fresh = infoDashboard(serverInfo());
   for (let i = 0; i < 8; i++) await settle();
   assert.equal(fresh.ui.elements.get('info-dot').hidden, true);
+  assert.equal(fresh.ui.elements.get('settings-dot').hidden, true);
+  assert.equal(fresh.ui.elements.get('settings-toggle').getAttribute('aria-label'), '設定');
   assert.equal(fresh.ui.elements.get('info-stale').hidden, true);
-});
-
-test('Escape and an outside pointer close the popover', async () => {
-  const { ui } = infoDashboard(serverInfo());
-  await openInfo(ui);
-  ui.document.listeners.keydown({ key: 'Escape' });
-  assert.equal(ui.elements.get('info-panel').hidden, true);
-
-  await openInfo(ui);
-  ui.document.listeners.pointerdown({ target: {} });
-  assert.equal(ui.elements.get('info-panel').hidden, true);
-
-  await openInfo(ui);
-  ui.document.listeners.pointerdown({ target: ui.elements.get('info-wrap') });
-  assert.equal(ui.elements.get('info-panel').hidden, false, 'pointer inside the popover keeps it open');
 });
 
 test('Antigravity (agy) renders its CLI icon badge inside a project view', () => {
@@ -5662,12 +5766,13 @@ test('phone layout sticks only the slim status bar while filters scroll away and
   const barStart = html.indexOf('id="topbar"');
   const barEnd = html.indexOf('</header>', barStart);
   const bar = html.slice(barStart, barEnd);
-  for (const id of ['work-open', 'clock', 'more-toggle', 'more-panel', 'font-size-ctrl', 'notify-toggle', 'info-wrap', 'meta', 'summary', 'refresh-bar']) {
+  for (const id of ['work-open', 'clock', 'settings-toggle', 'meta', 'summary', 'refresh-bar']) {
     assert.ok(bar.includes(`id="${id}"`), `${id} belongs to the status bar`);
   }
-  // Controls folded into the menu keep their ids, so existing handlers keep working.
-  const panel = bar.slice(bar.indexOf('id="more-panel"'));
-  for (const id of ['font-size-ctrl', 'notify-toggle', 'info-wrap']) assert.ok(panel.includes(`id="${id}"`), `${id} lives in the menu`);
+  // The old ⋯ menu and ? popover are gone: one gear opens Settings, and their controls live in the dialog.
+  for (const id of ['more-toggle', 'more-panel', 'info-wrap', 'info-toggle', 'font-size-ctrl', 'notify-toggle']) {
+    assert.ok(!bar.includes(`id="${id}"`), `${id} no longer sits in the status bar`);
+  }
   assert.ok(!bar.includes('id="project-filters"') && !bar.includes('id="agent-usage"'), 'filters and usage are not in the sticky bar');
 
   const marker = html.indexOf('/* Phones (<= 600px)');
@@ -5681,72 +5786,70 @@ test('phone layout sticks only the slim status bar while filters scroll away and
   assert.match(phone, /\.host-pill\.empty:not\(\.active\):not\(\.bad\) \{ display: none; \}/);
   assert.match(phone, /\.card \.preview-line\.agent ~ \.preview-line\.user \{ display: none; \}/);
   assert.doesNotMatch(desktop, /header \{ display: contents/, 'header is only flattened on phones');
-  assert.match(desktop, /\.more-wrap, \.more-panel \{ display: contents; \}/);
-  assert.match(desktop, /\.more-btn, \.more-meta \{ display: none; \}/);
-  // Tab order follows the screen: status chips, then the menu, then the new-work button.
+  assert.match(desktop, /\.brand-actions > \.settings-btn \{ order: 2; \}/);
+  assert.match(phone, /\.settings-btn \{[^}]*order: 3;[^}]*width: 40px;/);
+  // Tab order follows the screen: status chips, then the gear, then the new-work button.
   const order = id => bar.indexOf(`id="${id}"`);
-  assert.ok(order('summary') < order('more-toggle') && order('more-toggle') < order('work-open'));
+  assert.ok(order('summary') < order('settings-toggle') && order('settings-toggle') < order('work-open'));
 });
 
-test('the phone menu opens, closes on Escape and outside taps, and a dismissing tap never opens the card below', () => {
-  const removed = [];
-  const ui = dashboard({ document: { removeEventListener: (type, fn, capture) => removed.push([type, fn, capture]) } });
-  const toggle = ui.elements.get('more-toggle');
-  const opened = () => toggle.getAttribute('aria-expanded') === 'true';
-  assert.equal(opened(), false);
-  toggle.listeners.click();
-  assert.equal(opened(), true);
-  toggle.listeners.click();
-  assert.equal(opened(), false);
-
-  // Escape closes one layer at a time: the open server-info panel first, then the menu.
-  toggle.listeners.click();
-  ui.elements.get('info-toggle').listeners.click();
-  assert.equal(ui.elements.get('info-panel').hidden, false);
-  ui.document.listeners.keydown({ key: 'Escape' });
-  assert.equal(ui.elements.get('info-panel').hidden, true);
-  assert.equal(opened(), true);
-  ui.document.listeners.keydown({ key: 'Escape' });
-  assert.equal(opened(), false);
-
-  // A tap inside the menu keeps it open; a tap outside closes it and swallows exactly that one click.
-  toggle.listeners.click();
-  ui.document.listeners.pointerdown({ target: ui.elements.get('more-wrap') });
-  assert.equal(opened(), true);
-  assert.equal(ui.document.listeners.click, undefined, 'no guard while the menu stays open');
-  ui.document.listeners.pointerdown({ target: {} });
-  assert.equal(opened(), false);
-  const swallow = ui.document.listeners.click;
-  const click = { prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
-  swallow(click);
-  assert.equal(click.prevented && click.stopped, true);
-  assert.deepEqual(removed.at(-1), ['click', swallow, true], 'the guard removes itself after one click');
-
-  // If the touch became a scroll no click arrives; the next gesture disarms the stale guard.
-  toggle.listeners.click();
-  ui.document.listeners.pointerdown({ target: {} });
-  const stale = ui.document.listeners.click;
-  ui.document.listeners.pointerdown({ target: {} });
-  assert.deepEqual(removed.at(-1), ['click', stale, true]);
-
-  // Closing the menu also closes server info, so no stale panel is left open inside it.
-  toggle.listeners.click();
-  ui.elements.get('info-toggle').listeners.click();
-  assert.equal(ui.elements.get('info-panel').hidden, false);
-  toggle.listeners.click();
-  assert.equal(ui.elements.get('info-panel').hidden, true);
+test('every control that used to hide in the ⋯ menu or ? popover now lives in its own Settings section', () => {
+  const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
+  const pane = id => {
+    const start = html.indexOf(`id="settings-pane-${id}"`);
+    assert.ok(start > 0, `settings-pane-${id} exists`);
+    const next = html.indexOf('class="settings-pane"', start);
+    return html.slice(start, next > 0 ? next : html.indexOf('</script>', start));
+  };
+  for (const id of ['font-size-ctrl', 'font-dec', 'font-reset', 'font-inc', 'notify-toggle', 'settings-meta']) {
+    assert.ok(pane('general').includes(`id="${id}"`), `${id} is under 一般`);
+  }
+  for (const id of ['qr-form', 'qr-pinned-list', 'qr-learned-list', 'qr-import-btn']) {
+    assert.ok(pane('replies').includes(`id="${id}"`), `${id} is under 快捷回覆`);
+  }
+  assert.ok(pane('usage').includes('id="settings-usage"'), 'the quota checklist mounts under 額度顯示');
+  for (const id of ['info-panel', 'info-url', 'info-cmd', 'info-host', 'info-peers']) {
+    assert.ok(pane('server').includes(`id="${id}"`), `${id} is under 連線與伺服器`);
+  }
+  for (const [id, scope] of [['general', '僅此裝置'], ['replies', '多裝置同步'], ['usage', '僅存於此瀏覽器']]) {
+    assert.ok(pane(id).includes(`class="settings-scope">${scope}<`), `${id} states where its values are stored`);
+  }
+  assert.match(html, /class="settings-tab"[^>]*id="settings-tab-server"[^>]*>連線與伺服器<span class="settings-nav-dot" id="info-dot"/);
 });
 
-test('the phone menu repeats the status line and the pending-restart cue that the bar no longer shows', async () => {
+test('Settings traps Tab inside the dialog and leaves other keys alone', () => {
+  const { ui } = infoDashboard(serverInfo());
+  openSettingsSection(ui);
+  const first = { focused: 0, focus() { this.focused += 1; }, getClientRects: () => [1] };
+  const last = { focused: 0, focus() { this.focused += 1; }, getClientRects: () => [1] };
+  const hidden = { focus() { throw new Error('hidden controls are skipped'); }, getClientRects: () => [] };
+  ui.elements.get('settings-panel').querySelectorAll = () => [first, hidden, last];
+  const tab = (shiftKey, active) => {
+    ui.document.activeElement = active;
+    const event = { key: 'Tab', shiftKey, prevented: false, preventDefault() { this.prevented = true; } };
+    ui.elements.get('settings-panel').listeners.keydown(event);
+    return event;
+  };
+  assert.equal(tab(false, last).prevented, true);
+  assert.equal(first.focused, 1, 'Tab past the last control wraps to the first');
+  assert.equal(tab(true, first).prevented, true);
+  assert.equal(last.focused, 1, 'Shift+Tab before the first control wraps to the last');
+  assert.equal(tab(false, first).prevented, false, 'Tab in the middle moves normally');
+  const other = { key: 'a', preventDefault() { throw new Error('untouched'); } };
+  ui.elements.get('settings-panel').listeners.keydown(other);
+});
+
+test('Settings repeats the status line and the pending-restart cue that the phone bar no longer shows', async () => {
   const ui = dashboard({ allowInfoFetch: true, fetchRequest: async () => jsonReply({
     ok: true, version: 'new', started_version: 'old', host: 'h', peers: [], fleet_only: false,
   }) });
   ui.render({ hosts: [{ name: 'alpha', ok: true }], agents: [agent('alpha', 'RUNNING')], summary: { tracked: 1, untracked: 0 } });
-  assert.equal(ui.elements.get('more-meta').textContent, ui.elements.get('meta').textContent);
-  assert.match(ui.elements.get('more-meta').textContent, /追蹤 1/);
+  assert.equal(ui.elements.get('settings-meta').textContent, ui.elements.get('meta').textContent);
+  assert.match(ui.elements.get('settings-meta').textContent, /追蹤 1/);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(ui.elements.get('more-dot').hidden, false);
-  assert.match(ui.elements.get('more-toggle').getAttribute('aria-label'), /程式已更新，需要重啟/);
+  assert.equal(ui.elements.get('settings-dot').hidden, false);
+  assert.equal(ui.elements.get('info-dot').hidden, false);
+  assert.match(ui.elements.get('settings-toggle').getAttribute('aria-label'), /程式已更新，需要重啟/);
 });
 
 test('section jumps clear the slim phone bar and fall back to the header elsewhere', () => {
@@ -5778,20 +5881,6 @@ test('section jumps clear the slim phone bar and fall back to the header elsewhe
   group.style.scrollMarginTop = '';
   jumpWait();
   assert.equal(group.style.scrollMarginTop, '');
-});
-
-test('widening past the phone layout drops a stale open menu without losing preview re-measuring', () => {
-  const browser = fakeBrowser();
-  let phone = true;
-  browser.window.matchMedia = query => ({ matches: phone && query === '(max-width: 600px)' });
-  const ui = dashboard({ window: browser.window });
-  const toggle = ui.elements.get('more-toggle');
-  toggle.listeners.click();
-  browser.listeners.resize();
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true', 'still a phone: stays open');
-  phone = false;
-  browser.listeners.resize();
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
 });
 
 test('running agy cards and sheets render live activity and tasks when preview.agent is empty', () => {
@@ -6672,10 +6761,13 @@ test('quick reply manager creates, edits, reorders, pins learned phrases, hides/
   ui.open(current);
   await flush();
 
-  // Open manager via manage button.
+  // The sheet's manage button deep-links into Settings → 快捷回覆.
+  ui.elements.get('settings-overlay').hidden = true;
   ui.elements.get('sheet-qr-manage').listeners.click();
   await flush();
-  assert.equal(ui.elements.get('qr-overlay').hidden, false);
+  assert.equal(ui.elements.get('settings-overlay').hidden, false);
+  assert.equal(ui.elements.get('settings-pane-replies').hidden, false);
+  assert.equal(ui.elements.get('settings-pane-general').hidden, true);
   assert.match(ui.elements.get('qr-pinned-list').innerHTML, /先跑測試/);
   assert.match(ui.elements.get('qr-learned-list').innerHTML, /用過 3 次/);
 
@@ -6712,9 +6804,9 @@ test('quick reply manager creates, edits, reorders, pins learned phrases, hides/
   assert.equal(actions[3].action, 'import_history');
   assert.match(ui.elements.get('qr-status').textContent, /4 份近期對話匯入 2 句/);
 
-  // Escape closes manager without closing the underlying sheet.
+  // Escape closes Settings without closing the reply sheet underneath it.
   ui.document.listeners.keydown({ key: 'Escape', preventDefault() {} });
-  assert.equal(ui.elements.get('qr-overlay').hidden, true);
+  assert.equal(ui.elements.get('settings-overlay').hidden, true);
   assert.equal(ui.elements.get('sheet-root').hidden, false);
 });
 
@@ -6839,38 +6931,44 @@ function clickUsage(box, selector) {
   box.listeners.click({ target: { closest: sel => (sel === selector ? {} : null) } });
 }
 
-test('quota visibility panel hides single accounts or whole providers and persists the choice', () => {
+test('quota visibility checklist lives in Settings, hides single accounts or whole providers, and persists the choice', () => {
   const localStorage = memoryStorage();
   const ui = dashboard({ globals: { localStorage } });
+  ui.elements.get('settings-overlay').hidden = true;
   ui.renderUsage(visibilityUsage());
   const box = ui.elements.get('agent-usage');
+  const checklist = ui.elements.get('settings-usage');
   assert.match(box.innerHTML, /data-usage-filter-toggle/);
   assert.doesNotMatch(box.innerHTML, /id="usage-filter"/);
   for (const name of ['alice', 'bob', 'carol']) assert.match(box.innerHTML, new RegExp(`data-usage-account="${name}"`));
 
+  // The ribbon's 顯示 button opens Settings on 額度顯示 instead of expanding a panel in place.
   clickUsage(box, '[data-usage-filter-toggle]');
-  assert.match(box.innerHTML, /id="usage-filter"/);
+  assert.equal(ui.elements.get('settings-overlay').hidden, false);
+  assert.equal(ui.elements.get('settings-pane-usage').hidden, false);
+  assert.doesNotMatch(box.innerHTML, /id="usage-filter"/);
+  assert.match(checklist.innerHTML, /id="usage-filter"/);
   for (const key of ['codex', 'codex/alice', 'codex/bob', 'claude']) {
-    assert.match(box.innerHTML, new RegExp(`data-usage-vis="${key}" checked`));
+    assert.match(checklist.innerHTML, new RegExp(`data-usage-vis="${key}" checked`));
   }
   // A provider with a single account needs no nested account row.
-  assert.doesNotMatch(box.innerHTML, /data-usage-vis="claude\/carol"/);
+  assert.doesNotMatch(checklist.innerHTML, /data-usage-vis="claude\/carol"/);
 
-  toggleUsageVisibility(box, 'codex/bob', false);
+  toggleUsageVisibility(checklist, 'codex/bob', false);
   assert.doesNotMatch(box.innerHTML, /data-usage-account="bob"/);
   assert.match(box.innerHTML, /data-usage-account="alice"/);
   assert.match(box.innerHTML, /data-usage-account="carol"/);
   assert.match(box.innerHTML, /隱藏 1/);
   assert.deepEqual(JSON.parse(localStorage.values['tmux-attn:usage-hidden']), ['codex/bob']);
 
-  toggleUsageVisibility(box, 'claude', false);
+  toggleUsageVisibility(checklist, 'claude', false);
   assert.doesNotMatch(box.innerHTML, /data-usage-account="carol"/);
   assert.deepEqual(JSON.parse(localStorage.values['tmux-attn:usage-hidden']).sort(), ['claude', 'codex/bob']);
 
   // Hiding a provider disables its account rows without losing their own choice.
-  toggleUsageVisibility(box, 'codex', false);
-  assert.match(box.innerHTML, /data-usage-vis="codex\/alice" disabled/);
-  toggleUsageVisibility(box, 'codex', true);
+  toggleUsageVisibility(checklist, 'codex', false);
+  assert.match(checklist.innerHTML, /data-usage-vis="codex\/alice" disabled/);
+  toggleUsageVisibility(checklist, 'codex', true);
   assert.match(box.innerHTML, /data-usage-account="alice"/);
   assert.doesNotMatch(box.innerHTML, /data-usage-account="bob"/);
 });
@@ -6880,19 +6978,22 @@ test('hiding every quota item keeps the panel reachable, explains why, and can b
   const ui = dashboard({ globals: { localStorage } });
   ui.renderUsage(visibilityUsage());
   const box = ui.elements.get('agent-usage');
+  const checklist = ui.elements.get('settings-usage');
   clickUsage(box, '[data-usage-filter-toggle]');
-  toggleUsageVisibility(box, 'codex', false);
-  toggleUsageVisibility(box, 'claude', false);
+  toggleUsageVisibility(checklist, 'codex', false);
+  toggleUsageVisibility(checklist, 'claude', false);
 
   assert.doesNotMatch(box.innerHTML, /暫時無法讀取用量/);
   assert.match(box.innerHTML, /已隱藏全部額度/);
-  assert.match(box.innerHTML, /id="usage-filter"/);
+  assert.match(box.innerHTML, /data-usage-filter-toggle/, 'the way back into Settings stays on the ribbon');
+  assert.match(checklist.innerHTML, /id="usage-filter"/);
+  assert.match(checklist.innerHTML, /data-usage-vis-reset/);
   assert.doesNotMatch(box.innerHTML, /data-usage-toggle/);
 
-  clickUsage(box, '[data-usage-vis-reset]');
+  clickUsage(checklist, '[data-usage-vis-reset]');
   for (const name of ['alice', 'bob', 'carol']) assert.match(box.innerHTML, new RegExp(`data-usage-account="${name}"`));
   assert.equal('tmux-attn:usage-hidden' in localStorage.values, false);
-  assert.doesNotMatch(box.innerHTML, /data-usage-vis-reset/);
+  assert.doesNotMatch(checklist.innerHTML, /data-usage-vis-reset/);
 });
 
 test('saved quota visibility is restored on load and ignores malformed storage', () => {
@@ -6919,7 +7020,7 @@ test('quota visibility still works in memory when browser storage is blocked', (
   const ui = dashboard({ globals: { localStorage: blocked } });
   ui.renderUsage(visibilityUsage());
   const box = ui.elements.get('agent-usage');
-  toggleUsageVisibility(box, 'codex/alice', false);
+  toggleUsageVisibility(ui.elements.get('settings-usage'), 'codex/alice', false);
   assert.doesNotMatch(box.innerHTML, /data-usage-account="alice"/);
   assert.match(box.innerHTML, /data-usage-account="bob"/);
 });
