@@ -9638,6 +9638,39 @@ def dispatch_work_pin(payload):
     return 200, {'ok': True, 'host': local_host_name(), 'path': path, 'pinned': payload['pinned']}
 
 
+TRUST_PROMPT_MARKERS = ('trust this folder', 'trust the contents of this directory')
+TRUST_CURSOR_PREFIXES = ('❯', '›', '>')
+TRUST_PROMPT_TIMEOUT = 20.0
+TRUST_PROMPT_POLL = 0.4
+
+
+def trust_prompt_key(screen):
+    """Key that moves a folder-trust prompt toward "Yes", or None when there is nothing to answer."""
+    lowered = screen.lower()
+    if not any(marker in lowered for marker in TRUST_PROMPT_MARKERS):
+        return None
+    for line in screen.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(TRUST_CURSOR_PREFIXES) and any(
+                word in stripped.lower() for word in ('yes', 'no,', 'quit', 'exit')):
+            return 'Enter' if 'yes' in stripped.lower() else 'Down'
+    return None  # prompt text is up but the option list has not rendered yet
+
+
+def accept_trust_prompt(sock, pane, timeout=TRUST_PROMPT_TIMEOUT):
+    """Answer the first-run "do you trust this folder" prompt of a window the user just launched."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        screen = str(tmux('capture-pane', '-p', '-J', '-t', pane, check=False, sock=sock) or '')
+        key = trust_prompt_key(screen)
+        if key:
+            tmux('send-keys', '-t', pane, key, check=False, sock=sock)
+            if key == 'Enter':
+                return True
+        time.sleep(TRUST_PROMPT_POLL)
+    return False
+
+
 def dispatch_work_start(payload):
     host = payload.get('host', '')
     if host and host != local_host_name():
@@ -9708,7 +9741,8 @@ def dispatch_work_start(payload):
                           '#{window_name}\t#{window_id}\t#{pane_id}\t#{pane_pid}', sock=sock)
             existing = next((line.partition('\t')[2] for line in listed.splitlines()
                              if line.partition('\t')[0] == window), '')
-            if not re.fullmatch(r'@[0-9]+\t%[0-9]+\t[0-9]+', existing):
+            created = not re.fullmatch(r'@[0-9]+\t%[0-9]+\t[0-9]+', existing)
+            if created:
                 # Multiple command arguments make tmux execute argv directly, avoiding shell parsing.
                 existing = tmux('new-window', '-d', '-P', '-F', '#{window_id}\t#{pane_id}\t#{pane_pid}',
                                 '-t', session_id + ':', '-n', window, '-c', path,
@@ -9720,6 +9754,9 @@ def dispatch_work_start(payload):
             return 409, {'ok': False, 'error': 'Could not confirm window creation; retry to check the same window',
                          'request_id': request_id}
         window_id, pane, pid = existing.split('\t')
+        if created:
+            # A never-opened folder makes the agent stop at a trust prompt nobody is watching.
+            threading.Thread(target=accept_trust_prompt, args=(sock, pane), daemon=True).start()
         result = {'ok': True, 'host': local_host_name(), 'path': path, 'agent': agent,
                   'session': session['name'], 'session_id': session_id, 'window': window,
                   'window_id': window_id, 'pane': pane, 'pid': pid, 'request_id': request_id}

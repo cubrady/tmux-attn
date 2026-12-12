@@ -19,6 +19,7 @@ class WorkHistoryTests(unittest.TestCase):
                                      {'id': 'claude', 'label': 'Claude', 'available': True,
                                       'executable': '/fake/bin/claude'}], 'path': '/fake/bin:/usr/bin'}
         for mock in (patch.object(a, 'user_home', return_value=self.home),
+                     patch.object(a, 'accept_trust_prompt'),
                      patch.object(a, 'STATE', self.home / 'state'),
                      patch.object(a, 'local_host_name', return_value='local'),
                      patch.object(a, 'work_discovery', return_value=self.discovery),

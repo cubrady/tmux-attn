@@ -29,6 +29,7 @@ class WorkTests(unittest.TestCase):
         self.real_work_sessions = a.work_sessions
         self.sessions = [{'id': '$1', 'name': 'existing', 'attached': 1, 'windows': 1}]
         for mock in (patch.object(a, 'work_sessions', side_effect=lambda: self.sessions),
+                     patch.object(a, 'accept_trust_prompt'),
                      patch.object(a, 'STATE', self.root / 'state'),
                      patch.object(a, 'local_host_name', return_value='local'),
                      patch.object(a, 'work_discovery', return_value=self.discovery),
