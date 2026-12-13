@@ -7047,3 +7047,348 @@ test('the new-work agent picker hides quota for hidden items but still offers th
   assert.doesNotMatch(claude, /work-quota-meter/);
   assert.match(claude, /額度已隱藏/);
 });
+
+// ---- image annotation editor ----
+function recordingContext() {
+  const calls = [];
+  const store = {};
+  const ctx = new Proxy(store, {
+    get: (target, prop) => (prop in target ? target[prop] : (...args) => { calls.push([prop, ...args]); }),
+    set: (target, prop, value) => { target[prop] = value; calls.push(['set', prop, value]); return true; },
+  });
+  return { ctx, calls };
+}
+
+test('annotation helpers map pointers into the image, drop stray taps, and name edited files', () => {
+  const ui = dashboard();
+  const run = code => JSON.parse(JSON.stringify(vm.runInContext(code, ui.context)));
+  assert.deepEqual(run('editorPoint({ left: 10, top: 20, width: 200, height: 100 }, 110, 70)'), [0.5, 0.5]);
+  assert.deepEqual(run('editorPoint({ left: 10, top: 20, width: 200, height: 100 }, -50, 500)'), [0, 1]);
+  assert.equal(run("editorFinishShape({ type: 'rect', x0: 0.5, y0: 0.5, x1: 0.501, y1: 0.501 }, 1000, 1000)"), null);
+  assert.deepEqual(run("editorFinishShape({ type: 'arrow', x0: 0.1, y0: 0.1, x1: 0.4, y1: 0.4 }, 1000, 1000)"),
+    { type: 'arrow', x0: 0.1, y0: 0.1, x1: 0.4, y1: 0.4 });
+  assert.deepEqual(run("editorFinishShape({ type: 'marker', x: 0.2, y: 0.2 }, 1000, 1000)"), { type: 'marker', x: 0.2, y: 0.2 });
+  // The arrow head sits behind the tip, symmetric around the shaft.
+  const [a, b] = run('editorArrowHead(0, 0, 100, 0, 10)');
+  assert.ok(a[0] < 100 && b[0] < 100);
+  assert.ok(Math.abs(a[1] + b[1]) < 1e-9 && a[1] !== b[1]);
+  // Stroke width follows the long edge so marks survive the downscale to the upload size.
+  assert.ok(run('editorStrokeWidth(2048, 1000)') > run('editorStrokeWidth(400, 200)'));
+  assert.equal(run("editedImageName('shot.PNG', 'image/png')"), 'shot-marked.png');
+  assert.equal(run("editedImageName('photo.heic', 'image/jpeg')"), 'photo-marked.jpg');
+  assert.equal(run("editedImageName('shot-marked.png', 'image/png')"), 'shot-marked.png');
+});
+
+test('annotations draw a halo under every stroke and number markers in the order they were placed', () => {
+  const ui = dashboard();
+  const { ctx, calls } = recordingContext();
+  ui.context.drawEditorShapes(ctx, [
+    { type: 'marker', x: 0.1, y: 0.1 },
+    { type: 'rect', x0: 0.2, y0: 0.2, x1: 0.6, y1: 0.6 },
+    { type: 'pen', pts: [[0.1, 0.9], [0.2, 0.8], [0.3, 0.9]] },
+    { type: 'arrow', x0: 0.5, y0: 0.5, x1: 0.9, y1: 0.9 },
+    { type: 'marker', x: 0.8, y: 0.2 },
+  ], 1000, 500);
+  assert.deepEqual(calls.filter(c => c[0] === 'fillText').map(c => c[1]), ['1', '2']);
+  assert.equal(calls.filter(c => c[0] === 'stroke').length, 3 * 2 + 2); // halo + ink per line, ring per marker
+  const strokeStyles = calls.filter(c => c[0] === 'set' && c[1] === 'strokeStyle').map(c => c[2]);
+  assert.ok(strokeStyles.includes('#ff2d2d') && strokeStyles.some(s => s.startsWith('rgba(255, 255, 255')));
+});
+
+test('annotating an attachment re-uploads the marked image, keeps the original, and can restore it', async () => {
+  const uploads = [];
+  const exported = [];
+  const answers = { confirm: true };
+  const canvasCtx = recordingContext();
+  const ui = dashboard({
+    window: { confirm: () => answers.confirm },
+    globals: {
+      URLSearchParams,
+      URL: { createObjectURL: f => `blob:${f.name}`, revokeObjectURL() {} },
+      createImageBitmap: async () => ({ width: 4000, height: 2000, close() {} }),
+      File: class { constructor(parts, name, opts) { this.name = name; this.type = opts.type; this.size = parts[0].size; this.parts = parts; } },
+    },
+    document: {
+      createElement() {
+        return {
+          width: 0, height: 0,
+          getContext: () => canvasCtx.ctx,
+          toBlob(cb, type, quality) { exported.push({ type, quality }); cb({ size: 321 }); },
+        };
+      },
+    },
+    fetchRequest: async (url, options) => {
+      if (url === '/api/preview') return new Promise(() => {});
+      if (url.startsWith('/api/draft')) return response({ ok: true, draft: { text: '', attachments: [], updated_at: 0 } });
+      if (url === '/api/upload') {
+        const body = JSON.parse(options.body);
+        uploads.push(body.data);
+        return response({ ok: true, id: `id-${uploads.length}` });
+      }
+      return response({ ok: true });
+    },
+  });
+  const prepared = [];
+  ui.context.prepareImage = async file => { prepared.push(file.name); return file; };
+  ui.context.blobToBase64 = async blob => `b64-${blob.name}`;
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  await flush();
+  const el = id => ui.elements.get(id);
+  const canvas = el('img-editor-canvas');
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 });
+  canvas.getContext = () => canvasCtx.ctx;
+  canvas.setPointerCapture = () => {};
+  canvas.releasePointerCapture = () => {};
+  el('img-editor-stage').getBoundingClientRect = () => ({ width: 224, height: 124 });
+  const chips = () => el('sheet-attachments').innerHTML;
+  const chipKey = () => chips().match(/data-key="([^"]+)"/)[1];
+  const drag = (from, to) => {
+    const base = { pointerId: 1, button: 0, preventDefault() {} };
+    canvas.listeners.pointerdown({ ...base, clientX: from[0], clientY: from[1] });
+    canvas.listeners.pointermove({ ...base, clientX: to[0], clientY: to[1] });
+    canvas.listeners.pointerup({ ...base, clientX: to[0], clientY: to[1] });
+  };
+  const clickChipEdit = () => el('sheet-attachments').listeners.click({
+    target: { closest: sel => (sel === '.attachment[data-key]' ? { dataset: { key: chipKey() } } : sel === '[data-edit]' ? {} : null) },
+  });
+
+  el('sheet-file').files = [imageFile('photo.jpg'), imageFile('anim.gif', 'image/gif')];
+  el('sheet-file').listeners.change();
+  await flush();
+  assert.deepEqual(uploads.sort(), ['b64-anim.gif', 'b64-photo.jpg']);
+  assert.equal((chips().match(/data-edit/g) || []).length, 1, 'only the still image can be annotated');
+  uploads.length = 0;
+
+  // Draw a box and a numbered marker, then finish.
+  clickChipEdit();
+  await flush();
+  assert.equal(el('img-editor').hidden, false);
+  assert.equal(canvas.width, 200);
+  assert.equal(el('img-editor-undo').disabled, true);
+  el('img-editor-tools').listeners.click({ target: { closest: () => ({ dataset: { tool: 'rect' } }) } });
+  drag([20, 20], [120, 70]);
+  el('img-editor-tools').listeners.click({ target: { closest: () => ({ dataset: { tool: 'marker' } }) } });
+  drag([30, 30], [30, 30]);
+  assert.equal(el('img-editor-undo').disabled, false);
+  assert.match(el('img-editor-hint').textContent, /編號/);
+  assert.equal(vm.runInContext('currentEditorShapes().length', ui.context), 2);
+  el('img-editor-undo').listeners.click();
+  assert.equal(vm.runInContext('currentEditorShapes().length', ui.context), 1);
+  el('img-editor-tools').listeners.click({ target: { closest: () => ({ dataset: { tool: 'arrow' } }) } });
+  drag([100, 10], [101, 10]); // too short to be an arrow
+  assert.equal(vm.runInContext('currentEditorShapes().length', ui.context), 1);
+  await el('img-editor-done').listeners.click();
+  await flush();
+  assert.equal(el('img-editor').hidden, true);
+  assert.deepEqual(uploads, ['b64-photo-marked.jpg']);
+  assert.deepEqual(prepared.sort(), ['anim.gif', 'photo.jpg'], 'the flattened image is not re-encoded a second time');
+  assert.deepEqual(exported, [{ type: 'image/jpeg', quality: 0.92 }]);
+  assert.match(chips(), /attachment-edit on/);
+  assert.match(chips(), /blob:photo-marked\.jpg/);
+  uploads.length = 0;
+
+  // Re-opening keeps the box editable; discarding unsaved changes asks first.
+  clickChipEdit();
+  await flush();
+  assert.equal(vm.runInContext('currentEditorShapes().length', ui.context), 1);
+  el('img-editor-tools').listeners.click({ target: { closest: () => ({ dataset: { tool: 'pen' } }) } });
+  drag([10, 10], [60, 60]);
+  answers.confirm = false;
+  el('img-editor-cancel').listeners.click();
+  assert.equal(el('img-editor').hidden, false, 'declining the prompt keeps the editor open');
+  answers.confirm = true;
+  el('img-editor-cancel').listeners.click();
+  assert.equal(el('img-editor').hidden, true);
+  assert.deepEqual(uploads, [], 'cancelling uploads nothing');
+
+  // Clearing every mark goes back to the file as it was picked.
+  clickChipEdit();
+  await flush();
+  el('img-editor-clear').listeners.click();
+  assert.equal(el('img-editor-clear').disabled, true);
+  el('img-editor-undo').listeners.click();
+  assert.equal(el('img-editor-clear').disabled, false);
+  el('img-editor-clear').listeners.click();
+  await el('img-editor-done').listeners.click();
+  await flush();
+  assert.deepEqual(uploads, ['b64-photo.jpg']);
+  assert.deepEqual(prepared.sort(), ['anim.gif', 'photo.jpg', 'photo.jpg'], 'the restored original goes through the normal pipeline');
+  assert.doesNotMatch(chips(), /attachment-edit on/);
+});
+
+async function annotationSetup(overrides = {}) {
+  const ctx = recordingContext();
+  const ui = dashboard({
+    ...overrides,
+    globals: {
+      URLSearchParams,
+      URL: { createObjectURL: f => `blob:${f.name}`, revokeObjectURL() {} },
+      createImageBitmap: async () => ({ width: 100, height: 100, close() {} }),
+      File: class { constructor(parts, name, opts) { this.name = name; this.type = opts.type; this.size = 1; } },
+      ...(overrides.globals || {}),
+    },
+    document: { createElement: () => ({ width: 0, height: 0, getContext: () => ctx.ctx, toBlob: cb => cb({ size: 1 }) }) },
+    fetchRequest: async (url) => {
+      if (url === '/api/preview') return new Promise(() => {});
+      if (url.startsWith('/api/draft')) return response({ ok: true, draft: { text: '', attachments: [], updated_at: 0 } });
+      if (url === '/api/upload') return response({ ok: true, id: 'id-1' });
+      return response({ ok: true });
+    },
+  });
+  ui.context.prepareImage = async file => file;
+  ui.context.blobToBase64 = async blob => `b64-${blob.name}`;
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  await flush();
+  const el = id => ui.elements.get(id);
+  const canvas = el('img-editor-canvas');
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 });
+  canvas.getContext = () => ctx.ctx;
+  canvas.setPointerCapture = () => {};
+  canvas.releasePointerCapture = () => {};
+  el('img-editor-stage').getBoundingClientRect = () => ({ width: 124, height: 124 });
+  el('sheet-file').files = [imageFile('photo.jpg')];
+  el('sheet-file').listeners.change();
+  await flush();
+  const key = el('sheet-attachments').innerHTML.match(/data-key="([^"]+)"/)[1];
+  const run = code => vm.runInContext(code, ui.context);
+  const drawBox = () => {
+    const base = { pointerId: 1, button: 0, preventDefault() {} };
+    el('img-editor-tools').listeners.click({ target: { closest: () => ({ dataset: { tool: 'rect' } }) } });
+    canvas.listeners.pointerdown({ ...base, clientX: 10, clientY: 10 });
+    canvas.listeners.pointermove({ ...base, clientX: 80, clientY: 80 });
+    canvas.listeners.pointerup({ ...base, clientX: 80, clientY: 80 });
+  };
+  const openEditor = async () => { ui.context.openImageEditor(key); await flush(); };
+  return { ui, el, key, run, drawBox, openEditor };
+}
+
+test('closing the editor recomputes what lies beneath instead of restoring a stale inert snapshot', async () => {
+  const t = await annotationSetup({ window: { confirm: () => true } });
+  t.run('readerOpen = true');
+  t.el('sheet-root').inert = true; // the reader keeps the sheet inert while it is showing
+  await t.openEditor();
+  assert.equal(t.el('att-viewer').inert, true);
+  assert.equal(t.el('reader-root').inert, true);
+  t.run('readerOpen = false'); // the reader goes away (Back) while the editor is still up
+  t.ui.elements.get('img-editor-cancel').listeners.click();
+  assert.equal(t.el('img-editor').hidden, true);
+  assert.equal(t.el('sheet-root').inert, false, 'the sheet must not stay dead after the reader closed');
+  assert.equal(t.el('reader-root').inert, false);
+  assert.equal(t.el('att-viewer').inert, false);
+});
+
+test('a failed or interrupted 完成 keeps the editor and the user\'s marks', async () => {
+  const t = await annotationSetup({ window: { confirm: () => true } });
+  await t.openEditor();
+  t.drawBox();
+  t.run('sheetOpen = false'); // e.g. the agent vanished, so the edit cannot be applied
+  await t.el('img-editor-done').listeners.click();
+  await flush();
+  assert.equal(t.el('img-editor').hidden, false, 'the editor stays open');
+  assert.equal(t.run('currentEditorShapes().length'), 1, 'and the marks survive');
+  assert.match(t.el('app-toast-text').textContent, /無法套用標註/);
+  assert.equal(t.el('img-editor-done').disabled, false, 'controls are usable again');
+});
+
+test('controls are locked while the marked image is being exported', async () => {
+  const t = await annotationSetup({ window: { confirm: () => true } });
+  await t.openEditor();
+  t.drawBox();
+  let release;
+  t.ui.context.renderEditedBlob = () => new Promise(resolve => { release = () => resolve({ size: 1 }); });
+  const done = t.el('img-editor-done').listeners.click();
+  assert.equal(t.el('img-editor-cancel').disabled, true);
+  assert.equal(t.el('img-editor-done').disabled, true);
+  t.el('img-editor-cancel').listeners.click();
+  t.ui.document.listeners.keydown({ key: 'Escape', preventDefault() {} });
+  t.el('img-editor-undo').listeners.click();
+  assert.equal(t.el('img-editor').hidden, false, 'Cancel and Escape are ignored mid-export');
+  assert.equal(t.run('currentEditorShapes().length'), 1, 'Undo is ignored mid-export');
+  release();
+  await done;
+  await flush();
+  assert.equal(t.el('img-editor').hidden, true);
+  assert.match(t.el('sheet-attachments').innerHTML, /attachment-edit on/);
+});
+
+test('system Back while annotating cancels the editor and leaves the sheet open', async () => {
+  const browser = fakeBrowser();
+  const answers = { confirm: false };
+  browser.window.confirm = () => answers.confirm;
+  const t = await annotationSetup({ window: browser.window });
+  const editorOnTop = () => browser.state.hist[browser.state.hist.length - 1]?.attnEditor === 1;
+  assert.equal(t.run('sheetOpen'), true);
+  await t.openEditor();
+  assert.equal(editorOnTop(), true, 'the editor owns a history entry');
+  t.drawBox();
+
+  browser.window.history.back();
+  await flush();
+  assert.equal(t.el('img-editor').hidden, false, 'declining the discard prompt keeps the editor');
+  assert.equal(t.run('currentEditorShapes().length'), 1);
+  assert.equal(editorOnTop(), true, 'and the history entry is put back');
+
+  answers.confirm = true;
+  browser.window.history.back();
+  await flush();
+  assert.equal(t.el('img-editor').hidden, true);
+  assert.equal(t.run('sheetOpen'), true, 'the sheet underneath is untouched');
+  assert.equal(editorOnTop(), false);
+
+  // Closing normally pops the entry it pushed, and that pop must not route anywhere.
+  await t.openEditor();
+  assert.equal(editorOnTop(), true);
+  t.el('img-editor-cancel').listeners.click();
+  await flush();
+  assert.equal(t.el('img-editor').hidden, true);
+  assert.equal(editorOnTop(), false);
+  assert.equal(t.run('sheetOpen'), true);
+});
+
+test('Escape closes only the annotation editor and leaves the lightbox open', async () => {
+  const ui = dashboard({
+    globals: {
+      URLSearchParams,
+      URL: { createObjectURL: f => `blob:${f.name}`, revokeObjectURL() {} },
+      createImageBitmap: async () => ({ width: 100, height: 100, close() {} }),
+    },
+    document: { createElement: () => ({ width: 0, height: 0, getContext: () => recordingContext().ctx, toBlob: cb => cb({ size: 1 }) }) },
+    fetchRequest: async (url) => {
+      if (url === '/api/preview') return new Promise(() => {});
+      if (url.startsWith('/api/draft')) return response({ ok: true, draft: { text: '', attachments: [], updated_at: 0 } });
+      if (url === '/api/upload') return response({ ok: true, id: 'id-1' });
+      return response({ ok: true });
+    },
+    window: { confirm: () => true },
+  });
+  ui.context.prepareImage = async file => file;
+  ui.context.blobToBase64 = async blob => `b64-${blob.name}`;
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  await flush();
+  const el = id => ui.elements.get(id);
+  const canvas = el('img-editor-canvas');
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 });
+  canvas.getContext = () => recordingContext().ctx;
+  el('img-editor-stage').getBoundingClientRect = () => ({ width: 124, height: 124 });
+  el('sheet-file').files = [imageFile('photo.jpg')];
+  el('sheet-file').listeners.change();
+  await flush();
+  const key = el('sheet-attachments').innerHTML.match(/data-key="([^"]+)"/)[1];
+  el('sheet-attachments').listeners.click({ target: { closest: sel => (sel === '.attachment[data-key]' ? { dataset: { key } } : null) } });
+  assert.equal(el('att-viewer').hidden, false);
+  assert.equal(el('att-viewer-edit').hidden, false, 'the lightbox offers 標註 for composer images');
+  el('att-viewer-edit').listeners.click();
+  await flush();
+  assert.equal(el('img-editor').hidden, false);
+  let prevented = false;
+  ui.document.listeners.keydown({ key: 'Escape', preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(el('img-editor').hidden, true);
+  assert.equal(el('att-viewer').hidden, false);
+});

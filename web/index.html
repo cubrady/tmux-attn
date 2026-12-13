@@ -3506,6 +3506,161 @@
     }
     .attachment-remove svg { position: relative; width: 12px; height: 12px; }
     .attachment-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .attachment-edit {
+      position: absolute;
+      bottom: 2px;
+      left: 2px;
+      z-index: 1;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: #fff;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+    .attachment-edit::before {
+      content: '';
+      position: absolute;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: rgb(0 0 0 / 0.62);
+    }
+    .attachment-edit.on::before { background: #ff2d2d; }
+    .attachment-edit svg { position: relative; width: 11px; height: 11px; }
+    .attachment-edit:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+    /* Full-screen image annotation editor (sits above the lightbox, below the toast) */
+    .img-editor[hidden] { display: none !important; }
+    .img-editor {
+      position: fixed;
+      inset: var(--vv-top, 0px) 0 auto 0;
+      height: var(--vv-h, 100dvh);
+      z-index: 47;
+      background: #0b0d12;
+      color: #f4f6fa;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      touch-action: none;
+      overscroll-behavior: contain;
+    }
+    .img-editor-shell { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
+    .img-editor-top {
+      /* Reset the page-wide `header` rule (sticky, negative margins, light translucent fill). */
+      position: static;
+      margin: 0;
+      background: #12151c;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: calc(8px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left));
+      border-bottom: 1px solid rgb(255 255 255 / 0.1);
+    }
+    .img-editor-history { display: flex; align-items: center; gap: 6px; }
+    .img-editor-text-btn {
+      min-width: 64px;
+      height: 40px;
+      padding: 0 14px;
+      border-radius: 999px;
+      border: 1px solid rgb(255 255 255 / 0.16);
+      background: rgb(255 255 255 / 0.08);
+      color: #f8fafc;
+      font: 600 0.9rem/1 var(--font);
+      cursor: pointer;
+    }
+    .img-editor-text-btn.primary { background: #ff2d2d; border-color: #ff2d2d; color: #fff; }
+    .img-editor-text-btn:disabled { opacity: 0.5; }
+    .img-editor-icon-btn {
+      width: 44px;
+      height: 40px;
+      border-radius: 999px;
+      border: 1px solid rgb(255 255 255 / 0.14);
+      background: rgb(255 255 255 / 0.08);
+      color: #f8fafc;
+      display: grid;
+      place-items: center;
+      padding: 0;
+      cursor: pointer;
+    }
+    .img-editor-icon-btn svg { width: 20px; height: 20px; display: block; }
+    .img-editor-icon-btn:disabled { opacity: 0.35; cursor: default; }
+    .img-editor-text-btn:focus-visible, .img-editor-icon-btn:focus-visible, .img-editor-tool:focus-visible {
+      outline: 2px solid #fff;
+      outline-offset: 2px;
+    }
+    .img-editor-stage {
+      flex: 1 1 0;
+      min-height: 0;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      padding: 12px;
+      touch-action: none;
+    }
+    .img-editor-canvas {
+      display: block;
+      touch-action: none;
+      cursor: crosshair;
+      border-radius: 6px;
+      background: #000;
+      box-shadow: 0 14px 40px rgb(0 0 0 / 0.5);
+    }
+    .img-editor-bottom {
+      flex: 0 0 auto;
+      padding: 8px max(10px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+      border-top: 1px solid rgb(255 255 255 / 0.1);
+    }
+    .img-editor-hint {
+      margin: 0 0 8px;
+      min-height: 1.2em;
+      text-align: center;
+      font-size: 0.78rem;
+      color: rgb(226 232 240 / 0.72);
+    }
+    .img-editor-tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .img-editor-tool {
+      min-height: 56px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      border-radius: 12px;
+      border: 1px solid rgb(255 255 255 / 0.14);
+      background: rgb(255 255 255 / 0.06);
+      color: rgb(226 232 240 / 0.86);
+      font: 600 0.72rem/1 var(--font);
+      cursor: pointer;
+      padding: 6px 4px;
+    }
+    .img-editor-tool svg { width: 22px; height: 22px; display: block; }
+    .img-editor-tool[aria-pressed="true"] {
+      background: rgb(255 45 45 / 0.2);
+      border-color: #ff2d2d;
+      color: #ffd0d0;
+    }
+    @media (max-height: 480px) {
+      .img-editor-hint { display: none; }
+      .img-editor-tool { min-height: 44px; flex-direction: row; justify-content: center; }
+      .img-editor-stage { padding: 6px; }
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .img-editor-text-btn:hover:not(.primary), .img-editor-icon-btn:hover:not(:disabled), .img-editor-tool:hover { background: rgb(255 255 255 / 0.14); }
+      .img-editor-tool[aria-pressed="true"]:hover { background: rgb(255 45 45 / 0.28); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .img-editor-text-btn, .img-editor-icon-btn, .img-editor-tool { transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), background-color 140ms ease; }
+      .img-editor-text-btn:active, .img-editor-icon-btn:active:not(:disabled), .img-editor-tool:active { transform: scale(0.95); }
+    }
     @media (prefers-reduced-motion: no-preference) {
       .icon-btn:active { transform: scale(0.97); }
     }
@@ -4933,6 +5088,9 @@
         </div>
         <div class="att-viewer-actions">
           <button type="button" class="att-viewer-pill" id="att-viewer-retry" hidden>重試上傳</button>
+          <button type="button" class="att-viewer-icon-btn" id="att-viewer-edit" aria-label="標註圖片" title="標註圖片（畫框、箭頭、編號）" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+          </button>
           <a class="att-viewer-icon-btn" id="att-viewer-open" target="_blank" rel="noopener noreferrer" aria-label="在新分頁開啟或下載" title="在新分頁開啟或下載" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>
           </a>
@@ -4959,6 +5117,48 @@
         <div class="att-viewer-rail" id="att-viewer-rail" role="tablist" aria-label="附件清單"></div>
       </footer>
       <span class="sr-only" id="att-viewer-live" aria-live="polite"></span>
+    </section>
+  </div>
+
+  <div class="img-editor" id="img-editor" hidden>
+    <section class="img-editor-shell" role="dialog" aria-modal="true" aria-labelledby="img-editor-title">
+      <h2 class="sr-only" id="img-editor-title">標註圖片</h2>
+      <header class="img-editor-top">
+        <button type="button" class="img-editor-text-btn" id="img-editor-cancel">取消</button>
+        <div class="img-editor-history">
+          <button type="button" class="img-editor-icon-btn" id="img-editor-undo" aria-label="復原上一個標註" title="復原 (Ctrl/⌘+Z)" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+          </button>
+          <button type="button" class="img-editor-icon-btn" id="img-editor-clear" aria-label="清除全部標註" title="清除全部標註（可復原）" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+          </button>
+        </div>
+        <button type="button" class="img-editor-text-btn primary" id="img-editor-done">完成</button>
+      </header>
+      <div class="img-editor-stage" id="img-editor-stage">
+        <canvas class="img-editor-canvas" id="img-editor-canvas" aria-label="標註畫布"></canvas>
+      </div>
+      <footer class="img-editor-bottom">
+        <p class="img-editor-hint" id="img-editor-hint" aria-live="polite"></p>
+        <div class="img-editor-tools" id="img-editor-tools" role="group" aria-label="標註工具">
+          <button type="button" class="img-editor-tool" data-tool="pen" aria-pressed="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17c3-6 5-9 7-9s0 6 3 6 4-5 8-5"/></svg>
+            <span>紅筆</span>
+          </button>
+          <button type="button" class="img-editor-tool" data-tool="rect" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="1.5"/></svg>
+            <span>方框</span>
+          </button>
+          <button type="button" class="img-editor-tool" data-tool="arrow" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19L19 5"/><path d="M9 5h10v10"/></svg>
+            <span>箭頭</span>
+          </button>
+          <button type="button" class="img-editor-tool" data-tool="marker" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10.2 9.6L12.4 8v8"/></svg>
+            <span>編號</span>
+          </button>
+        </div>
+      </footer>
     </section>
   </div>
 
@@ -5670,6 +5870,36 @@
     let attViewerSwipeTimer = 0;
     let attViewerZoomed = false;
     let attViewerReturnFocus = null;
+    // Image annotation editor. Marks are kept as shapes in normalized (0..1) image coordinates and
+    // only flattened into pixels when the user taps 完成.
+    const EDIT_COLOR = '#ff2d2d';
+    const EDIT_STROKE_RATIO = 0.008; // pen/box/arrow width as a share of the image's long edge
+    const EDIT_MARKER_RATIO = 0.022; // numbered marker radius, same basis
+    const EDIT_MIN_STROKE_PX = 3;
+    const EDIT_MIN_SHAPE_RATIO = 0.015; // box/arrow drags shorter than this are taps, not shapes
+    const EDIT_EXPORT_QUALITY = 0.92;
+    const EDIT_TOOL_HINTS = {
+      pen: '用手指自由畫線，圈出重點',
+      rect: '拖曳框住要說明的範圍',
+      arrow: '從起點拖向要指的位置',
+      marker: '點一下放上編號，訊息裡就能用 ①②③ 指稱',
+    };
+    let imgEditorOpen = false;
+    let imgEditorLoading = false;
+    let imgEditorCommitting = false;
+    let imgEditorKey = '';
+    let imgEditorSource = null; // { width, height, source, release }
+    let imgEditorHistory = [[]]; // snapshots of the shape list; the last one is current
+    let imgEditorTool = 'pen';
+    let imgEditorDraft = null; // shape being drawn
+    let imgEditorPointer = null;
+    let imgEditorBase = null; // the image pre-scaled to the display canvas
+    let imgEditorReturnFocus = null;
+    let imgEditorHistoryEntry = false; // our history entry is on top, so system Back means "cancel"
+    let imgEditorSkipPops = 0; // popstates caused by our own history.back()
+    let imgEditorRenderQueued = false;
+    // Flattened images are already EXIF-free and within MAX_IMAGE_EDGE; re-encoding them would only blur the marks.
+    const editedImageFiles = new WeakSet();
     let routeSettled = false;
     const readerSigs = new Map();
     const READER_SIG_STORE = 'attn.readerSigs';
@@ -7898,6 +8128,7 @@
       const openedFrom = selectedKey;
       saveCurrentReplyDraft();
       sheetDraftToken += 1;
+      if (imgEditorOpen) closeImageEditor({ restoreFocus: false, teardown: true });
       if (attViewerOpen) closeAttViewer({ restoreFocus: false });
       if (settingsOpen) closeSettings({ restoreFocus: false });
       if (readerOpen) hideReader();
@@ -8163,12 +8394,18 @@
           </div>
         </div>`
         : '';
+      const editButton = canEditAttachment(item)
+        ? `<button type="button" class="attachment-edit${item.edited ? ' on' : ''}" data-edit aria-label="${item.edited ? '重新編輯標註' : '標註'} ${escapeHtml(item.name)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+        </button>`
+        : '';
       return `<div class="attachment ${item.status}${item.kind === 'file' ? ' file' : ''}${isVideo ? ' video' : ''}" data-key="${escapeHtml(item.key)}" title="${escapeHtml(label)}">
         <button type="button" class="attachment-open" data-preview aria-label="預覽 ${escapeHtml(label)}">${content}</button>
         ${progressOverlay}
         <button type="button" class="attachment-remove" data-remove aria-label="移除 ${escapeHtml(item.name)}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
+        ${editButton}
       </div>`;
     }
     function renderAttachments() {
@@ -8497,7 +8734,7 @@
         if (!stillWanted()) return;
         updateAttachmentProgress(key, { uploadPhase: 'preparing', progress: null, remoteTarget });
         const isImage = attachmentKind(file) === 'image';
-        const blob = isImage ? await prepareImage(file) : file;
+        const blob = isImage && !editedImageFiles.has(file) ? await prepareImage(file) : file;
         if (!stillWanted()) return;
         if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error(`附件太大（上限 ${MAX_ATTACHMENT_MB}MB）`);
         let preparedSha = '';
@@ -8942,6 +9179,7 @@
 
       const removeBtn = document.getElementById('att-viewer-remove');
       removeBtn.hidden = attViewerSource !== 'composer';
+      document.getElementById('att-viewer-edit').hidden = !(attViewerSource === 'composer' && canEditAttachment(item));
 
       const banner = document.getElementById('att-viewer-banner');
       if (attViewerSource === 'composer' && item.status === 'error') {
@@ -9067,6 +9305,453 @@
       attViewerIndex = index;
       renderAttViewer();
     }
+    // ---- Image annotation editor ------------------------------------------------
+    // The agent only ever receives flattened pixels, so marks are burned in on 完成. Until then they
+    // stay as vectors: undo drops the last shape and re-opening the editor can still change them.
+    function editorClamp01(value) {
+      return Math.min(1, Math.max(0, value));
+    }
+    function editorPoint(rect, clientX, clientY) {
+      const width = rect.width || 1;
+      const height = rect.height || 1;
+      return [editorClamp01((clientX - rect.left) / width), editorClamp01((clientY - rect.top) / height)];
+    }
+    function editorStrokeWidth(width, height) {
+      return Math.max(EDIT_MIN_STROKE_PX, Math.max(width, height) * EDIT_STROKE_RATIO);
+    }
+    function editorMarkerRadius(width, height) {
+      return Math.max(10, Math.max(width, height) * EDIT_MARKER_RATIO);
+    }
+    function editorArrowHead(x0, y0, x1, y1, size) {
+      const angle = Math.atan2(y1 - y0, x1 - x0);
+      const spread = Math.PI / 7;
+      return [
+        [x1 - size * Math.cos(angle - spread), y1 - size * Math.sin(angle - spread)],
+        [x1 - size * Math.cos(angle + spread), y1 - size * Math.sin(angle + spread)],
+      ];
+    }
+    // A finished drag becomes a shape; a box/arrow too short to see is treated as a stray tap.
+    function editorFinishShape(shape, width, height) {
+      if (shape.type !== 'rect' && shape.type !== 'arrow') return shape;
+      const span = Math.hypot((shape.x1 - shape.x0) * width, (shape.y1 - shape.y0) * height);
+      return span < Math.max(width, height) * EDIT_MIN_SHAPE_RATIO ? null : shape;
+    }
+    function editedImageName(name, type) {
+      const ext = type === 'image/png' ? 'png' : 'jpg';
+      const text = String(name || 'image');
+      const dot = text.lastIndexOf('.');
+      const base = (dot > 0 ? text.slice(0, dot) : text).replace(/-marked$/, '');
+      return `${base}-marked.${ext}`;
+    }
+    function editorTracePath(ctx, shape, width, height, strokeWidth) {
+      ctx.beginPath();
+      if (shape.type === 'pen') {
+        const pts = shape.pts.map(([x, y]) => [x * width, y * height]);
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        if (pts.length === 1) {
+          ctx.lineTo(pts[0][0], pts[0][1]); // a tap leaves a dot thanks to the round cap
+          return;
+        }
+        for (let i = 1; i < pts.length - 1; i += 1) {
+          ctx.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2);
+        }
+        ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+      } else if (shape.type === 'rect') {
+        const left = Math.min(shape.x0, shape.x1) * width;
+        const top = Math.min(shape.y0, shape.y1) * height;
+        ctx.rect(left, top, Math.abs(shape.x1 - shape.x0) * width, Math.abs(shape.y1 - shape.y0) * height);
+      } else {
+        const x0 = shape.x0 * width;
+        const y0 = shape.y0 * height;
+        const x1 = shape.x1 * width;
+        const y1 = shape.y1 * height;
+        const [wingA, wingB] = editorArrowHead(x0, y0, x1, y1, strokeWidth * 4.5);
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.moveTo(wingA[0], wingA[1]);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(wingB[0], wingB[1]);
+      }
+    }
+    function editorDrawMarker(ctx, shape, number, width, height) {
+      const radius = editorMarkerRadius(width, height);
+      const x = shape.x * width;
+      const y = shape.y * height;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = EDIT_COLOR;
+      ctx.fill();
+      ctx.lineWidth = Math.max(2, radius * 0.14);
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${Math.round(radius * (number > 9 ? 1 : 1.2))}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(number), x, y + radius * 0.05);
+    }
+    // Shared by the preview and the export, so what the user sees is what the agent gets.
+    function drawEditorShapes(ctx, shapes, width, height) {
+      const strokeWidth = editorStrokeWidth(width, height);
+      let number = 0;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const shape of shapes) {
+        if (shape.type === 'marker') {
+          number += 1;
+          editorDrawMarker(ctx, shape, number, width, height);
+          continue;
+        }
+        editorTracePath(ctx, shape, width, height, strokeWidth);
+        // A thin white halo keeps red marks readable on red or dark screenshots.
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.lineWidth = strokeWidth + Math.max(2, strokeWidth * 0.5);
+        ctx.stroke();
+        ctx.strokeStyle = EDIT_COLOR;
+        ctx.lineWidth = strokeWidth;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    function currentEditorShapes() {
+      return imgEditorHistory[imgEditorHistory.length - 1];
+    }
+    function renderImageEditor() {
+      if (!imgEditorBase) return;
+      const canvas = document.getElementById('img-editor-canvas');
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(imgEditorBase, 0, 0);
+      const shapes = imgEditorDraft ? currentEditorShapes().concat(imgEditorDraft) : currentEditorShapes();
+      drawEditorShapes(ctx, shapes, canvas.width, canvas.height);
+    }
+    // Long pen strokes fire many pointermoves per frame; draw at most once per frame.
+    function scheduleImageEditorRender() {
+      if (imgEditorRenderQueued) return;
+      imgEditorRenderQueued = true;
+      requestAnimationFrame(() => {
+        imgEditorRenderQueued = false;
+        if (imgEditorOpen) renderImageEditor();
+      });
+    }
+    function releaseCanvas(canvas) {
+      if (!canvas) return;
+      canvas.width = 0; // iOS Safari caps total canvas memory, so drop backing stores eagerly
+      canvas.height = 0;
+    }
+    function fitImageEditor() {
+      if (!imgEditorSource) return;
+      const canvas = document.getElementById('img-editor-canvas');
+      const box = document.getElementById('img-editor-stage').getBoundingClientRect();
+      const availWidth = Math.max(40, box.width - 24);
+      const availHeight = Math.max(40, box.height - 24);
+      const scale = Math.min(availWidth / imgEditorSource.width, availHeight / imgEditorSource.height);
+      const cssWidth = Math.max(1, Math.floor(imgEditorSource.width * scale));
+      const cssHeight = Math.max(1, Math.floor(imgEditorSource.height * scale));
+      const ratio = Math.min(2, window.devicePixelRatio || 1);
+      canvas.style.width = `${cssWidth}px`;
+      canvas.style.height = `${cssHeight}px`;
+      canvas.width = Math.round(cssWidth * ratio);
+      canvas.height = Math.round(cssHeight * ratio);
+      const base = document.createElement('canvas');
+      base.width = canvas.width;
+      base.height = canvas.height;
+      base.getContext('2d').drawImage(imgEditorSource.source, 0, 0, base.width, base.height);
+      releaseCanvas(imgEditorBase);
+      imgEditorBase = base;
+      renderImageEditor();
+    }
+    function syncImageEditorControls() {
+      document.getElementById('img-editor-undo').disabled = imgEditorHistory.length < 2;
+      document.getElementById('img-editor-clear').disabled = currentEditorShapes().length === 0;
+      document.getElementById('img-editor-hint').textContent = EDIT_TOOL_HINTS[imgEditorTool] || '';
+      document.getElementById('img-editor-tools').querySelectorAll('[data-tool]').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.tool === imgEditorTool));
+      });
+    }
+    // While a stroke is in progress or the result is being rendered, controls must not change the shape list.
+    function imageEditorLocked() {
+      return imgEditorCommitting || imgEditorPointer !== null;
+    }
+    function setImageEditorTool(tool) {
+      if (!EDIT_TOOL_HINTS[tool] || imageEditorLocked()) return;
+      imgEditorTool = tool;
+      syncImageEditorControls();
+    }
+    function undoImageEditor() {
+      if (!imgEditorOpen || imageEditorLocked() || imgEditorHistory.length < 2) return;
+      imgEditorHistory = imgEditorHistory.slice(0, -1);
+      renderImageEditor();
+      syncImageEditorControls();
+    }
+    function clearImageEditor() {
+      if (!imgEditorOpen || imageEditorLocked() || currentEditorShapes().length === 0) return;
+      imgEditorHistory = [...imgEditorHistory, []]; // a snapshot, so undo brings the marks back
+      renderImageEditor();
+      syncImageEditorControls();
+    }
+    function imgEditorPointerDown(event) {
+      if (!imgEditorOpen || imageEditorLocked()) return;
+      if (event.button && event.button !== 0) return;
+      event.preventDefault();
+      const canvas = document.getElementById('img-editor-canvas');
+      const [x, y] = editorPoint(canvas.getBoundingClientRect(), event.clientX, event.clientY);
+      imgEditorPointer = event.pointerId;
+      try { canvas.setPointerCapture(event.pointerId); } catch (_) {}
+      if (imgEditorTool === 'pen') imgEditorDraft = { type: 'pen', pts: [[x, y]] };
+      else if (imgEditorTool === 'marker') imgEditorDraft = { type: 'marker', x, y };
+      else imgEditorDraft = { type: imgEditorTool, x0: x, y0: y, x1: x, y1: y };
+      renderImageEditor();
+    }
+    function imgEditorPointerMove(event) {
+      if (event.pointerId !== imgEditorPointer || !imgEditorDraft) return;
+      event.preventDefault();
+      const canvas = document.getElementById('img-editor-canvas');
+      const [x, y] = editorPoint(canvas.getBoundingClientRect(), event.clientX, event.clientY);
+      const draft = imgEditorDraft;
+      if (draft.type === 'pen') imgEditorDraft = { ...draft, pts: [...draft.pts, [x, y]] };
+      else if (draft.type === 'marker') imgEditorDraft = { ...draft, x, y };
+      else imgEditorDraft = { ...draft, x1: x, y1: y };
+      scheduleImageEditorRender();
+    }
+    function imgEditorPointerEnd(event, commit) {
+      if (event.pointerId !== imgEditorPointer) return;
+      const draft = imgEditorDraft;
+      const canvas = document.getElementById('img-editor-canvas');
+      imgEditorPointer = null;
+      imgEditorDraft = null;
+      try { canvas.releasePointerCapture(event.pointerId); } catch (_) {}
+      const shape = commit && draft ? editorFinishShape(draft, canvas.width, canvas.height) : null;
+      if (shape) imgEditorHistory = [...imgEditorHistory, [...currentEditorShapes(), shape]];
+      renderImageEditor();
+      syncImageEditorControls();
+    }
+    function canEditAttachment(item) {
+      if (!item || item.kind !== 'image' || item.status === 'uploading') return false;
+      if (String(item.mime || '').toLowerCase() === 'image/gif' || fileExtension(item.name) === 'gif') return false;
+      return Boolean(item.originalFile || item.file || item.previewUrl);
+    }
+    function loadEditorImage(url) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve({ width: img.naturalWidth || img.width, height: img.naturalHeight || img.height, source: img, release() {} });
+        img.onerror = () => reject(new Error('image load failed'));
+        img.src = url;
+      });
+    }
+    // Edit from the untouched original when there is one, so earlier marks never get baked in twice.
+    async function decodeEditorSource(item) {
+      const file = item.originalFile || item.file;
+      if (!file) return loadEditorImage(item.previewUrl);
+      let bitmap = null;
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch (_) {
+        try { bitmap = await createImageBitmap(file); } catch (__) { bitmap = null; }
+      }
+      if (bitmap) {
+        return { width: bitmap.width, height: bitmap.height, source: bitmap, release() { try { bitmap.close(); } catch (_) {} } };
+      }
+      return { ...(await decodeImageElement(file)), release() {} };
+    }
+    async function openImageEditor(key) {
+      const item = attachments.find(row => row.key === key);
+      if (!item || imgEditorOpen || imgEditorLoading || imgEditorSkipPops > 0 || !canEditAttachment(item)) return;
+      imgEditorLoading = true;
+      let decoded = null;
+      try {
+        decoded = await decodeEditorSource(item);
+      } catch (_) {
+        showToast('無法開啟這張圖片進行標註');
+        return;
+      } finally {
+        imgEditorLoading = false;
+      }
+      const latest = attachments.find(row => row.key === key);
+      if (!sheetOpen || !latest || !canEditAttachment(latest)) {
+        decoded.release();
+        return;
+      }
+      const marks = latest.originalFile ? (latest.annotations || []) : [];
+      imgEditorOpen = true;
+      imgEditorKey = key;
+      imgEditorSource = decoded;
+      imgEditorHistory = [[], ...marks.map((_, index) => marks.slice(0, index + 1))];
+      imgEditorTool = 'pen';
+      imgEditorDraft = null;
+      imgEditorPointer = null;
+      imgEditorReturnFocus = document.activeElement || null;
+      setImageEditorInert(true);
+      pushImageEditorHistory();
+      document.getElementById('img-editor').hidden = false;
+      fitImageEditor();
+      syncImageEditorControls();
+      requestAnimationFrame(() => document.getElementById('img-editor-done').focus());
+    }
+    // Keep keyboard and screen-reader focus inside the editor. Restoring recomputes what each layer
+    // beneath should be (rather than replaying a snapshot) because the reader can close while we are open.
+    function setImageEditorInert(on) {
+      document.getElementById('att-viewer').inert = on;
+      document.getElementById('sheet-root').inert = on || readerOpen;
+      document.getElementById('reader-root').inert = on || tableViewerOpen;
+    }
+    // System Back (Android, iOS edge swipe) must cancel the editor, not close the sheet under it.
+    function pushImageEditorHistory() {
+      try {
+        const { pathname, search, hash } = window.location;
+        window.history.pushState({ attnEditor: 1, key: selectedKey }, '', pathname + search + (hash || ''));
+        imgEditorHistoryEntry = true;
+      } catch (_) { imgEditorHistoryEntry = false; }
+    }
+    function closeImageEditor({ restoreFocus = true, fromPop = false, teardown = false } = {}) {
+      if (!imgEditorOpen) return;
+      const key = imgEditorKey;
+      imgEditorOpen = false;
+      if (imgEditorSource) imgEditorSource.release();
+      imgEditorSource = null;
+      releaseCanvas(imgEditorBase);
+      imgEditorBase = null;
+      imgEditorDraft = null;
+      imgEditorPointer = null;
+      imgEditorHistory = [[]];
+      imgEditorKey = '';
+      releaseCanvas(document.getElementById('img-editor-canvas'));
+      document.getElementById('img-editor').hidden = true;
+      setImageEditorInert(false);
+      if (imgEditorHistoryEntry && !fromPop && !teardown) {
+        // Pop our own entry; the resulting popstate is ours and must not route anywhere.
+        imgEditorSkipPops += 1;
+        try { window.history.back(); } catch (_) { imgEditorSkipPops -= 1; }
+      }
+      imgEditorHistoryEntry = false;
+      const target = imgEditorReturnFocus;
+      imgEditorReturnFocus = null;
+      if (!restoreFocus) return;
+      // The chip row is re-rendered on every upload patch, so the remembered button is usually detached by now.
+      requestAnimationFrame(() => {
+        const live = target && target.isConnected !== false && typeof target.focus === 'function'
+          ? target
+          : document.querySelector(`.attachment[data-key="${CSS.escape(key)}"] .attachment-edit`);
+        if (live && typeof live.focus === 'function') live.focus();
+      });
+    }
+    function imageEditorIsDirty() {
+      const item = attachments.find(row => row.key === imgEditorKey);
+      const saved = item && item.originalFile ? (item.annotations || []) : [];
+      return JSON.stringify(currentEditorShapes()) !== JSON.stringify(saved);
+    }
+    // Returns whether the editor closed, so a declined prompt can put the history entry back.
+    function requestCloseImageEditor({ fromPop = false } = {}) {
+      if (!imgEditorOpen) return true;
+      if (imgEditorCommitting) return false;
+      if (imageEditorIsDirty() && typeof window.confirm === 'function' && !window.confirm('放棄這次的標註？')) return false;
+      closeImageEditor({ fromPop });
+      return true;
+    }
+    async function renderEditedBlob(decoded, shapes, type) {
+      const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(decoded.width, decoded.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(decoded.width * scale));
+      canvas.height = Math.max(1, Math.round(decoded.height * scale));
+      try {
+        const ctx = canvas.getContext('2d');
+        if (type === 'image/jpeg') {
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        ctx.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
+        drawEditorShapes(ctx, shapes, canvas.width, canvas.height);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, type, EDIT_EXPORT_QUALITY));
+        if (!blob) throw new Error('無法輸出標註圖片');
+        return blob;
+      } finally {
+        releaseCanvas(canvas);
+      }
+    }
+    // Swap the attachment's image for the edited one and upload it again as if it had just been added.
+    // The draft is deliberately left alone: it keeps pointing at the previous upload until the new one is ready.
+    function applyImageEdit(key, file, extra) {
+      const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
+      const item = attachments.find(row => row.key === key);
+      if (!sheetOpen || !agent || !item || item.status === 'uploading') return false;
+      uploadQueue = uploadQueue.filter(task => task.key !== key);
+      abortAttachmentUpload(key);
+      revokeAttachmentUrls(item);
+      attachments = attachments.map(row => row.key !== key ? row : {
+        ...row,
+        ...extra,
+        file,
+        previewUrl: URL.createObjectURL(file),
+        localUrl: '',
+        size: Number(file.size) || 0,
+        mime: String(file.type || ''),
+        // The old fingerprints describe the unedited bytes; keeping them would flag the original as a duplicate.
+        metaKey: '',
+        quickHash: '',
+        sha256: '',
+        rawSha256: '',
+        status: 'uploading',
+        uploadPhase: 'queued',
+        progress: null,
+        uploadId: '',
+        extracted: 0,
+        error: '',
+      });
+      sheetComposerDirty = true;
+      renderAttachments();
+      if (attViewerOpen && attViewerSource === 'composer') syncAttViewerFromComposer();
+      enqueueUpload(agent, key, file);
+      return true;
+    }
+    function setImageEditorBusy(busy) {
+      imgEditorCommitting = busy;
+      document.getElementById('img-editor').setAttribute('aria-busy', String(busy));
+      ['img-editor-done', 'img-editor-cancel', 'img-editor-undo', 'img-editor-clear'].forEach(id => {
+        document.getElementById(id).disabled = busy || (id === 'img-editor-undo' && imgEditorHistory.length < 2)
+          || (id === 'img-editor-clear' && currentEditorShapes().length === 0);
+      });
+    }
+    async function commitImageEditor() {
+      if (!imgEditorOpen || imgEditorCommitting || imgEditorPointer !== null) return;
+      const key = imgEditorKey;
+      const item = attachments.find(row => row.key === key);
+      if (!item || !imageEditorIsDirty()) {
+        closeImageEditor();
+        return;
+      }
+      const shapes = currentEditorShapes();
+      setImageEditorBusy(true);
+      try {
+        const originalName = item.originalName || item.name;
+        let applied;
+        if (!shapes.length) {
+          // Every mark was cleared: go back to the file as it was picked.
+          applied = applyImageEdit(key, item.originalFile, { name: originalName, originalFile: null, originalName: '', annotations: [], edited: false });
+        } else {
+          const original = item.originalFile || item.file || null;
+          const isPng = String((original && original.type) || item.mime).toLowerCase() === 'image/png' || fileExtension(originalName) === 'png';
+          const type = isPng ? 'image/png' : 'image/jpeg';
+          const blob = await renderEditedBlob(imgEditorSource, shapes, type);
+          // The editor can be torn down (sheet closed) while the export runs; never apply to a different session.
+          if (!imgEditorOpen || imgEditorKey !== key) return;
+          const name = editedImageName(originalName, type);
+          const file = new File([blob], name, { type });
+          editedImageFiles.add(file);
+          applied = applyImageEdit(key, file, { name, originalFile: original, originalName, annotations: original ? shapes : [], edited: true });
+        }
+        if (!applied) {
+          showToast('目前無法套用標註，請稍後再試');
+          return;
+        }
+        closeImageEditor();
+      } catch (error) {
+        showToast(`標註儲存失敗：${(error && error.message) || '未知錯誤'}`);
+      } finally {
+        if (imgEditorOpen) setImageEditorBusy(false);
+        else imgEditorCommitting = false;
+      }
+    }
     function readerHashFor(agent, role, index) {
       return READER_PREFIX + [agent.host || '', agent.pane, agent.pid, role, index]
         .map(part => encodeURIComponent(String(part))).join('/');
@@ -9105,6 +9790,7 @@
     }
     function hideReader() {
       readerOpen = false;
+      if (imgEditorOpen) closeImageEditor({ restoreFocus: false, teardown: true });
       readerHash = '';
       readerText = '';
       readerComposeExpanded = false;
@@ -10251,6 +10937,11 @@
       fillSheet(agent);
     });
     document.addEventListener('keydown', (event) => {
+      if (imgEditorOpen) {
+        if (event.key === 'Escape') { event.preventDefault(); requestCloseImageEditor(); return; }
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && String(event.key).toLowerCase() === 'z') { event.preventDefault(); undoImageEditor(); }
+        return;
+      }
       if (attViewerOpen) {
         if (event.key === 'Escape') { event.preventDefault(); closeAttViewer(); return; }
         if (event.key === 'ArrowLeft') { event.preventDefault(); stepAttViewer(-1, { animate: false }); return; }
@@ -10266,6 +10957,13 @@
       else if (sheetOpen) closeSheet();
     });
     window.addEventListener('popstate', () => {
+      if (imgEditorSkipPops > 0) { imgEditorSkipPops -= 1; return; }
+      if (imgEditorOpen && imgEditorHistoryEntry) {
+        // Back while annotating: treat it as Cancel (with the discard prompt) instead of leaving the sheet.
+        if (!requestCloseImageEditor({ fromPop: true })) pushImageEditorHistory();
+        else imgEditorHistoryEntry = false;
+        return;
+      }
       const action = afterOverlayBack;
       overlayBackPending = false;
       afterOverlayBack = null;
@@ -10274,7 +10972,10 @@
     });
     window.addEventListener('hashchange', () => { routeSettled = applyRoute(); });
     // Line wraps change when the web font arrives or the window resizes, so the clipped marks must follow.
-    window.addEventListener('resize', () => { markClippedPreviews(); });
+    window.addEventListener('resize', () => {
+      markClippedPreviews();
+      if (imgEditorOpen) fitImageEditor();
+    });
     if (document.fonts) document.fonts.addEventListener('loadingdone', markClippedPreviews);
     document.getElementById('sheet-env').addEventListener('click', (event) => {
       const toggle = event.target.closest('[data-toggle-path]');
@@ -10594,6 +11295,10 @@
         removeAttachment(chip.dataset.key);
         return;
       }
+      if (event.target.closest('[data-edit]')) {
+        openImageEditor(chip.dataset.key);
+        return;
+      }
       openComposerAttachmentPreview(chip.dataset.key);
     });
     document.getElementById('app-toast').addEventListener('click', hideToast);
@@ -10609,6 +11314,23 @@
       const item = attViewerCurrentItems()[attViewerIndex];
       if (item && attViewerSource === 'composer') removeAttachment(item.key);
     });
+    document.getElementById('att-viewer-edit').addEventListener('click', () => {
+      const item = attViewerCurrentItems()[attViewerIndex];
+      if (item && attViewerSource === 'composer') openImageEditor(item.key);
+    });
+    document.getElementById('img-editor-cancel').addEventListener('click', () => requestCloseImageEditor());
+    document.getElementById('img-editor-done').addEventListener('click', commitImageEditor);
+    document.getElementById('img-editor-undo').addEventListener('click', undoImageEditor);
+    document.getElementById('img-editor-clear').addEventListener('click', clearImageEditor);
+    document.getElementById('img-editor-tools').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-tool]');
+      if (button) setImageEditorTool(button.dataset.tool);
+    });
+    const imgEditorCanvas = document.getElementById('img-editor-canvas');
+    imgEditorCanvas.addEventListener('pointerdown', imgEditorPointerDown);
+    imgEditorCanvas.addEventListener('pointermove', imgEditorPointerMove);
+    imgEditorCanvas.addEventListener('pointerup', (event) => imgEditorPointerEnd(event, true));
+    imgEditorCanvas.addEventListener('pointercancel', (event) => imgEditorPointerEnd(event, false));
     document.getElementById('att-viewer-rail').addEventListener('click', (event) => {
       const btn = event.target.closest('[data-rail-index]');
       if (btn) jumpAttViewer(Number(btn.dataset.railIndex));
