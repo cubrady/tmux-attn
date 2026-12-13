@@ -21,6 +21,9 @@ from urllib.parse import urlsplit
 
 
 COOKIE_NAME = 'tmux_attn_session'
+# The one write route whose body is raw bytes, not JSON (attachments; routing fields ride in the query).
+RAW_UPLOAD_PATH = '/api/upload-bin'
+RAW_UPLOAD_MEDIA_TYPE = 'application/octet-stream'
 _TOKEN_RE = re.compile(r'[A-Za-z0-9_-]{32,128}\Z')
 _COOKIE_RE = re.compile(r'[A-Za-z0-9_-]{43}\Z')
 
@@ -210,7 +213,8 @@ class WebSecurity:
             return 403, {'ok': False, 'error': error}
         if mutation:
             media_type = _header(headers, 'Content-Type')
-            if not isinstance(media_type, str) or media_type.split(';', 1)[0].strip().lower() != 'application/json':
+            allowed = (RAW_UPLOAD_MEDIA_TYPE,) if path == RAW_UPLOAD_PATH else ('application/json',)
+            if not isinstance(media_type, str) or media_type.split(';', 1)[0].strip().lower() not in allowed:
                 return 415, {'ok': False, 'error': 'Content-Type must be application/json'}
             if not bearer and _header(headers, 'X-Tmux-Attn-Request') != '1':
                 return 403, {'ok': False, 'error': 'Same-origin request header is required'}

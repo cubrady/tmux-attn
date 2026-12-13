@@ -45,7 +45,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from feed_snapshots import SnapshotCache
 from peer_transport import TOKEN_RE as PEER_TOKEN_RE, open_peer, validate_peer_url
-from web_security import AUTH_CLIENT_JS, WebSecurity, login_html
+from web_security import AUTH_CLIENT_JS, RAW_UPLOAD_PATH, WebSecurity, login_html
 
 ROOT = Path(__file__).resolve().parent
 STATE = Path(os.environ.get('TMUX_ATTN_STATE_DIR', Path.home() / '.local/state/tmux-attn'))
@@ -2292,6 +2292,8 @@ FILE_EXTENSIONS = TEXT_EXTENSIONS + OFFICE_EXTENSIONS + OPENDOC_EXTENSIONS + BIN
 IMAGE_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|gif|webp)\Z')
 FILE_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:' + '|'.join(FILE_EXTENSIONS) + r')\Z')
 UPLOAD_ID_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|gif|webp|' + '|'.join(FILE_EXTENSIONS) + r')\Z')
+# The browser sends an attachment as a raw body (no base64) on RAW_UPLOAD_PATH; the query carries these fields.
+RAW_UPLOAD_PARAMS = ('host', 'pane', 'pid', 'filename', 'raw_sha256')
 PEER_UPLOAD_TIMEOUT = 20
 PEER_ATTACHMENT_UPLOAD_TIMEOUT = 125
 # A peer's 404 on a new route means that host has not been updated; say so instead of passing 'not found' on.
@@ -2351,6 +2353,84 @@ def prune_uploads(now=None):
                 os.unlink(path)
             except OSError:
                 pass
+    prune_upload_aliases()
+
+
+def upload_alias_dir():
+    return STATE / 'upload-aliases'
+
+
+def valid_digest(value):
+    return isinstance(value, str) and SHA256_RE.match(value) is not None
+
+
+def record_upload_aliases(upload_id, stored_sha256, extra_digests=()):
+    """Remember digest -> upload so a later identical file need not be sent again.
+
+    The stored bytes' own digest is always safe to alias. Extra digests are what the client says
+    the file hashed to before it shrank it, so a re-shrunk copy of the same original still matches.
+    """
+    if not isinstance(upload_id, str) or not UPLOAD_ID_RE.match(upload_id) or not valid_digest(stored_sha256):
+        return
+    line = f'{upload_id} {stored_sha256}'.encode()
+    directory = upload_alias_dir()
+    try:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(directory, 0o700)
+        for digest in {stored_sha256, *extra_digests}:
+            if not valid_digest(digest):
+                continue
+            temp = directory / f'.{secrets.token_hex(8)}.tmp'
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(line)
+            os.replace(temp, directory / digest)
+    except OSError:
+        pass  # dedupe is an optimisation: a failed alias only means the next identical file is sent again
+
+
+def find_upload_by_digest(digest, kind):
+    """The stored upload for a digest, if it is still on disk and usable as `kind` ('image' | 'file')."""
+    if not valid_digest(digest) or kind not in ('image', 'file'):
+        return None
+    alias = upload_alias_dir() / digest
+    try:
+        upload_id, _, stored = alias.read_text().partition(' ')
+    except (OSError, UnicodeError):
+        return None
+    path = upload_path(upload_id)
+    if path is None or not valid_digest(stored):
+        alias.unlink(missing_ok=True)
+        return None
+    if not (IMAGE_ID_RE if kind == 'image' else FILE_ID_RE).match(upload_id):
+        return None
+    if upload_id.endswith('.zip') and extracted_folder(upload_id) is None:
+        return None  # the agent reads a zip through its unpacked folder, which has since been pruned
+    try:
+        os.utime(path)  # a reused upload should not expire on the schedule of its first use
+        size = path.stat().st_size
+    except OSError:
+        return None
+    return {'id': upload_id, 'bytes': size, 'sha256': stored}
+
+
+def prune_upload_aliases(now=None):
+    """Drop aliases whose upload is gone, and stray temp files left by an interrupted write."""
+    now = time.time() if now is None else now
+    try:
+        entries = list(os.scandir(upload_alias_dir()))
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if SHA256_RE.match(entry.name):
+                keep = upload_path(Path(entry.path).read_text().partition(' ')[0]) is not None
+            else:
+                keep = now - entry.stat().st_mtime < 3600
+            if not keep:
+                os.unlink(entry.path)
+        except (OSError, UnicodeError):
+            pass
 
 
 def binary_magic_ok(ext, data):
@@ -8579,46 +8659,74 @@ def local_retry_action(key, revision, action):
         return 200, {'ok': True, 'retry': retry_public(data, new_revision, seen, now)}
 
 
-def dispatch_upload(payload):
-    """Store an attachment on the pane's own host (local or via peer)."""
-    if not isinstance(payload, dict):
-        return 400, {'ok': False, 'error': 'invalid json'}
-    pane = clean(payload.get('pane') or '')
-    pid = clean(str(payload.get('pid') or ''))
-    host = clean(payload.get('host') or '')
-    data = payload.get('data')
-    filename = payload.get('filename', '')
-    if not isinstance(filename, str) or len(filename) > 255:
-        return 400, {'ok': False, 'error': 'invalid filename'}
-    if not pane or not pid or not isinstance(data, str) or not data:
-        return 400, {'ok': False, 'error': 'pane, pid, and data are required'}
-    local = local_host_name()
-    if host and host != local and not payload.get('_local_only'):
-        peer = next((row for row in load_peers() if row['name'] == host), None)
-        if not peer:
-            return 404, {'ok': False, 'error': f'unknown host {host}'}
+def peer_probe_reply(data):
+    """The part of a peer's /api/upload/probe reply we relay, or None if it is malformed."""
+    if not isinstance(data, dict) or data.get('ok') is not True:
+        return None
+    reply = peer_upload_reply({**data, 'ok': True}) if data.get('found') is True else None
+    if reply and 'bytes' in reply and 'sha256' in reply:
+        return {'ok': True, 'found': True, **{key: value for key, value in reply.items() if key != 'ok'}}
+    return {'ok': True, 'found': False}
+
+
+def relay_peer_upload_error(exc):
+    """Map an upload-relay failure to the (status, body) the browser should see."""
+    if isinstance(exc, HTTPError):
+        if exc.code == 404:
+            return 502, {'ok': False, 'error': PEER_OUTDATED}
         try:
-            body = json.dumps({'pane': pane, 'pid': pid, 'data': data, '_local_only': True,
-                               **({'filename': filename} if filename else {})}).encode()
-            request = Request(
-                peer['url'].rstrip('/') + '/api/upload',
-                data=body,
-                headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
-                method='POST',
-            )
-            with peer_urlopen(request, timeout=PEER_ATTACHMENT_UPLOAD_TIMEOUT) as response:
-                result = json.loads(response.read().decode())
-            reply = peer_upload_reply(result)
-            return (200, reply) if reply else (502, {'ok': False, 'error': 'peer upload failed: bad reply'})
-        except HTTPError as exc:
-            if exc.code == 404:
-                return 502, {'ok': False, 'error': PEER_OUTDATED}
-            try:
-                return exc.code, json.loads(exc.read().decode())
-            except (ValueError, UnicodeError):
-                return 502, {'ok': False, 'error': f'peer upload failed: HTTP {exc.code}'}
-        except Exception as exc:
-            return 502, {'ok': False, 'error': f'peer upload failed: {type(exc).__name__}'}
+            return exc.code, json.loads(exc.read().decode())
+        except (ValueError, UnicodeError):
+            return 502, {'ok': False, 'error': f'peer upload failed: HTTP {exc.code}'}
+    return 502, {'ok': False, 'error': f'peer upload failed: {type(exc).__name__}'}
+
+
+def relay_upload_json(peer, pane, pid, data, filename='', raw_sha256=''):
+    """Send an attachment (already base64) to a peer as JSON, the route every peer version understands."""
+    try:
+        body = json.dumps({'pane': pane, 'pid': pid, 'data': data, '_local_only': True,
+                           **({'filename': filename} if filename else {}),
+                           **({'raw_sha256': raw_sha256} if raw_sha256 else {})}).encode()
+        request = Request(
+            peer['url'].rstrip('/') + '/api/upload',
+            data=body,
+            headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
+            method='POST',
+        )
+        with peer_urlopen(request, timeout=PEER_ATTACHMENT_UPLOAD_TIMEOUT) as response:
+            result = json.loads(response.read().decode())
+        reply = peer_upload_reply(result)
+        return (200, reply) if reply else (502, {'ok': False, 'error': 'peer upload failed: bad reply'})
+    except Exception as exc:
+        return relay_peer_upload_error(exc)
+
+
+def relay_upload_raw(peer, pane, pid, raw, filename='', raw_sha256=''):
+    """Send an attachment to a peer as a raw body; a peer that predates the route gets base64 JSON instead."""
+    query = urlencode({'pane': pane, 'pid': pid, **({'filename': filename} if filename else {}),
+                       **({'raw_sha256': raw_sha256} if raw_sha256 else {})})
+    request = Request(
+        peer['url'].rstrip('/') + RAW_UPLOAD_PATH + '?' + query,
+        data=raw,
+        headers={'Content-Type': 'application/octet-stream', 'Accept': 'application/json'},
+        method='POST',
+    )
+    try:
+        with peer_urlopen(request, timeout=PEER_ATTACHMENT_UPLOAD_TIMEOUT) as response:
+            result = json.loads(response.read().decode())
+        reply = peer_upload_reply(result)
+        return (200, reply) if reply else (502, {'ok': False, 'error': 'peer upload failed: bad reply'})
+    except HTTPError as exc:
+        # An older peer has no raw route: 404 (unknown path) or 415 (its auth layer only knows JSON).
+        if exc.code in (404, 415):
+            return relay_upload_json(peer, pane, pid, base64.b64encode(raw).decode(), filename, raw_sha256)
+        return relay_peer_upload_error(exc)
+    except Exception as exc:
+        return relay_peer_upload_error(exc)
+
+
+def upload_pane_error(pane, pid):
+    """(status, body) when the target pane is not live on this host, else None."""
     sock = os.environ.get('TMUX', '').split(',')[0] or os.environ.get('TMUX_ATTN_SOCKET', '') or None
     try:
         meta = live_pane_meta(pane, pid, sock)
@@ -8630,21 +8738,113 @@ def dispatch_upload(payload):
         return 503, {'ok': False, 'error': 'tmux busy; retry upload'}
     if not meta:
         return 409, {'ok': False, 'error': 'pane not found or pid mismatch'}
-    try:
-        raw = base64.b64decode(data, validate=True)
-    except (ValueError, binascii.Error):
-        return 400, {'ok': False, 'error': 'invalid base64'}
+    return None
+
+
+def finish_local_upload(raw, filename, pane, pid, raw_sha256=''):
+    """Store validated bytes on this host and build the reply every upload route shares."""
     try:
         image_id, error = store_upload(raw, filename)
     except OSError as exc:
         return 500, {'ok': False, 'error': f'upload failed: {type(exc).__name__}'}
     if error:
         return (413 if error in ('image too large', 'file too large') else 400), {'ok': False, 'error': error}
+    digest = hashlib.sha256(raw).hexdigest()
+    record_upload_aliases(image_id, digest, [raw_sha256] if raw_sha256 else [])
     folder = extracted_folder(image_id)
     extracted = describe_extracted(folder)[0] if folder else 0
-    return 200, {'ok': True, 'id': image_id, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(),
-                 'pane': pane, 'pid': pid, 'host': local,
+    return 200, {'ok': True, 'id': image_id, 'bytes': len(raw), 'sha256': digest,
+                 'pane': pane, 'pid': pid, 'host': local_host_name(),
                  **({'extracted': extracted} if extracted else {})}
+
+
+def upload_fields(payload):
+    """(pane, pid, host, filename, raw_sha256, error) from a JSON payload or raw-route query."""
+    pane = clean(payload.get('pane') or '')
+    pid = clean(str(payload.get('pid') or ''))
+    host = clean(payload.get('host') or '')
+    filename = payload.get('filename', '')
+    raw_sha256 = payload.get('raw_sha256', '')
+    if not isinstance(filename, str) or len(filename) > 255:
+        return pane, pid, host, '', '', 'invalid filename'
+    if raw_sha256 and not valid_digest(raw_sha256):
+        return pane, pid, host, filename, '', 'invalid raw_sha256'
+    return pane, pid, host, filename, raw_sha256 or '', None
+
+
+def dispatch_upload(payload):
+    """Store an attachment on the pane's own host (local or via peer)."""
+    if not isinstance(payload, dict):
+        return 400, {'ok': False, 'error': 'invalid json'}
+    pane, pid, host, filename, raw_sha256, error = upload_fields(payload)
+    if error:
+        return 400, {'ok': False, 'error': error}
+    data = payload.get('data')
+    if not pane or not pid or not isinstance(data, str) or not data:
+        return 400, {'ok': False, 'error': 'pane, pid, and data are required'}
+    if host and host != local_host_name() and not payload.get('_local_only'):
+        peer = next((row for row in load_peers() if row['name'] == host), None)
+        if not peer:
+            return 404, {'ok': False, 'error': f'unknown host {host}'}
+        return relay_upload_json(peer, pane, pid, data, filename, raw_sha256)
+    pane_error = upload_pane_error(pane, pid)
+    if pane_error:
+        return pane_error
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (ValueError, binascii.Error):
+        return 400, {'ok': False, 'error': 'invalid base64'}
+    return finish_local_upload(raw, filename, pane, pid, raw_sha256)
+
+
+def dispatch_upload_raw(params, raw):
+    """dispatch_upload for the raw-body route: the same checks and reply, minus the base64."""
+    pane, pid, host, filename, raw_sha256, error = upload_fields(params)
+    if error:
+        return 400, {'ok': False, 'error': error}
+    if not pane or not pid or not raw:
+        return 400, {'ok': False, 'error': 'pane, pid, and a body are required'}
+    if host and host != local_host_name():
+        peer = next((row for row in load_peers() if row['name'] == host), None)
+        if not peer:
+            return 404, {'ok': False, 'error': f'unknown host {host}'}
+        return relay_upload_raw(peer, pane, pid, raw, filename, raw_sha256)
+    pane_error = upload_pane_error(pane, pid)
+    if pane_error:
+        return pane_error
+    return finish_local_upload(raw, filename, pane, pid, raw_sha256)
+
+
+def dispatch_upload_probe(payload):
+    """Is a file with this digest already stored on the target host? (Lets the browser skip sending it.)"""
+    if not isinstance(payload, dict):
+        return 400, {'ok': False, 'error': 'invalid json'}
+    digest, kind = payload.get('sha256'), payload.get('kind')
+    if not valid_digest(digest):
+        return 400, {'ok': False, 'error': 'invalid sha256'}
+    if kind not in ('image', 'file'):
+        return 400, {'ok': False, 'error': 'invalid kind'}
+    miss = (200, {'ok': True, 'found': False})
+    host = clean(payload.get('host') or '')
+    if host and host != local_host_name():
+        peer = next((row for row in load_peers() if row['name'] == host), None)
+        if not peer:
+            return miss
+        request = Request(peer['url'].rstrip('/') + '/api/upload/probe',
+                          data=json.dumps({'sha256': digest, 'kind': kind}).encode(),
+                          headers={'Content-Type': 'application/json', 'Accept': 'application/json'}, method='POST')
+        try:
+            with peer_urlopen(request, timeout=PEER_UPLOAD_TIMEOUT) as response:
+                reply = peer_probe_reply(json.loads(response.read().decode()))
+        except (OSError, ValueError):
+            return miss  # an older or unreachable peer just means this file is sent normally
+        return (200, reply) if reply else miss
+    hit = find_upload_by_digest(digest, kind)
+    if not hit:
+        return miss
+    folder = extracted_folder(hit['id'])
+    extracted = describe_extracted(folder)[0] if folder else 0
+    return 200, {'ok': True, 'found': True, **hit, **({'extracted': extracted} if extracted else {})}
 
 
 def dispatch_kill(payload):
@@ -9778,6 +9978,7 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
 
     actions = {
         '/api/kill': dispatch_kill, '/api/send': dispatch_send, '/api/upload': dispatch_upload,
+        '/api/upload/probe': dispatch_upload_probe,
         '/api/retry': dispatch_retry,
         '/api/preview': dispatch_preview, '/api/message': dispatch_message, '/api/ack': dispatch_ack,
         '/api/answer': dispatch_answer,
@@ -10025,22 +10226,39 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
             if length < 0:
                 self._send(400, json.dumps({'ok': False, 'error': 'invalid content-length'}), 'application/json; charset=utf-8')
                 return
-            if length > (MAX_UPLOAD_BODY_BYTES if path == '/api/upload' else MAX_BODY_BYTES):
+            is_raw_upload = path == RAW_UPLOAD_PATH
+            limit = MAX_UPLOAD_BYTES if is_raw_upload else MAX_UPLOAD_BODY_BYTES if path == '/api/upload' else MAX_BODY_BYTES
+            if length > limit:
                 self._send(413, json.dumps({'ok': False, 'error': 'request too large'}), 'application/json; charset=utf-8')
                 return
-            if path == '/api/upload' and getattr(self, 'connection', None) is not None:
+            is_upload = is_raw_upload or path == '/api/upload'
+            if is_upload and getattr(self, 'connection', None) is not None:
                 try:
                     self.connection.settimeout(120)
                 except OSError:
                     pass
             try:
-                raw = self.rfile.read(length) if length > 0 else b'{}'
+                raw = self.rfile.read(length) if length > 0 else b'' if is_raw_upload else b'{}'
             finally:
-                if path == '/api/upload' and getattr(self, 'connection', None) is not None:
+                if is_upload and getattr(self, 'connection', None) is not None:
                     try:
                         self.connection.settimeout(self.timeout)
                     except OSError:
                         pass
+            if is_raw_upload:
+                # A raw body has no JSON/base64 framing to notice truncation, so check it here.
+                if len(raw) != length:
+                    self._send(400, json.dumps({'ok': False, 'error': 'incomplete body'}), 'application/json; charset=utf-8')
+                    return
+                query = parse_qs(urlparse(self.path).query)
+                params = {key: query[key][0] for key in RAW_UPLOAD_PARAMS if query.get(key)}
+                if fleet_only and not params.get('host'):
+                    self._send(400, json.dumps({'ok': False, 'error': 'host required in fleet mode'}),
+                               'application/json; charset=utf-8')
+                    return
+                code, body = dispatch_upload_raw(params, raw)
+                self._send(code, json.dumps(body, ensure_ascii=False), 'application/json; charset=utf-8')
+                return
             try:
                 payload = json.loads(raw.decode() or '{}')
             except ValueError:
