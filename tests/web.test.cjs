@@ -7489,8 +7489,6 @@ test('a failing or malformed probe reply never blocks the upload', async () => {
 });
 
 test('a server without the raw route gets base64 JSON, and the page stops trying the raw route', async () => {
-  const gone = async () => response({ ok: false, error: 'not found' }, false);
-  gone.status = 404;
   const t = rawUploadHarness({ raw: async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error: 'not found' }) }) });
   await t.add(t.readable('one.txt', 'first', 'text/plain'));
   await t.add(t.readable('two.txt', 'second', 'text/plain'));
@@ -7500,6 +7498,25 @@ test('a server without the raw route gets base64 JSON, and the page stops trying
   assert.deepEqual(legacy.map(body => body.filename), ['one.txt', 'two.txt']);
   assert.equal(legacy[0].raw_sha256, t.sha('first'));
   assert.deepEqual(t.state().map(item => item.status), ['ready', 'ready']);
+});
+
+test('a 404 that names an unknown host does not switch the raw route off for the page', async () => {
+  const t = rawUploadHarness({ raw: async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error: 'unknown host gone-peer' }) }) });
+  await t.add(t.readable('one.txt', 'first', 'text/plain'));
+  await t.add(t.readable('two.txt', 'second', 'text/plain'));
+  assert.deepEqual(t.urls().filter(url => url !== '/api/upload/probe').map(url => url.split('?')[0]), ['/api/upload-bin', '/api/upload-bin'],
+    'no base64 JSON fallback for either upload');
+  assert.deepEqual(t.state().map(item => item.status), ['error', 'error']);
+});
+
+test('the "attachment uploading" notice goes away when the file turns out to be stored already', async () => {
+  const stored = { ok: true, found: true, id: 'b'.repeat(32) + '.txt', bytes: 5, sha256: 'e'.repeat(64) };
+  const t = rawUploadHarness({ probe: async () => response(stored) });
+  vm.runInContext("setSheetStatus(UPLOADING_NOTICE)", t.ui.context);
+  assert.equal(vm.runInContext("document.getElementById('sheet-status').textContent", t.ui.context), '附件上傳中，請稍候再送出');
+  await t.add(t.readable('notes.txt', 'hello', 'text/plain'));
+  assert.equal(t.state()[0].status, 'ready');
+  assert.equal(vm.runInContext("document.getElementById('sheet-status').textContent", t.ui.context), '');
 });
 
 // ---- video shrinking ----
@@ -7532,11 +7549,11 @@ function videoHarness(options = {}) {
   const record = { progress: [] };
   const lib = (() => {
     const { width = 1280, height = 720, fps = 24, bitrate = 6e6, canDecode = true, canEncode = true, valid = true, discarded = [],
-      outBytes = 1000, throws = null, noTrack = false } = options.converter || {};
+      outBytes = 1000, throws = null, noTrack = false, hdr = false } = options.converter || {};
     class Input {
       constructor(opts) { record.input = opts; }
       async getPrimaryVideoTrack() {
-        return noTrack ? null : { displayWidth: width, displayHeight: height, canDecode: async () => canDecode,
+        return noTrack ? null : { displayWidth: width, displayHeight: height, canDecode: async () => canDecode, hasHighDynamicRange: async () => hdr,
           computePacketStats: async () => ({ averagePacketRate: fps, averageBitrate: bitrate }) };
       }
       dispose() { record.disposed = true; }
@@ -7583,6 +7600,7 @@ test('anything doubtful about a video shrink sends the original instead', async 
     'converter fails to load': { loadFails: true },
     'no video track': { converter: { noTrack: true } },
     'cannot decode the source': { converter: { canDecode: false } },
+    'HDR source (8-bit H.264 would wash it out)': { converter: { hdr: true } },
     'source already lean': { converter: { bitrate: 1.5e6 } },
     'cannot encode at the planned size': { converter: { canEncode: false } },
     'conversion is not valid': { converter: { valid: false } },
@@ -7626,7 +7644,7 @@ test('an uploaded recording is compressed first, shown with its progress, sent a
   ui.context.shrinkVideo = async (file, { onProgress }) => {
     assert.equal(file, original);
     phases.push(JSON.parse(vm.runInContext('JSON.stringify(attachments.map(a => [a.status, a.uploadPhase, a.progress]))', ui.context)));
-    onProgress(0.5);
+    onProgress(0.504);
     phases.push(JSON.parse(vm.runInContext('JSON.stringify(attachments.map(a => [a.status, a.uploadPhase, a.progress]))', ui.context)));
     return shrunk;
   };
@@ -7723,17 +7741,18 @@ test('stripping a PNG drops text, Exif and time chunks and keeps every pixel chu
   const before = [...pngChunk('gAMA', [0, 1, 134, 160]), ...pngChunk('iCCP', [1, 2])];
   const after = [...pngChunk('tRNS', [9]), ...pngChunk('IDAT', [1, 2, 3, 4]), ...pngChunk('IEND')];
   const pixels = [...before, ...after];
-  const dirty = [...head, ...pngChunk('tEXt', [0x41, 0, 0x42]), ...pngChunk('eXIf', [1, 2]), ...pngChunk('tIME', [0, 0, 0, 0, 0, 0, 0]),
+  const dirty = [...head, ...pngChunk('tEXt', [0x41, 0, 0x42]), ...pngChunk('tIME', [0, 0, 0, 0, 0, 0, 0]),
     ...before, ...pngChunk('iTXt', [3]), ...pngChunk('zTXt', [4]), ...after];
   const strip = bytes => asArray(ui.context.stripPngMetadata(new Uint8Array(bytes)));
   assert.deepEqual(strip(dirty), [...head, ...pixels]);
   const xtra = pngChunk('XTRA', [5]);
-  const noisy = [...head, ...pngChunk('prVt', [1, 2]), ...before, ...pngChunk('vpAg', [3]), ...xtra, ...pngChunk('eXIf', [4]), ...after];
+  const noisy = [...head, ...pngChunk('prVt', [1, 2]), ...before, ...pngChunk('vpAg', [3]), ...xtra, ...pngChunk('tIME', [0, 0, 0, 0, 0, 0, 0]), ...after];
   assert.deepEqual(strip(noisy), [...head, ...before, ...xtra, ...after],
     'unknown optional chunks go; an unknown critical chunk (upper-case first letter) is kept because the picture may need it');
   assert.deepEqual(strip([...head, ...pixels]), [...head, ...pixels]);
   assert.equal(ui.context.stripPngMetadata(new Uint8Array([...head, ...before, ...pngChunk('IDAT', [1])])), null, 'no IEND');
   assert.equal(ui.context.stripPngMetadata(new Uint8Array([...head, ...pngChunk('IDAT', [1, 2, 3]).slice(0, 9)])), null, 'chunk longer than the data');
   assert.equal(ui.context.stripPngMetadata(new Uint8Array(40)), null, 'bad signature');
+  assert.equal(strip([...head, ...pngChunk('eXIf', [1, 2]), ...pixels]), null, 'Exif may hold a rotation only the canvas path applies');
   assert.equal(ui.context.stripPngMetadata(null), null);
 });

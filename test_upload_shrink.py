@@ -289,12 +289,12 @@ class VendorAssetTests(StateCase):
         response = conn.getresponse()
         return response.status, dict(response.getheaders()), response.read()
 
-    def test_vendor_script_is_served_as_javascript_cached_for_a_year_and_gzipped(self):
+    def test_vendor_script_is_served_as_javascript_revalidated_and_gzipped(self):
         port = self.serve()
         status, headers, body = self.get(port, '/icons/vendor/lib-1.0.min.js')
         self.assertEqual((status, body), (200, self.body))
         self.assertEqual(headers['Content-Type'], 'text/javascript; charset=utf-8')
-        self.assertIn('immutable', headers['Cache-Control'])
+        self.assertEqual(headers['Cache-Control'], 'private, no-cache')
         self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
         status, headers, body = self.get(port, '/icons/vendor/lib-1.0.min.js', **{'Accept-Encoding': 'gzip'})
         self.assertEqual(headers['Content-Encoding'], 'gzip')

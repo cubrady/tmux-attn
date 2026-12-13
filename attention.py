@@ -10026,14 +10026,14 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
-        def _send_page(self, page, content_type='text/html; charset=utf-8', cache_control='private, no-cache'):
+        def _send_page(self, page, content_type='text/html; charset=utf-8'):
             """The app shell holds no data (the API stays no-store), so the browser may keep it
             but must revalidate; an unchanged page costs a 304 instead of ~370 KB."""
             body, packed, etag, packed_etag = page.current()
             use_gzip = accepts_gzip(self.headers.get('Accept-Encoding'))
             if use_gzip:
                 body, etag = packed, packed_etag
-            headers = {'ETag': etag, 'Cache-Control': cache_control, 'Vary': 'Accept-Encoding',
+            headers = {'ETag': etag, 'Cache-Control': 'private, no-cache', 'Vary': 'Accept-Encoding',
                        'Content-Security-Policy': "frame-ancestors 'none'",
                        'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
             modified = not etag_matches(self.headers.get('If-None-Match'), etag)
@@ -10208,9 +10208,8 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
             if path.startswith('/icons/vendor/'):
                 script = web_vendor_path(path[len('/icons/vendor/'):])
                 if script:
-                    # File names carry the library version, so a given name never changes.
-                    self._send_page(vendor_pages.setdefault(script, StaticPage(script)),
-                                    'text/javascript; charset=utf-8', 'public, max-age=31536000, immutable')
+                    # Revalidated by ETag like the app page: a 304 is cheap and a rebuilt bundle is never stale.
+                    self._send_page(vendor_pages.setdefault(script, StaticPage(script)), 'text/javascript; charset=utf-8')
                     return
                 self._send(404, json.dumps({'ok': False, 'error': 'not found'}), 'application/json; charset=utf-8')
                 return

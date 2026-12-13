@@ -8328,6 +8328,7 @@
         if (end > bytes.length) return null;
         const type = String.fromCharCode(bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]);
         if (type.charCodeAt(0) < 0x61 || PNG_KEPT_OPTIONAL_CHUNKS.has(type)) kept.push(bytes.subarray(at, end));
+        if (type === 'eXIf') return null; // may carry a rotation the canvas path applies and a bare copy would not
         sawEnd = type === 'IEND';
         at = end;
       }
@@ -8485,6 +8486,7 @@
         });
         const track = await input.getPrimaryVideoTrack();
         if (!track || !(await track.canDecode())) return file;
+        if (await track.hasHighDynamicRange()) return file; // 8-bit H.264 would wash out HDR colours
         const stats = await track.computePacketStats(120);
         const plan = planVideoShrink({
           size: file.size, width: track.displayWidth, height: track.displayHeight,
@@ -8778,8 +8780,11 @@
     }
     // Posts an upload body (JSON text or a raw Blob) with progress. A 404/415 from the raw route means the
     // server predates it: that is reported as `unsupported` so the caller can fall back to base64 JSON.
-    function uploadRouteUnsupported(url, status) {
-      return url.startsWith(RAW_UPLOAD_URL) && (status === 404 || status === 415);
+    // 415, or the plain "not found" an older server gives for a route it lacks. A 404 that names a host
+    // ("unknown host x") comes from a server that does have the route.
+    function uploadRouteUnsupported(url, status, body) {
+      if (!url.startsWith(RAW_UPLOAD_URL)) return false;
+      return status === 415 || (status === 404 && (!body || !body.error || body.error === 'not found'));
     }
     function sendUploadRequestXhr(body, { key = '', onProgress = null, url = '/api/upload', contentType = 'application/json' } = {}) {
       return new Promise((resolve, reject) => {
@@ -8818,7 +8823,7 @@
             || (xhr.status === 502 && serverError !== PEER_OUTDATED));
           const err = new Error(serverError);
           err.transient = transient;
-          err.unsupported = uploadRouteUnsupported(url, xhr.status);
+          err.unsupported = uploadRouteUnsupported(url, xhr.status, body);
           reject(err);
         };
         xhr.onerror = () => {
@@ -8863,7 +8868,7 @@
             continue;
           }
           const failure = new Error(serverError);
-          failure.unsupported = uploadRouteUnsupported(url, res.status);
+          failure.unsupported = uploadRouteUnsupported(url, res.status, reply);
           throw failure;
         } catch (err) {
           if (err && (err.name === 'AbortError' || err.unsupported)) throw err;
@@ -9054,6 +9059,7 @@
             status: 'ready', uploadPhase: '', progress: null, uploadId: stored.id,
             extracted: Number(stored.extracted) || 0, size: stored.bytes, sha256: stored.sha256, rawSha256, error: '',
           });
+          clearUploadingNotice();
           return;
         }
         let blob = file;
@@ -9062,7 +9068,7 @@
         } else if (isVideoFile(file.name, file.type)) {
           updateAttachmentProgress(key, { uploadPhase: 'compressing', progress: null, remoteTarget });
           blob = await shrinkVideo(file, {
-            onProgress: progress => { if (stillWanted()) updateAttachmentProgress(key, { uploadPhase: 'compressing', progress: progress * 100, remoteTarget }); },
+            onProgress: progress => { if (stillWanted()) updateAttachmentProgress(key, { uploadPhase: 'compressing', progress: Math.round(progress * 100), remoteTarget }); },
             shouldAbort: () => !stillWanted(),
           });
         }
@@ -9124,6 +9130,9 @@
           setSheetStatus(`${name} 上傳失敗：${reason}（點選附件可預覽並重試）`, 'bad');
         }
       }
+      clearUploadingNotice();
+    }
+    function clearUploadingNotice() {
       const status = document.getElementById('sheet-status');
       if (status.textContent === UPLOADING_NOTICE && !attachments.some(item => item.status === 'uploading')) setSheetStatus('');
     }
