@@ -2753,7 +2753,7 @@ class IntegrationTests(unittest.TestCase):
                 icons = app.parent/'web/icons'
                 (icons/'custom.svg').write_text('<svg>custom icon</svg>')
                 old_assets = {path: path.read_bytes() for path in installed_assets}
-                old_icons = {path.name: path.read_bytes() for path in icons.iterdir()}
+                old_icons = {str(path.relative_to(icons)): path.read_bytes() for path in icons.rglob('*') if path.is_file()}
                 alias_path=home/'.config/tmux-attn/project-aliases.json'
                 aliases=json.loads(alias_path.read_text())
                 aliases['aliases'][project]='fixture'
@@ -2772,7 +2772,7 @@ class IntegrationTests(unittest.TestCase):
                 subprocess.run([sys.executable,'rollback.py',again['backup']],env=env,check=True,capture_output=True)
                 self.assertEqual(app.read_text(),original_app)
                 self.assertEqual({path: path.read_bytes() for path in installed_assets}, old_assets)
-                self.assertEqual({path.name: path.read_bytes() for path in icons.iterdir()}, old_icons)
+                self.assertEqual({str(path.relative_to(icons)): path.read_bytes() for path in icons.rglob('*') if path.is_file()}, old_icons)
                 wait(lambda:run('list-panes','-a','-F','#{@tmux_attn_sidebar}').splitlines().count('1')==2)
                 self.assertIn('echo unrelated',(home/'.claude/settings.json').read_text())
                 subprocess.run([sys.executable,'rollback.py',backup],env=env,check=True,capture_output=True)
