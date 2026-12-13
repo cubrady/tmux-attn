@@ -49,6 +49,7 @@ function dashboard(firstArg = {}, animationFrame = callback => callback()) {
     window: win, navigator: nav, location: win.location, AbortSignal,
     document, performance: { now: () => nowMs },
     fetch: (url, options) => {
+      if (fetchRequest && !overrides.rawUploads && typeof url === 'string' && url.startsWith('/api/upload-bin?')) return legacyUploadRequest(url, options);
       const fleetPoll = typeof url === 'string' && (url === '/api/fleet' || url.startsWith('/api/fleet/'));
       const usagePoll = typeof url === 'string' && url.startsWith('/api/usage');
       const infoPoll = url === '/api/info';
@@ -62,6 +63,16 @@ function dashboard(firstArg = {}, animationFrame = callback => callback()) {
     setInterval() {}, setTimeout() {}, clearTimeout() {}, requestAnimationFrame: animationFrame, CSS: { escape: value => String(value) },
     ...(overrides.globals || {}),
   });
+  // Uploads go out as a raw body now. Most tests care about what was sent, not how it was framed, so
+  // show them the equivalent legacy JSON call (with the page's own blobToBase64, which tests may stub).
+  const legacyUploadRequest = async (url, options) => {
+    const { filename, raw_sha256: rawSha256, ...route } = Object.fromEntries(new URL(url, 'http://test').searchParams);
+    const data = await context.blobToBase64(options.body);
+    return fetchRequest('/api/upload', {
+      ...options, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...route, data, ...(filename ? { filename } : {}), ...(rawSha256 ? { raw_sha256: rawSha256 } : {}) }),
+    });
+  };
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   vm.runInContext(script, context);
   return {
@@ -6518,7 +6529,9 @@ test('upload progress bar tracks XHR percentage, zip/remote processing labels, a
   ui.context.addAttachments([{ name: 'archive.zip', type: 'application/zip', size: 2048 }]);
   await flush();
   assert.equal(xhrs.length, 1);
-  assert.equal(xhrs[0].url, '/api/upload');
+  // Raw body on the wire: routing fields in the query, bytes untouched, no base64 framing.
+  assert.equal(xhrs[0].url, '/api/upload-bin?host=lab&pane=%251&pid=123&filename=archive.zip');
+  assert.equal(xhrs[0].headers['Content-Type'], 'application/octet-stream');
   assert.equal(xhrs[0].headers['X-Tmux-Attn-Request'], '1');
   assert.match(ui.elements.get('sheet-attachments').innerHTML, /· 0%/);
   assert.match(ui.elements.get('sheet-attachments').innerHTML, /width:0%/);
@@ -7391,4 +7404,100 @@ test('Escape closes only the annotation editor and leaves the lightbox open', as
   assert.equal(prevented, true);
   assert.equal(el('img-editor').hidden, true);
   assert.equal(el('att-viewer').hidden, false);
+});
+
+// ---- upload shrinking: dedupe against what the host already stores, raw bodies, base64 fallback ----
+function rawUploadHarness({ probe = async () => response({ ok: true, found: false }), raw } = {}) {
+  const { createHash, webcrypto } = require('node:crypto');
+  const calls = [];
+  let prepared = 0;
+  const ui = dashboard({
+    rawUploads: true,
+    globals: {
+      crypto: webcrypto,
+      URL: { createObjectURL: f => `blob:${f.name}`, revokeObjectURL() {} },
+      FileReader: class {
+        readAsDataURL(blob) {
+          this.result = `data:application/octet-stream;base64,${Buffer.from(blob.name).toString('base64')}`;
+          queueMicrotask(() => this.onload && this.onload());
+        }
+      },
+    },
+    fetchRequest: async (url, options) => {
+      calls.push({ url, options });
+      if (url === '/api/preview') return new Promise(() => {});
+      if (url === '/api/upload/probe') return probe(JSON.parse(options.body), url);
+      if (url.startsWith('/api/upload-bin?')) return raw(url, options);
+      if (url === '/api/upload') return response({ ok: true, id: 'c'.repeat(32) + '.txt', bytes: 3 });
+      return response({ ok: true });
+    },
+  });
+  ui.context.prepareImage = async file => { prepared += 1; return file; };
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  const readable = (name, text, type) => {
+    const buf = Buffer.from(text);
+    return { name, type, size: buf.length, lastModified: 0, buf,
+      async arrayBuffer() { return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength); } };
+  };
+  const settle = async () => { for (let i = 0; i < 20; i += 1) await flush(); };
+  const add = async file => { ui.context.addAttachments([file]); await settle(); };
+  const state = () => JSON.parse(vm.runInContext(
+    'JSON.stringify(attachments.map(a => ({ status: a.status, uploadId: a.uploadId, sha256: a.sha256, rawSha256: a.rawSha256, size: a.size })))',
+    ui.context));
+  const sha = text => createHash('sha256').update(text).digest('hex');
+  return { ui, calls, readable, add, state, sha, prepared: () => prepared,
+    urls: () => calls.map(call => call.url).filter(url => url.startsWith('/api/upload')) };
+}
+
+test('a file the host already stores is attached without sending it again', async () => {
+  const stored = { ok: true, found: true, id: 'b'.repeat(32) + '.jpg', bytes: 7, sha256: 'e'.repeat(64) };
+  const t = rawUploadHarness({ probe: async () => response(stored) });
+  await t.add(t.readable('shot.jpg', 'pixels!', 'image/jpeg'));
+  assert.deepEqual(t.urls(), ['/api/upload/probe']);
+  assert.equal(t.prepared(), 0, 'no decode/re-encode for a file that is already there');
+  assert.deepEqual(t.state(), [{ status: 'ready', uploadId: stored.id, sha256: stored.sha256, rawSha256: t.sha('pixels!'), size: 7 }]);
+  const probeBody = JSON.parse(t.calls.find(call => call.url === '/api/upload/probe').options.body);
+  assert.deepEqual(probeBody, { host: 'lab', pane: '%1', pid: '123', sha256: t.sha('pixels!'), kind: 'image' });
+});
+
+test('a probe miss uploads the picked bytes as a raw body and tells the host the original digest', async () => {
+  const t = rawUploadHarness({ raw: async () => response({ ok: true, id: 'd'.repeat(32) + '.txt', bytes: 5, sha256: 'f'.repeat(64) }) });
+  const file = t.readable('notes.txt', 'hello', 'text/plain');
+  await t.add(file);
+  const [, upload] = t.urls();
+  assert.equal(upload, `/api/upload-bin?host=lab&pane=%251&pid=123&filename=notes.txt&raw_sha256=${t.sha('hello')}`);
+  const sent = t.calls.find(call => call.url.startsWith('/api/upload-bin?')).options;
+  assert.equal(sent.body, file, 'the file itself is the body: no base64 copy');
+  assert.equal(sent.headers['Content-Type'], 'application/octet-stream');
+  assert.equal(t.state()[0].status, 'ready');
+});
+
+test('a failing or malformed probe reply never blocks the upload', async () => {
+  const replies = [
+    async () => { throw new TypeError('Failed to fetch'); },
+    async () => response({ ok: true, found: true, id: '../../etc/passwd', bytes: 5, sha256: 'e'.repeat(64) }),
+    async () => response({ ok: true, found: true, id: 'b'.repeat(32) + '.txt', bytes: 0, sha256: 'e'.repeat(64) }),
+    async () => response({ ok: false, error: 'boom' }, false),
+  ];
+  for (const probe of replies) {
+    const t = rawUploadHarness({ probe, raw: async () => response({ ok: true, id: 'd'.repeat(32) + '.txt', bytes: 5 }) });
+    await t.add(t.readable('notes.txt', 'hello', 'text/plain'));
+    assert.equal(t.state()[0].uploadId, 'd'.repeat(32) + '.txt');
+  }
+});
+
+test('a server without the raw route gets base64 JSON, and the page stops trying the raw route', async () => {
+  const gone = async () => response({ ok: false, error: 'not found' }, false);
+  gone.status = 404;
+  const t = rawUploadHarness({ raw: async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error: 'not found' }) }) });
+  await t.add(t.readable('one.txt', 'first', 'text/plain'));
+  await t.add(t.readable('two.txt', 'second', 'text/plain'));
+  assert.deepEqual(t.urls().filter(url => url !== '/api/upload/probe').map(url => url.split('?')[0]),
+    ['/api/upload-bin', '/api/upload', '/api/upload']);
+  const legacy = t.calls.filter(call => call.url === '/api/upload').map(call => JSON.parse(call.options.body));
+  assert.deepEqual(legacy.map(body => body.filename), ['one.txt', 'two.txt']);
+  assert.equal(legacy[0].raw_sha256, t.sha('first'));
+  assert.deepEqual(t.state().map(item => item.status), ['ready', 'ready']);
 });

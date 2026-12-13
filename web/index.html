@@ -5852,6 +5852,8 @@
     const acknowledgedVersions = new Map();
     const acknowledgementsInFlight = new Map();
     const PEER_OUTDATED = 'peer is running an older tmux-attn without this feature';
+    const RAW_UPLOAD_URL = '/api/upload-bin';
+    let rawUploadAvailable = true;
     const READER_PREFIX = '#/m/';
     const READER_SIG_CHARS = 200;
     let sheetPreviewData = { users: [], agent: '' };
@@ -8517,15 +8519,20 @@
       enqueueUpload(agent, key, item.file);
       return true;
     }
-    function sendUploadRequestXhr(serializedBody, { key = '', onProgress = null } = {}) {
+    // Posts an upload body (JSON text or a raw Blob) with progress. A 404/415 from the raw route means the
+    // server predates it: that is reported as `unsupported` so the caller can fall back to base64 JSON.
+    function uploadRouteUnsupported(url, status) {
+      return url.startsWith(RAW_UPLOAD_URL) && (status === 404 || status === 415);
+    }
+    function sendUploadRequestXhr(body, { key = '', onProgress = null, url = '/api/upload', contentType = 'application/json' } = {}) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         if (key) activeUploadRequests.set(key, xhr);
         const cleanup = () => {
           if (key && activeUploadRequests.get(key) === xhr) activeUploadRequests.delete(key);
         };
-        xhr.open('POST', '/api/upload');
-        xhr.setRequestHeader('Content-Type', 'application/json');
+        xhr.open('POST', url);
+        xhr.setRequestHeader('Content-Type', contentType);
         xhr.setRequestHeader('X-Tmux-Attn-Request', '1');
         if (onProgress) onProgress({ phase: 'uploading', progress: 0 });
         if (xhr.upload) {
@@ -8554,6 +8561,7 @@
             || (xhr.status === 502 && serverError !== PEER_OUTDATED));
           const err = new Error(serverError);
           err.transient = transient;
+          err.unsupported = uploadRouteUnsupported(url, xhr.status);
           reject(err);
         };
         xhr.onerror = () => {
@@ -8570,37 +8578,38 @@
           err.name = 'AbortError';
           reject(err);
         };
-        xhr.send(serializedBody);
+        xhr.send(body);
       });
     }
-    async function postUploadPayload(payload, { key = '', onProgress = null } = {}) {
+    async function postUploadBody(body, { key = '', onProgress = null, url = '/api/upload', contentType = 'application/json' } = {}) {
       let lastError = null;
       const useXhr = typeof XMLHttpRequest === 'function';
-      const serialized = JSON.stringify(payload);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           if (useXhr) {
-            return await sendUploadRequestXhr(serialized, { key, onProgress });
+            return await sendUploadRequestXhr(body, { key, onProgress, url, contentType });
           }
           if (onProgress) onProgress({ phase: 'uploading', progress: null });
-          const res = await fetch('/api/upload', {
+          const res = await fetch(url, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: serialized,
+            headers: { 'Content-Type': contentType },
+            body,
           });
-          let body = null;
-          try { body = await res.json(); } catch (_) { body = null; }
-          if (res.ok && body && body.ok) return body;
-          const serverError = body && body.error ? body.error : `HTTP ${res.status}`;
+          let reply = null;
+          try { reply = await res.json(); } catch (_) { reply = null; }
+          if (res.ok && reply && reply.ok) return reply;
+          const serverError = reply && reply.error ? reply.error : `HTTP ${res.status}`;
           const transient = (res.status === 503 || res.status === 504
             || (res.status === 502 && serverError !== PEER_OUTDATED));
           if (attempt === 0 && transient) {
             lastError = new Error(serverError);
             continue;
           }
-          throw new Error(serverError);
+          const failure = new Error(serverError);
+          failure.unsupported = uploadRouteUnsupported(url, res.status);
+          throw failure;
         } catch (err) {
-          if (err && err.name === 'AbortError') throw err;
+          if (err && (err.name === 'AbortError' || err.unsupported)) throw err;
           if (attempt === 0 && err && (err.transient || err.name === 'TypeError')) {
             lastError = err;
             continue;
@@ -8609,6 +8618,29 @@
         }
       }
       throw lastError || new Error('上傳失敗');
+    }
+    function postUploadPayload(payload, opts = {}) {
+      return postUploadBody(JSON.stringify(payload), opts);
+    }
+    // Raw body (no base64: a third less on the wire, and no copy of the file in memory). Falls back to
+    // base64 JSON when the server has no raw route, and remembers that for the rest of the page's life.
+    async function postUpload(fields, blob, opts = {}) {
+      const { filename = '', rawSha256 = '', ...route } = fields;
+      if (rawUploadAvailable) {
+        const query = Object.entries({ ...route, filename, raw_sha256: rawSha256 })
+          .filter(([, value]) => value)
+          .map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join('&');
+        try {
+          return await postUploadBody(blob, { ...opts, url: `${RAW_UPLOAD_URL}?${query}`, contentType: 'application/octet-stream' });
+        } catch (err) {
+          if (!(err && err.unsupported)) throw err;
+          rawUploadAvailable = false;
+        }
+      }
+      return postUploadPayload({
+        ...route, data: await blobToBase64(blob),
+        ...(filename ? { filename } : {}), ...(rawSha256 ? { raw_sha256: rawSha256 } : {}),
+      }, opts);
     }
     const QUICK_HASH_FULL_LIMIT = 256 * 1024;
     const QUICK_HASH_SLICE = 64 * 1024;
@@ -8726,6 +8758,25 @@
       }
       return null;
     }
+    const UPLOAD_ID_SHAPE_RE = /^[0-9a-f]{32}\.[a-z0-9]{2,5}$/;
+    // Does the pane's host already hold a file with this digest (from an earlier session or message)?
+    // Any failure is a plain miss: the file is then uploaded the usual way.
+    async function probeStoredUpload(agent, sha256, kind) {
+      try {
+        const res = await fetch('/api/upload/probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host: agent.host || '', pane: agent.pane, pid: agent.pid, sha256, kind }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const reply = res.ok ? await res.json() : null;
+        const valid = reply && reply.ok && reply.found === true && UPLOAD_ID_SHAPE_RE.test(String(reply.id))
+          && Number.isInteger(reply.bytes) && reply.bytes > 0 && SHA256_HEX_RE.test(String(reply.sha256));
+        return valid ? reply : null;
+      } catch (_) {
+        return null;
+      }
+    }
     async function uploadAttachment(agent, key, file) {
       const sheetKey = agentKey(agent);
       const stillWanted = () => sheetOpen && selectedKey === sheetKey && attachments.some(item => item.key === key);
@@ -8734,6 +8785,20 @@
         if (!stillWanted()) return;
         updateAttachmentProgress(key, { uploadPhase: 'preparing', progress: null, remoteTarget });
         const isImage = attachmentKind(file) === 'image';
+        // Hash the file as picked, before any shrinking, so a re-sent copy is recognised whatever the
+        // shrinking would have produced. Files over the cap cannot be stored as they are, so skip them.
+        const pickedItem = attachments.find(item => item.key === key);
+        const rawSha256 = pickedItem && Number(file.size) <= MAX_ATTACHMENT_BYTES ? await ensureItemRawSha256(pickedItem) : '';
+        if (!stillWanted()) return;
+        const stored = rawSha256 ? await probeStoredUpload(agent, rawSha256, isImage ? 'image' : 'file') : null;
+        if (!stillWanted()) return;
+        if (stored) {
+          patchAttachment(key, {
+            status: 'ready', uploadPhase: '', progress: null, uploadId: stored.id,
+            extracted: Number(stored.extracted) || 0, size: stored.bytes, sha256: stored.sha256, rawSha256, error: '',
+          });
+          return;
+        }
         const blob = isImage && !editedImageFiles.has(file) ? await prepareImage(file) : file;
         if (!stillWanted()) return;
         if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error(`附件太大（上限 ${MAX_ATTACHMENT_MB}MB）`);
@@ -8754,13 +8819,11 @@
             }
           }
         }
-        const data = await blobToBase64(blob);
-        if (!stillWanted()) return;
         const uploadName = !isImage ? uploadFilenameFor(file) : '';
-        const body = await postUploadPayload({
-          host: agent.host || '', pane: agent.pane, pid: agent.pid, data,
+        const body = await postUpload({
+          host: agent.host || '', pane: agent.pane, pid: agent.pid, rawSha256,
           ...(uploadName ? { filename: uploadName } : {}),
-        }, {
+        }, blob, {
           key,
           onProgress: ({ phase, progress }) => {
             if (!stillWanted()) return;
