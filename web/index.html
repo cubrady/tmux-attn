@@ -1772,6 +1772,70 @@
     .sheet-env[hidden] { display: none; }
     .sheet-env .dirty { color: var(--wait); }
     .sheet-env .effort::before { content: "· "; }
+    .sheet-env .model-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      color: var(--fg);
+      border-color: color-mix(in srgb, var(--line) 85%, var(--accent));
+    }
+    .sheet-env .model-toggle:hover { border-color: var(--accent); }
+    .sheet-env .model-toggle .caret { opacity: 0.65; font-size: 0.62rem; }
+    .sheet-model {
+      margin: 0 0 10px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--bg) 72%, var(--card));
+      display: grid;
+      gap: 9px;
+    }
+    .sheet-model[hidden] { display: none; }
+    .sheet-model-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.8125rem;
+    }
+    .sheet-model input {
+      width: 100%;
+      box-sizing: border-box;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+      background: var(--bg);
+      color: var(--fg);
+      font: 0.875rem/1.3 var(--mono);
+    }
+    .sheet-model-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .sheet-model-status {
+      flex: 1 1 160px;
+      font-size: 0.75rem;
+      color: var(--muted);
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    .sheet-model-status[data-tone="error"] { color: var(--danger); }
+    .sheet-model-status[data-tone="ok"] { color: var(--running); }
+    .sheet-model-apply {
+      min-height: 34px;
+      padding: 6px 14px;
+      border: 0;
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--bg);
+      font: 600 0.8125rem/1.2 var(--font);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .sheet-model-apply:disabled { opacity: 0.45; cursor: default; }
     .path-toggle {
       padding: 1px 8px;
       border: 1px solid var(--line);
@@ -4239,6 +4303,93 @@
     .work-quota-detail p { margin: 5px 0; overflow-wrap: anywhere; }
     .work-agent-choice:disabled { opacity: .45; cursor: default; }
     .work-agent-choice small { text-align: right; color: var(--muted); font-size: 0.75rem; overflow-wrap: anywhere; }
+    .work-model-box {
+      margin: 14px 0 4px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--bg) 65%, var(--card));
+      display: grid;
+      gap: 9px;
+    }
+    .work-model-box[hidden] { display: none; }
+    .work-model-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.8125rem;
+      color: var(--muted);
+    }
+    .work-model-refresh {
+      padding: 3px 9px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: transparent;
+      color: var(--muted);
+      font: 0.72rem/1.3 var(--font);
+      cursor: pointer;
+    }
+    .work-model-refresh:hover:not(:disabled) { color: var(--fg); border-color: var(--accent); }
+    .work-model-refresh:disabled { opacity: 0.45; cursor: default; }
+    .work-model-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .work-model-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 30px;
+      padding: 4px 10px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--bg);
+      color: var(--fg);
+      font: 0.75rem/1.3 var(--mono);
+      cursor: pointer;
+      max-width: 100%;
+    }
+    .work-model-chip[aria-pressed="true"] {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+      color: var(--fg);
+    }
+    .work-model-chip.more { color: var(--muted); font-family: var(--font); border-style: dashed; }
+    .work-model-chip:disabled { opacity: 0.45; cursor: default; }
+    .work-model-tag {
+      font: 0.65rem/1 var(--font);
+      color: var(--accent);
+      padding: 2px 5px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+    }
+    .work-effort-row {
+      display: grid;
+      gap: 6px;
+      padding-top: 4px;
+      border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+    }
+    .work-effort-row[hidden] { display: none; }
+    .work-effort-label { font-size: 0.75rem; color: var(--muted); }
+    .work-effort-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .work-effort-pill {
+      min-height: 30px;
+      padding: 4px 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--fg);
+      font: 0.75rem/1.2 var(--mono);
+      cursor: pointer;
+    }
+    .work-effort-pill[aria-pressed="true"] {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+      font-weight: 600;
+    }
+    .work-effort-pill:disabled { opacity: 0.45; cursor: default; }
     .work-note { color: var(--muted); font-size: 0.8125rem; line-height: 1.5; margin: 12px 0; }
     .work-progress[hidden] { display: none; }
     .work-progress { padding: 24px 0 4px; }
@@ -4985,6 +5136,22 @@
       <div class="sheet-progress" id="sheet-progress" hidden></div>
       <div class="sheet-scroll" id="sheet-scroll">
         <div class="sheet-path" id="sheet-path" hidden></div>
+        <section class="sheet-model" id="sheet-model" aria-label="切換模型與思考強度" hidden>
+          <div class="sheet-model-head">
+            <strong>切換模型與思考強度</strong>
+            <button type="button" class="work-model-refresh" id="sheet-model-refresh" title="重新偵測此主機的可用模型">重新偵測</button>
+          </div>
+          <input id="sheet-model-input" placeholder="搜尋或輸入模型 ID（留空維持目前模型）" autocomplete="off" spellcheck="false">
+          <div class="work-model-chips" id="sheet-model-chips" role="group" aria-label="選擇模型"></div>
+          <div class="work-effort-row" id="sheet-model-effort-row" hidden>
+            <span class="work-effort-label">思考強度</span>
+            <div class="work-effort-pills" id="sheet-model-efforts" role="group" aria-label="選擇思考強度"></div>
+          </div>
+          <div class="sheet-model-foot">
+            <span class="sheet-model-status" id="sheet-model-status" role="status" aria-live="polite"></span>
+            <button type="button" class="sheet-model-apply" id="sheet-model-apply">套用切換</button>
+          </div>
+        </section>
         <section class="sheet-retry" id="sheet-retry" aria-label="自動續跑" hidden>
           <span class="sheet-retry-state" id="sheet-retry-state"></span>
           <div class="sheet-retry-actions">
@@ -5178,6 +5345,18 @@
         <div id="work-projects" aria-label="已釘選與最近專案"></div>
         <p class="work-note">Coding agent <span id="work-quota-source" style="float:right">剩餘用量</span></p>
         <div class="work-agent-options" id="work-agents" role="group" aria-label="選擇 Coding agent"></div>
+        <div class="work-model-box" id="work-model-box" hidden>
+          <div class="work-model-head">
+            <span>模型與思考強度（依專案記住）</span>
+            <button type="button" class="work-model-refresh" id="work-model-refresh" title="重新偵測此主機的可用模型">重新偵測</button>
+          </div>
+          <input id="work-model" placeholder="沿用預設（搜尋或輸入模型 ID）" autocomplete="off" spellcheck="false">
+          <div class="work-model-chips" id="work-model-chips" role="group" aria-label="建議模型"></div>
+          <div class="work-effort-row" id="work-effort-row" hidden>
+            <span class="work-effort-label">思考強度</span>
+            <div class="work-effort-pills" id="work-effort-pills" role="group" aria-label="選擇思考強度"></div>
+          </div>
+        </div>
         <label>啟動方式<select id="work-launch"><option value="">預設指令</option></select></label>
         <details class="work-quota-detail" id="work-quota-detail" hidden><summary>用量詳情</summary><p id="work-quota-description"></p><button type="button" class="work-open" id="work-quota-refresh">重新讀取用量</button></details>
         <p class="work-note">會在所選 session 新增分頁（window），進入指定目錄並開始全新對話。用量與首頁共用。</p>
@@ -5362,6 +5541,12 @@
     } catch (_) {}
 
     let workAgent = '';
+    let workEffort = '';
+    let workModelTouched = false;
+    let workModelsExpanded = false;
+    const HOT_SWITCH_AGENTS = new Set(['claude', 'codex', 'pi', 'agy']);
+    const modelCatalogCache = new Map();
+    const modelCatalogRequests = new Map();
     let workUsageLoading = false;
     let workRequest = null;
     let workLaunchTarget = null;
@@ -5510,6 +5695,132 @@
       }).join('');
       return `<span class="work-quota">${groups}</span>`;
     }
+    function workHostCatalog(host) {
+      const key = host || (!serverInfo?.fleet_only && serverInfo?.host) || '';
+      return (workOptions?.host === key && workOptions?.model_catalog) || modelCatalogCache.get(key) || workOptions?.model_catalog || null;
+    }
+    function catalogEntryFor(host, agent) {
+      if (!agent) return null;
+      const cat = workHostCatalog(host);
+      return cat?.[agent] || null;
+    }
+    function loadHostModelCatalog(host, {force = false} = {}) {
+      const key = host || (!serverInfo?.fleet_only && serverInfo?.host) || '';
+      if (!force && modelCatalogCache.has(key)) return Promise.resolve(modelCatalogCache.get(key));
+      const reqKey = key + (force ? ':1' : ':0');
+      if (modelCatalogRequests.has(reqKey)) return modelCatalogRequests.get(reqKey);
+      const req = fetch('/api/work-models?host=' + encodeURIComponent(host || '') + (force ? '&refresh=1' : ''), {cache: 'no-store', signal: AbortSignal.timeout(20000)})
+        .then(r => r.json())
+        .then(data => {
+          if (data?.ok && data.catalog && typeof data.catalog === 'object') {
+            const resolvedHost = data.host || key;
+            modelCatalogCache.set(resolvedHost, data.catalog);
+            if (key && key !== resolvedHost) modelCatalogCache.set(key, data.catalog);
+            if (workOptions && (!workOptions.host || workOptions.host === resolvedHost || workOptions.host === key)) {
+              workOptions.model_catalog = data.catalog;
+            }
+            return data.catalog;
+          }
+          return null;
+        })
+        .catch(() => null)
+        .finally(() => modelCatalogRequests.delete(reqKey));
+      modelCatalogRequests.set(reqKey, req);
+      return req;
+    }
+    function modelEffortsFor(entry, modelId) {
+      if (!entry) return [];
+      const needle = (modelId || '').trim();
+      if (needle && Array.isArray(entry.models)) {
+        const hit = entry.models.find(m => m.id === needle || Object.values(m.variants || {}).includes(needle));
+        if (hit && Array.isArray(hit.efforts)) return hit.efforts;
+      }
+      return Array.isArray(entry.effort_levels) ? entry.effort_levels : [];
+    }
+    function modelChipsHtml(entry, selectedModel, query, expanded, busy, allowDefault = true) {
+      const models = Array.isArray(entry?.models) ? entry.models : [];
+      const q = (query || '').trim().toLowerCase();
+      const sel = (selectedModel || '').trim();
+      const searching = !!q && q !== sel.toLowerCase();
+      const chips = [];
+      if (allowDefault && !searching) {
+        chips.push(`<button type="button" class="work-model-chip" data-model-pick="" aria-pressed="${!sel}"${busy ? ' disabled' : ''}>沿用預設</button>`);
+      }
+      let shown = [];
+      let hiddenCount = 0;
+      if (searching) {
+        shown = models.filter(m => m.id.toLowerCase().includes(q) || (m.label || '').toLowerCase().includes(q)).slice(0, 24);
+      } else if (expanded) {
+        const recent = models.filter(m => m.recent);
+        const featured = models.filter(m => !m.recent && m.featured);
+        const rest = models.filter(m => !m.recent && !m.featured);
+        shown = [...recent, ...featured, ...rest];
+      } else {
+        const recent = models.filter(m => m.recent);
+        const featured = models.filter(m => !m.recent && m.featured);
+        shown = [...recent, ...featured];
+        if (sel && !shown.some(m => m.id === sel)) {
+          const picked = models.find(m => m.id === sel);
+          if (picked) shown.unshift(picked);
+        }
+        hiddenCount = Math.max(0, models.length - shown.length);
+      }
+      for (const m of shown) {
+        const active = sel === m.id || Object.values(m.variants || {}).includes(sel);
+        const text = m.label && m.label !== m.id ? m.label : m.id;
+        chips.push(`<button type="button" class="work-model-chip" data-model-pick="${escapeHtml(m.id)}" title="${escapeHtml(m.id)}" aria-pressed="${active}"${busy ? ' disabled' : ''}><span>${escapeHtml(text)}</span>${m.recent ? '<span class="work-model-tag">最近</span>' : ''}</button>`);
+      }
+      if (!searching && hiddenCount > 0) {
+        chips.push(`<button type="button" class="work-model-chip more" data-model-expand="1"${busy ? ' disabled' : ''}>+ 顯示全部 ${models.length} 個</button>`);
+      } else if (!searching && expanded && models.length > 6) {
+        chips.push(`<button type="button" class="work-model-chip more" data-model-expand="0"${busy ? ' disabled' : ''}>收合</button>`);
+      }
+      return chips.join('');
+    }
+    function effortPillsHtml(levels, selectedEffort, busy, allowDefault = true) {
+      const sel = (selectedEffort || '').trim().toLowerCase();
+      const pills = [];
+      if (allowDefault) {
+        pills.push(`<button type="button" class="work-effort-pill" data-effort-pick="" aria-pressed="${!sel}"${busy ? ' disabled' : ''}>預設</button>`);
+      }
+      for (const lvl of levels) {
+        pills.push(`<button type="button" class="work-effort-pill" data-effort-pick="${escapeHtml(lvl)}" aria-pressed="${sel === lvl}"${busy ? ' disabled' : ''}>${escapeHtml(lvl)}</button>`);
+      }
+      return pills.join('');
+    }
+    function applyProjectModelPref(force = false) {
+      if (!force && workModelTouched) return;
+      const path = document.getElementById('work-path').value.trim();
+      const pref = (path && workAgent && workOptions?.project_prefs?.[path]?.[workAgent]) || null;
+      document.getElementById('work-model').value = pref?.model || '';
+      workEffort = pref?.effort || '';
+      workModelsExpanded = false;
+    }
+    function renderWorkModelPicker() {
+      const box = document.getElementById('work-model-box');
+      const input = document.getElementById('work-model');
+      const chips = document.getElementById('work-model-chips');
+      const effRow = document.getElementById('work-effort-row');
+      const effPills = document.getElementById('work-effort-pills');
+      const refreshBtn = document.getElementById('work-model-refresh');
+      if (!workAgent) {
+        box.hidden = true;
+        return;
+      }
+      const host = document.getElementById('work-host').value;
+      const entry = catalogEntryFor(host, workAgent);
+      box.hidden = false;
+      input.disabled = workBusy;
+      refreshBtn.disabled = workBusy;
+      const val = input.value.trim();
+      const defaultHint = entry?.default_model ? `預設：${entry.default_model}` : '沿用預設';
+      input.placeholder = `${defaultHint}（搜尋或輸入模型 ID）`;
+      chips.innerHTML = modelChipsHtml(entry, val, input.value, workModelsExpanded, workBusy, true);
+      const levels = modelEffortsFor(entry, val);
+      if (workEffort && levels.length && !levels.includes(workEffort)) workEffort = '';
+      effRow.hidden = !levels.length;
+      effPills.innerHTML = levels.length ? effortPillsHtml(levels, workEffort, workBusy, true) : '';
+    }
     function renderWorkLaunches(preferred) {
       const select = document.getElementById('work-launch');
       const presets = (workOptions.launch_presets || []).filter(p => p.agent === workAgent);
@@ -5527,6 +5838,9 @@
         select.innerHTML = `<option value="${escapeHtml(host)}">${escapeHtml(host)}</option>`;
         select.value = host;
       }
+      if (data.model_catalog && typeof data.model_catalog === 'object') {
+        modelCatalogCache.set(data.host || host || '', data.model_catalog);
+      }
       workAccounts = sharedWorkAccounts();
       workOptions = data;
       const sessions = data.sessions;
@@ -5537,7 +5851,8 @@
       sessionSelect.disabled = !sessions.length || workBusy;
       const selected = data.projects?.find(p => p.path === document.getElementById('work-path').value.trim());
       workAgent = [workAgent, selected?.agent, data.default_agent, ...(data.agents || []).map(a => a.id)].find(id => data.agents?.some(a => a.id === id && a.available)) || '';
-      renderWorkProjects(); renderWorkAgents(); renderWorkLaunches(workLaunchTouched ? document.getElementById('work-launch').value : null);
+      applyProjectModelPref();
+      renderWorkProjects(); renderWorkAgents(); renderWorkModelPicker(); renderWorkLaunches(workLaunchTouched ? document.getElementById('work-launch').value : null);
     }
     function renderWorkAgents() {
       const quotaHost = homepageQuotaHost();
@@ -5563,8 +5878,9 @@
       const seq = ++workSequence;
       const host = document.getElementById('work-host').value;
       clearTimeout(workUsagePollTimer);
-      workOptionsLoading = true; workLaunchTouched = false;
+      workOptionsLoading = true; workLaunchTouched = false; workModelTouched = false; workModelsExpanded = false; workEffort = '';
       workOptions = { projects: [], agents: [], sessions: [] };
+      document.getElementById('work-model').value = '';
       document.getElementById('work-session').innerHTML = '<option value="">讀取中…</option>';
       document.getElementById('work-session').value = '';
       document.getElementById('work-session').disabled = true;
@@ -5573,7 +5889,7 @@
       document.getElementById('work-status').textContent = '正在讀取這台主機的專案與 agent…';
       const cached = workOptionsCache.get(host);
       if (cached) applyWorkOptions(cached, host);
-      else { renderWorkProjects(); renderWorkAgents(); renderWorkLaunches(null); }
+      else { renderWorkProjects(); renderWorkAgents(); renderWorkModelPicker(); renderWorkLaunches(null); }
       const quota = loadWorkUsage(homepageQuotaHost()).finally(() => {
         if (seq === workSequence && workOpen) { workAccounts = sharedWorkAccounts(); workUsageLoading = false; renderWorkAgents(); pollWorkUsage(homepageQuotaHost(), seq); }
       });
@@ -5615,7 +5931,7 @@
       clearTimeout(workWaitTimer); workWaitTimer = null;
       clearTimeout(workUsagePollTimer);
       workLaunchTarget = null; workBusy = false;
-      for (const id of ['work-host', 'work-session', 'work-path', 'work-launch', 'work-close']) document.getElementById(id).disabled = false;
+      for (const id of ['work-host', 'work-session', 'work-path', 'work-model', 'work-model-refresh', 'work-launch', 'work-close']) document.getElementById(id).disabled = false;
       setWorkStage('');
     }
     function openWork(seed = null) {
@@ -5655,18 +5971,31 @@
       const session = document.getElementById('work-session').value;
       workSessionByHost.set(host, session);
       const launchPreset = document.getElementById('work-launch').value;
-      const key = JSON.stringify([host, session, path, workAgent, launchPreset]);
+      const model = document.getElementById('work-model').value.trim();
+      const effort = workEffort;
+      const key = JSON.stringify([host, session, path, workAgent, launchPreset, ...(model || effort ? [model, effort] : [])]);
       if (workRequest?.key !== key) workRequest = { key, id: globalThis.crypto?.randomUUID?.() || 'work-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
       workBusy = true;
-      for (const id of ['work-host', 'work-session', 'work-path', 'work-launch', 'work-close']) document.getElementById(id).disabled = true;
-      renderWorkAgents(); renderWorkProjects();
-      document.getElementById('work-progress-context').textContent = `${AGENT_LABELS[workAgent] || workAgent} · ${host || '本機'} · ${workOptions.sessions?.find(s => s.id === session)?.name || session}\n${path}`;
+      for (const id of ['work-host', 'work-session', 'work-path', 'work-model', 'work-model-refresh', 'work-launch', 'work-close']) document.getElementById(id).disabled = true;
+      renderWorkAgents(); renderWorkModelPicker(); renderWorkProjects();
+      const modelNote = [model, effort].filter(Boolean).join(' · ');
+      document.getElementById('work-progress-context').textContent = `${AGENT_LABELS[workAgent] || workAgent}${modelNote ? ' (' + modelNote + ')' : ''} · ${host || '本機'} · ${workOptions.sessions?.find(s => s.id === session)?.name || session}\n${path}`;
       setWorkStage('creating');
       document.getElementById('work-progress-title').focus();
       try {
-        const response = await fetch('/api/work/start', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({host, session, path, agent: workAgent, request_id: workRequest.id, ...(launchPreset ? {launch_preset: launchPreset} : {})}), signal: AbortSignal.timeout(25000) });
+        const body = {
+          host, session, path, agent: workAgent, request_id: workRequest.id,
+          ...(launchPreset ? {launch_preset: launchPreset} : {}),
+          ...(workModelTouched || model ? {model} : {}),
+          ...(workModelTouched || effort ? {effort} : {}),
+        };
+        const response = await fetch('/api/work/start', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(25000) });
         const data = await response.json();
         if (!response.ok || !data.ok) throw new Error(data.error || '啟動失敗');
+        if (workModelTouched || model || effort) {
+          workOptions.project_prefs = workOptions.project_prefs || {};
+          workOptions.project_prefs[path] = { ...(workOptions.project_prefs[path] || {}), [workAgent]: { model, effort } };
+        }
         workLaunchTarget = data; workSucceeded = true;
         setWorkStage('waiting');
         if (data.pane && focusStartedWork()) return;
@@ -5680,9 +6009,9 @@
         document.getElementById('work-retry').focus();
       } finally {
         if (!workLaunchTarget) workBusy = false;
-        for (const id of ['work-host', 'work-session', 'work-path', 'work-launch']) document.getElementById(id).disabled = workBusy;
+        for (const id of ['work-host', 'work-session', 'work-path', 'work-model', 'work-model-refresh', 'work-launch']) document.getElementById(id).disabled = workBusy;
         document.getElementById('work-close').disabled = workBusy;
-        renderWorkAgents(); renderWorkProjects();
+        renderWorkAgents(); renderWorkModelPicker(); renderWorkProjects();
       }
     }
     document.getElementById('work-open').addEventListener('click', () => openWork());
@@ -5716,6 +6045,36 @@
         if (workOpen && seq === workSequence) {workAccounts = sharedWorkAccounts(); renderWorkAgents(); pollWorkUsage(host, seq);}
       } finally { button.disabled = false; }
     });
+    document.getElementById('work-model').addEventListener('input', () => {
+      workModelTouched = true; workRequest = null; workSucceeded = false; renderWorkModelPicker();
+    });
+    document.getElementById('work-model-chips').addEventListener('click', event => {
+      if (workBusy) return;
+      const expand = event.target.closest('[data-model-expand]');
+      if (expand) { workModelsExpanded = expand.dataset.modelExpand === '1'; renderWorkModelPicker(); return; }
+      const pick = event.target.closest('[data-model-pick]');
+      if (!pick || pick.disabled) return;
+      workModelTouched = true; workRequest = null; workSucceeded = false;
+      document.getElementById('work-model').value = pick.dataset.modelPick;
+      renderWorkModelPicker();
+    });
+    document.getElementById('work-effort-pills').addEventListener('click', event => {
+      if (workBusy) return;
+      const pill = event.target.closest('[data-effort-pick]');
+      if (!pill || pill.disabled) return;
+      workModelTouched = true; workRequest = null; workSucceeded = false;
+      workEffort = pill.dataset.effortPick;
+      renderWorkModelPicker();
+    });
+    document.getElementById('work-model-refresh').addEventListener('click', async () => {
+      const btn = document.getElementById('work-model-refresh');
+      const host = document.getElementById('work-host').value, seq = workSequence;
+      btn.disabled = true; btn.textContent = '偵測中…';
+      try {
+        await loadHostModelCatalog(host, {force: true});
+        if (workOpen && seq === workSequence) renderWorkModelPicker();
+      } finally { btn.disabled = workBusy; btn.textContent = '重新偵測'; }
+    });
     document.getElementById('work-launch').addEventListener('change', () => { workLaunchTouched = true; workRequest = null; workSucceeded = false; renderWorkAgents(); });
     document.getElementById('work-session').addEventListener('change', () => { workRequest = null; workSucceeded = false; renderWorkAgents(); });
     document.getElementById('work-host').addEventListener('change', () => { document.getElementById('work-path').value = ''; loadWorkOptions(); });
@@ -5723,12 +6082,15 @@
       workRequest = null; workSucceeded = false;
       const p = workOptions.projects?.find(p => p.path === document.getElementById('work-path').value.trim());
       if (!workLaunchTouched && p && workOptions.agents?.some(a => a.id === p.agent && a.available)) workAgent = p.agent;
-      renderWorkProjects(); renderWorkAgents(); renderWorkLaunches(workLaunchTouched ? document.getElementById('work-launch').value : p?.launch_preset ?? null);
+      applyProjectModelPref();
+      renderWorkProjects(); renderWorkAgents(); renderWorkModelPicker(); renderWorkLaunches(workLaunchTouched ? document.getElementById('work-launch').value : p?.launch_preset ?? null);
     });
     document.getElementById('work-agents').addEventListener('click', event => {
       const button = event.target.closest('[data-work-agent]');
       if (!button || workBusy || button.disabled) return;
-      workLaunchTouched = true; workAgent = button.dataset.workAgent; workRequest = null; workSucceeded = false; renderWorkAgents(); renderWorkLaunches(null);
+      workLaunchTouched = true; workModelTouched = false; workAgent = button.dataset.workAgent; workRequest = null; workSucceeded = false;
+      applyProjectModelPref(true);
+      renderWorkAgents(); renderWorkModelPicker(); renderWorkLaunches(null);
     });
     document.getElementById('work-projects').addEventListener('click', async event => {
       if (workBusy) return;
@@ -5737,7 +6099,9 @@
         document.getElementById('work-path').value = pick.dataset.workPath;
         const project = workOptions.projects.find(p => p.path === pick.dataset.workPath);
         if (workOptions.agents.some(a => a.id === project.agent && a.available)) workAgent = project.agent;
-        workRequest = null; workSucceeded = false; workLaunchTouched = false; renderWorkProjects(); renderWorkAgents(); renderWorkLaunches(project.launch_preset ?? null); document.getElementById('work-path').focus(); return;
+        workRequest = null; workSucceeded = false; workLaunchTouched = false; workModelTouched = false;
+        applyProjectModelPref(true);
+        renderWorkProjects(); renderWorkAgents(); renderWorkModelPicker(); renderWorkLaunches(project.launch_preset ?? null); document.getElementById('work-path').focus(); return;
       }
       const pin = event.target.closest('[data-work-pin]');
       if (!pin) return;
@@ -7656,6 +8020,19 @@
       return parts.length ? `<div class="env">${parts.join('')}</div>` : '';
     }
     let sheetPathOpen = false;
+    let sheetModelOpen = false;
+    let sheetModelDraft = '';
+    let sheetEffortDraft = '';
+    let sheetModelExpanded = false;
+    let sheetModelBusy = false;
+    let sheetModelStatus = '';
+    let sheetModelTone = '';
+    function sheetAgentCli(a) {
+      return String(a?.cli || a?.agent || '').trim().toLowerCase();
+    }
+    function canHotSwitchModel(a) {
+      return Boolean(a?.tracked && HOT_SWITCH_AGENTS.has(sheetAgentCli(a)));
+    }
     // One compact row; the path is behind a toggle because the card already says which project this is.
     function sheetEnvHtml(a) {
       const bits = [];
@@ -7663,11 +8040,107 @@
       if (loc) bits.push(`<span class="loc" title="${escapeHtml(loc.title)}">${escapeHtml(loc.target)}</span>`);
       if (a.branch) bits.push(`<span class="branch">${escapeHtml(a.branch)}</span>`);
       if (a.dirty) bits.push('<span class="dirty">dirty</span>');
-      if (a.model) bits.push(`<span class="model">${escapeHtml(a.model)}</span>`);
-      if (a.effort) bits.push(`<span class="effort">${escapeHtml(a.effort)}</span>`);
+      if (canHotSwitchModel(a)) {
+        const inner = (a.model ? `<span class="model">${escapeHtml(a.model)}</span>` : '')
+          + (a.effort ? `<span class="effort">${escapeHtml(a.effort)}</span>` : '');
+        bits.push(`<button type="button" class="path-toggle model-toggle" data-toggle-model aria-expanded="${sheetModelOpen}" title="切換模型與思考強度">${inner || '模型'}<span class="caret" aria-hidden="true">▾</span></button>`);
+      } else {
+        if (a.model) bits.push(`<span class="model">${escapeHtml(a.model)}</span>`);
+        if (a.effort) bits.push(`<span class="effort">${escapeHtml(a.effort)}</span>`);
+      }
       if (a.age) bits.push(`<span class="age-chip">${escapeHtml(a.age)}</span>`);
       if (a.path || a.repo) bits.push(`<button type="button" class="path-toggle" data-toggle-path aria-expanded="${sheetPathOpen}">路徑</button>`);
       return bits.join('');
+    }
+    function renderSheetModel(agentOverride = null) {
+      const box = document.getElementById('sheet-model');
+      const current = agentOverride || latestAgents.find(row => agentKey(row) === selectedKey);
+      if (!sheetModelOpen || !current || !canHotSwitchModel(current)) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      const cli = sheetAgentCli(current);
+      const host = current.host || '';
+      const entry = catalogEntryFor(host, cli);
+      const input = document.getElementById('sheet-model-input');
+      const chips = document.getElementById('sheet-model-chips');
+      const effRow = document.getElementById('sheet-model-effort-row');
+      const effPills = document.getElementById('sheet-model-efforts');
+      const statusEl = document.getElementById('sheet-model-status');
+      const applyBtn = document.getElementById('sheet-model-apply');
+      const refreshBtn = document.getElementById('sheet-model-refresh');
+      const lockedReason = current.state === 'RUNNING'
+        ? 'Agent 正在執行中，請等本回合結束後再切換'
+        : current.state === 'WAIT'
+          ? 'Agent 正在等待確認或回答問題，請先回應後再切換'
+          : '';
+      const disabled = sheetModelBusy || !!lockedReason;
+      input.disabled = disabled;
+      refreshBtn.disabled = sheetModelBusy;
+      const val = input.value.trim();
+      chips.innerHTML = modelChipsHtml(entry, val, input.value, sheetModelExpanded, disabled, false);
+      const levels = modelEffortsFor(entry, val || current.model || '');
+      if (sheetEffortDraft && levels.length && !levels.includes(sheetEffortDraft)) sheetEffortDraft = '';
+      effRow.hidden = !levels.length;
+      effPills.innerHTML = levels.length ? effortPillsHtml(levels, sheetEffortDraft, disabled, false) : '';
+      const targetModel = val || (cli === 'codex' ? (current.model || '') : '');
+      const changed = (val && val !== (current.model || '')) || (sheetEffortDraft && sheetEffortDraft !== (current.effort || ''));
+      applyBtn.disabled = disabled || (!targetModel && !sheetEffortDraft) || !changed;
+      applyBtn.textContent = sheetModelBusy ? '切換中…' : '套用切換';
+      if (lockedReason) {
+        statusEl.textContent = lockedReason;
+        statusEl.dataset.tone = '';
+      } else {
+        statusEl.textContent = sheetModelStatus;
+        statusEl.dataset.tone = sheetModelTone;
+      }
+    }
+    async function applySheetModelSwitch() {
+      const current = latestAgents.find(row => agentKey(row) === selectedKey);
+      if (!current || !canHotSwitchModel(current) || sheetModelBusy) return;
+      const cli = sheetAgentCli(current);
+      const model = document.getElementById('sheet-model-input').value.trim();
+      const effort = sheetEffortDraft;
+      if (!model && !effort) return;
+      sheetModelBusy = true;
+      sheetModelStatus = '正在送出切換指令…';
+      sheetModelTone = '';
+      renderSheetModel(current);
+      try {
+        const res = await fetch('/api/switch-model', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            host: current.host || '', pane: current.pane, pid: current.pid, agent: cli,
+            ...(model ? { model } : {}),
+            ...(effort ? { effort } : {}),
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        if (data.model) {
+          current.model = data.model;
+          current.model_label = data.model_label || data.model;
+        }
+        if (typeof data.effort === 'string') current.effort = data.effort;
+        sheetModelDraft = current.model || model;
+        sheetEffortDraft = current.effort || effort;
+        document.getElementById('sheet-model-input').value = sheetModelDraft;
+        sheetModelStatus = `已切換${Array.isArray(data.commands) && data.commands.length ? '：' + data.commands.join(' · ') : ''}`;
+        sheetModelTone = 'ok';
+        const env = document.getElementById('sheet-env');
+        env.innerHTML = sheetEnvHtml(current);
+        replaceCard(selectedKey);
+        setTimeout(() => refresh(), 1000);
+      } catch (err) {
+        sheetModelStatus = `切換失敗：${err.message}`;
+        sheetModelTone = 'error';
+      } finally {
+        sheetModelBusy = false;
+        renderSheetModel(current);
+      }
     }
     const RETRY_PHASES = new Set([
       'idle', 'native_retry', 'quota_wait', 'scheduled', 'sending', 'working', 'paused', 'exhausted', 'blocked', 'available',
@@ -8143,6 +8616,10 @@
       resetSheetSwipe();
       resetComposerDrag();
       selectedKey = '';
+      sheetModelOpen = false;
+      sheetModelBusy = false;
+      sheetModelStatus = '';
+      document.getElementById('sheet-model').hidden = true;
       sheetPreviewKey = '';
       sheetPreviewFull = false;
       sheetPreviewUpdated = 0;
@@ -10365,6 +10842,7 @@
       document.getElementById('sheet-reason').textContent = reason || '';
       const current = latestAgents.find(row => agentKey(row) === agentKey(agent)) || agent;
       renderSheetRetry(current);
+      renderSheetModel(current);
       renderSheetTasks(current);
       renderSheetActivity(current);
       updateSheetLater(current);
@@ -10569,6 +11047,11 @@
       sheetPreviewRevision = 0;
       setRefreshLabel(false);
       sheetPathOpen = false;
+      sheetModelOpen = false;
+      sheetModelBusy = false;
+      sheetModelStatus = '';
+      sheetModelTone = '';
+      document.getElementById('sheet-model').hidden = true;
       sheetEarlierOpen = false;
       sheetTasksDoneOpen = (normalizeTasks(agent?.tasks)?.total || 0) <= 6;
       sheetTasksAllDoneOpen = false;
@@ -11318,12 +11801,70 @@
     });
     if (document.fonts) document.fonts.addEventListener('loadingdone', markClippedPreviews);
     document.getElementById('sheet-env').addEventListener('click', (event) => {
-      const toggle = event.target.closest('[data-toggle-path]');
-      if (!toggle) return;
-      sheetPathOpen = !sheetPathOpen;
-      toggle.setAttribute('aria-expanded', String(sheetPathOpen));
-      document.getElementById('sheet-path').hidden = !sheetPathOpen;
+      const pathToggle = event.target.closest('[data-toggle-path]');
+      if (pathToggle) {
+        sheetPathOpen = !sheetPathOpen;
+        pathToggle.setAttribute('aria-expanded', String(sheetPathOpen));
+        document.getElementById('sheet-path').hidden = !sheetPathOpen;
+        return;
+      }
+      const modelToggle = event.target.closest('[data-toggle-model]');
+      if (!modelToggle) return;
+      const current = latestAgents.find(row => agentKey(row) === selectedKey);
+      if (!current || !canHotSwitchModel(current)) return;
+      sheetModelOpen = !sheetModelOpen;
+      modelToggle.setAttribute('aria-expanded', String(sheetModelOpen));
+      if (sheetModelOpen) {
+        sheetModelDraft = current.model || '';
+        sheetEffortDraft = current.effort || '';
+        sheetModelExpanded = false;
+        sheetModelStatus = '';
+        sheetModelTone = '';
+        document.getElementById('sheet-model-input').value = sheetModelDraft;
+        renderSheetModel(current);
+        const host = current.host || '';
+        if (!catalogEntryFor(host, sheetAgentCli(current))) {
+          loadHostModelCatalog(host).then(() => { if (sheetOpen && sheetModelOpen) renderSheetModel(); });
+        }
+      } else {
+        document.getElementById('sheet-model').hidden = true;
+      }
     });
+    document.getElementById('sheet-model-input').addEventListener('input', () => {
+      sheetModelDraft = document.getElementById('sheet-model-input').value.trim();
+      sheetModelStatus = ''; sheetModelTone = '';
+      renderSheetModel();
+    });
+    document.getElementById('sheet-model-chips').addEventListener('click', (event) => {
+      if (sheetModelBusy) return;
+      const expand = event.target.closest('[data-model-expand]');
+      if (expand) { sheetModelExpanded = expand.dataset.modelExpand === '1'; renderSheetModel(); return; }
+      const pick = event.target.closest('[data-model-pick]');
+      if (!pick || pick.disabled) return;
+      sheetModelDraft = pick.dataset.modelPick;
+      document.getElementById('sheet-model-input').value = sheetModelDraft;
+      sheetModelStatus = ''; sheetModelTone = '';
+      renderSheetModel();
+    });
+    document.getElementById('sheet-model-efforts').addEventListener('click', (event) => {
+      if (sheetModelBusy) return;
+      const pill = event.target.closest('[data-effort-pick]');
+      if (!pill || pill.disabled) return;
+      sheetEffortDraft = pill.dataset.effortPick;
+      sheetModelStatus = ''; sheetModelTone = '';
+      renderSheetModel();
+    });
+    document.getElementById('sheet-model-refresh').addEventListener('click', async () => {
+      const current = latestAgents.find(row => agentKey(row) === selectedKey);
+      if (!current) return;
+      const btn = document.getElementById('sheet-model-refresh');
+      btn.disabled = true; btn.textContent = '偵測中…';
+      try {
+        await loadHostModelCatalog(current.host || '', { force: true });
+        if (sheetOpen && sheetModelOpen) renderSheetModel();
+      } finally { btn.disabled = sheetModelBusy; btn.textContent = '重新偵測'; }
+    });
+    document.getElementById('sheet-model-apply').addEventListener('click', () => applySheetModelSwitch());
     let drag = null;
     function resetDrag() {
       drag = null;

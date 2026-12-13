@@ -40,6 +40,7 @@ import unicodedata
 import zipfile
 import zlib
 import xml.etree.ElementTree as ET
+from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -282,6 +283,7 @@ def migrate_schema(con):
         ('hint_title', "TEXT DEFAULT ''"),
         ('hint_model', "TEXT DEFAULT ''"),
         ('hint_effort', "TEXT DEFAULT ''"),
+        ('hint_model_at', 'REAL DEFAULT 0'),
     ]:
         if column not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
             try:
@@ -850,16 +852,30 @@ def transcript_model(path, agent=''):
 
 def pane_model(con, row):
     """(model id, effort) for a tracked pane's transcript, or the plugin's live hint."""
-    if row.get('agent') == 'opencode':
-        return (row.get('hint_model') or '', row.get('hint_effort') or '')
-    if row.get('agent') == 'agy':
-        t_model, t_effort = transcript_model(resolve_transcript_path(con, row, row), 'agy')
-        h_model = (row.get('hint_model') or '').strip()
-        h_effort = (row.get('hint_effort') or '').strip()
+    agent = row.get('agent') or ''
+    h_model = (row.get('hint_model') or '').strip()
+    h_effort = (row.get('hint_effort') or '').strip()
+    if agent == 'opencode':
+        return (h_model, h_effort)
+    transcript = resolve_transcript_path(con, row, row)
+    t_model, t_effort = transcript_model(transcript, agent)
+    if agent == 'agy':
         model = (h_model if h_model and h_model.lower() != 'auto' else '') or t_model or h_model
         effort = h_effort or t_effort
         return model, effort
-    return transcript_model(resolve_transcript_path(con, row, row), row.get('agent') or '')
+    hint_at = float(row.get('hint_model_at') or 0)
+    if hint_at > 0 and (h_model or h_effort):
+        t_mtime = 0.0
+        if transcript:
+            try:
+                t_mtime = Path(transcript).stat().st_mtime
+            except OSError:
+                t_mtime = 0.0
+        if t_mtime <= hint_at:
+            return (h_model or t_model, h_effort or t_effort)
+        if not t_effort and h_effort:
+            return (t_model, h_effort)
+    return t_model, t_effort
 
 
 TASK_MAX_ITEMS = 32
@@ -2089,7 +2105,7 @@ def record(con, sock, pane, pid, agent, state, reason, needs_review=False, event
         if old and (old['agent'] != agent or clear_source):
             # Source-bound previews, transcripts and hints describe one CLI session;
             # a pane reused by another agent or OpenCode session must not inherit them.
-            con.execute("""UPDATE panes SET hint_title='',hint_model='',hint_effort='',
+            con.execute("""UPDATE panes SET hint_title='',hint_model='',hint_effort='',hint_model_at=0,
                 transcript_path='',reset_path='',preview_users='[]',preview_agent='',preview_revision=0,
                 preview_mtime=0,handoff_response='',handoff_revision=0
                 WHERE socket=? AND pane=? AND pid=?""",
@@ -9363,29 +9379,300 @@ WORK_AGENTS = {
     'grok': ('Grok CLI', ('grok',)),
 }
 _WORK_DISCOVERY = {}
+_WORK_HISTORY_CACHE = {}
+_CLI_HELP_CACHE = {}
 _WORK_LOCK = threading.RLock()
+_PROJECT_MAINT_LOCK = threading.Lock()
+_PROJECT_MAINT_ACTIVE = set()
+_MODEL_REFRESH_LOCK = threading.Lock()
+_MODEL_REFRESH_ACTIVE = set()
+
+PROJECT_OK_TTL = 600.0
+PROJECT_BACKOFF_STEPS = (300.0, 1800.0, 21600.0, 86400.0)
+PROJECT_PRUNE_AGE = 14 * 86400.0
+PROJECT_SYNC_PROBE_BUDGET_S = 0.4
+PROJECT_BG_PROBE_BUDGET_S = 1.5
+
+WORK_MODEL_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z')
+WORK_EFFORT_ORDER = ('off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+WORK_EFFORT_RANK = {level: idx for idx, level in enumerate(WORK_EFFORT_ORDER)}
+WORK_AGENT_DEFAULT_EFFORTS = {
+    'claude': ('low', 'medium', 'high', 'xhigh', 'max'),
+    'codex': ('low', 'medium', 'high', 'xhigh', 'max', 'ultra'),
+    'pi': ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
+    'agy': ('none', 'low', 'medium', 'high', 'xhigh', 'max'),
+    'grok': ('low', 'medium', 'high', 'xhigh'),
+    'opencode': (),
+    'agent': (),
+}
+WORK_HOT_SWITCH_AGENTS = frozenset({'claude', 'codex', 'pi', 'agy'})
+MODEL_CATALOG_TTL = 6 * 3600.0
+_AGY_VARIANT_SUFFIX_RE = re.compile(r'-(none|minimal|low|medium|high|xhigh|max)\Z', re.IGNORECASE)
+_AGY_LABEL_EFFORT_RE = re.compile(r'\s*\((None|Minimal|Low|Medium|High|Extra High|Max)\)\Z', re.IGNORECASE)
+_HOT_SWITCH_ERROR_MARKERS = (
+    'unexpected argument',
+    'unknown thinking level',
+    'invalid model',
+    'is not supported for model',
+    "doesn't include",
+    'no matching models',
+    'is unavailable. use /model',
+    'unknown model',
+)
+_HOT_SWITCH_PICKER_MARKERS = (
+    'enter to select',
+    'escape/ctrl+c to cancel',
+    'esc to cancel',
+)
 
 
-def work_db():
-    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    con = sqlite3.connect(STATE / 'work.sqlite3', timeout=3)
+def _open_work_db(state_dir=None):
+    target_dir = Path(state_dir) if state_dir is not None else STATE
+    target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    con = sqlite3.connect(target_dir / 'work.sqlite3', timeout=3)
     con.row_factory = sqlite3.Row
     con.execute("""CREATE TABLE IF NOT EXISTS projects (
         path TEXT PRIMARY KEY, agent TEXT, last_used REAL, pinned INTEGER DEFAULT 0)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS project_health (
+        path TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'ok',
+        checked_at REAL NOT NULL DEFAULT 0,
+        miss_count INTEGER NOT NULL DEFAULT 0,
+        first_missing_at REAL NOT NULL DEFAULT 0
+    )""")
     con.execute("""CREATE TABLE IF NOT EXISTS requests (
         request_id TEXT PRIMARY KEY, signature TEXT NOT NULL, result TEXT)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS project_agent_prefs (
+        path TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        model TEXT NOT NULL DEFAULT '',
+        effort TEXT NOT NULL DEFAULT '',
+        updated_at REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (path, agent)
+    )""")
+    con.execute("""CREATE TABLE IF NOT EXISTS model_catalog (
+        agent TEXT PRIMARY KEY,
+        signature TEXT NOT NULL DEFAULT '',
+        updated_at REAL NOT NULL DEFAULT 0,
+        payload TEXT NOT NULL
+    )""")
     return con
+
+
+def work_db():
+    return _open_work_db(STATE)
+
+
+def project_mount_prefix(path_str):
+    """Return the removable/network mount root enclosing path_str, or '' for local paths."""
+    parts = Path(path_str).parts
+    if len(parts) >= 4 and parts[0] == '/' and parts[1] in ('Volumes', 'mnt'):
+        return '/' + parts[1] + '/' + parts[2]
+    if len(parts) >= 5 and parts[0] == '/' and parts[1] == 'media':
+        return '/media/' + parts[2] + '/' + parts[3]
+    if len(parts) >= 6 and parts[0] == '/' and parts[1] == 'run' and parts[2] == 'media':
+        return '/run/media/' + parts[3] + '/' + parts[4]
+    return ''
+
+
+def probe_project_access(path_str, mount_cache=None):
+    """Classify a project path as 'ok', 'missing', 'denied', or 'unmounted' with mount short-circuit."""
+    prefix = project_mount_prefix(path_str)
+    if prefix:
+        mounted = mount_cache.get(prefix) if mount_cache is not None else None
+        if mounted is None:
+            try:
+                st = os.stat(prefix)
+                mounted = stat.S_ISDIR(st.st_mode) and os.access(prefix, os.X_OK)
+            except OSError:
+                mounted = False
+            if mount_cache is not None:
+                mount_cache[prefix] = mounted
+        if not mounted:
+            return 'unmounted'
+    try:
+        st = os.stat(path_str)
+    except FileNotFoundError:
+        return 'missing'
+    except NotADirectoryError:
+        return 'missing'
+    except PermissionError:
+        return 'denied'
+    except OSError:
+        return 'unmounted'
+    if not stat.S_ISDIR(st.st_mode):
+        return 'missing'
+    try:
+        return 'ok' if os.access(path_str, os.R_OK | os.X_OK) else 'denied'
+    except OSError:
+        return 'unmounted'
+
+
+def project_next_check_delay(status, miss_count):
+    if status == 'hidden':
+        return None
+    if status == 'ok':
+        return PROJECT_OK_TTL
+    step = min(max(0, int(miss_count or 1) - 1), len(PROJECT_BACKOFF_STEPS) - 1)
+    return PROJECT_BACKOFF_STEPS[step]
+
+
+def _apply_project_probe(con, row, status, now):
+    path = row['path']
+    pinned = bool(row['pinned'])
+    if (row['status'] or 'ok') == 'hidden':
+        return
+    if status == 'ok':
+        con.execute("""INSERT INTO project_health(path, status, checked_at, miss_count, first_missing_at)
+            VALUES(?, 'ok', ?, 0, 0)
+            ON CONFLICT(path) DO UPDATE SET status='ok', checked_at=excluded.checked_at,
+                miss_count=0, first_missing_at=0 WHERE project_health.status != 'hidden'""", (path, now))
+        return
+    miss_count = int(row['miss_count'] or 0) + 1
+    if status == 'unmounted':
+        # A disconnected volume is temporary; never advance permanent prune age.
+        con.execute("""INSERT INTO project_health(path, status, checked_at, miss_count, first_missing_at)
+            VALUES(?, 'unmounted', ?, ?, 0)
+            ON CONFLICT(path) DO UPDATE SET status='unmounted', checked_at=excluded.checked_at,
+                miss_count=excluded.miss_count, first_missing_at=0
+                WHERE project_health.status != 'hidden'""", (path, now, miss_count))
+        return
+    first_missing = float(row['first_missing_at'] or 0) or now
+    if not pinned and (now - first_missing) >= PROJECT_PRUNE_AGE:
+        con.execute('DELETE FROM projects WHERE path=? AND pinned=0', (path,))
+        con.execute('DELETE FROM project_health WHERE path=?', (path,))
+        con.execute('DELETE FROM project_agent_prefs WHERE path=?', (path,))
+        return
+    con.execute("""INSERT INTO project_health(path, status, checked_at, miss_count, first_missing_at)
+        VALUES(?, ?, ?, ?, ?)
+        ON CONFLICT(path) DO UPDATE SET status=excluded.status, checked_at=excluded.checked_at,
+            miss_count=excluded.miss_count, first_missing_at=excluded.first_missing_at
+            WHERE project_health.status != 'hidden'""", (path, status, now, miss_count, first_missing))
+
+
+def reconcile_work_projects(con, *, unchecked_only=False, budget=PROJECT_BG_PROBE_BUDGET_S, now=None):
+    """Time-bounded, mount-short-circuited validation of saved project paths."""
+    now = time.time() if now is None else float(now)
+    rows = list(con.execute("""
+        SELECT p.path, p.pinned,
+               COALESCE(h.status, 'ok') AS status,
+               COALESCE(h.checked_at, 0) AS checked_at,
+               COALESCE(h.miss_count, 0) AS miss_count,
+               COALESCE(h.first_missing_at, 0) AS first_missing_at
+        FROM projects p LEFT JOIN project_health h ON h.path = p.path
+        WHERE COALESCE(h.status, 'ok') != 'hidden'
+        ORDER BY p.pinned DESC, p.last_used DESC
+    """))
+    candidates = []
+    for row in rows:
+        checked_at = float(row['checked_at'] or 0)
+        if unchecked_only:
+            if checked_at == 0:
+                candidates.append(row)
+            continue
+        delay = project_next_check_delay(row['status'] or 'ok', row['miss_count'])
+        if delay is not None and (checked_at == 0 or (now - checked_at) >= delay):
+            candidates.append(row)
+    if not candidates:
+        return 0
+    deadline = time.monotonic() + max(0.05, float(budget))
+    mount_cache = {}
+    checked = 0
+    with con:
+        for row in candidates:
+            if checked > 0 and time.monotonic() >= deadline:
+                break
+            status = probe_project_access(row['path'], mount_cache)
+            _apply_project_probe(con, row, status, now)
+            checked += 1
+    return checked
+
+
+def _has_stale_projects(con, now=None):
+    now = time.time() if now is None else float(now)
+    for row in con.execute("""
+        SELECT COALESCE(h.status, 'ok') AS status,
+               COALESCE(h.checked_at, 0) AS checked_at,
+               COALESCE(h.miss_count, 0) AS miss_count
+        FROM projects p LEFT JOIN project_health h ON h.path = p.path
+        WHERE COALESCE(h.status, 'ok') != 'hidden'
+    """):
+        delay = project_next_check_delay(row['status'] or 'ok', row['miss_count'])
+        checked_at = float(row['checked_at'] or 0)
+        if delay is not None and (checked_at == 0 or (now - checked_at) >= delay):
+            return True
+    return False
+
+
+def _schedule_project_maintenance(state_dir=None):
+    target_dir = Path(state_dir) if state_dir is not None else STATE
+    key = str(target_dir)
+    with _PROJECT_MAINT_LOCK:
+        if key in _PROJECT_MAINT_ACTIVE:
+            return False
+        _PROJECT_MAINT_ACTIVE.add(key)
+
+    def worker():
+        try:
+            if not target_dir.exists():
+                return
+            with closing(_open_work_db(target_dir)) as con:
+                reconcile_work_projects(con, unchecked_only=False, budget=PROJECT_BG_PROBE_BUDGET_S)
+        except (OSError, sqlite3.Error):
+            pass
+        finally:
+            with _PROJECT_MAINT_LOCK:
+                _PROJECT_MAINT_ACTIVE.discard(key)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return True
+
+
+def record_project_access_failure(raw_path):
+    """Demote a saved project immediately when a launch or pin proves it is inaccessible."""
+    if not isinstance(raw_path, str) or not raw_path:
+        return
+    try:
+        candidate = Path(raw_path).expanduser()
+        if not candidate.is_absolute():
+            return
+        resolved = str(candidate.resolve())
+    except (OSError, ValueError):
+        return
+    status = probe_project_access(resolved)
+    if status == 'ok':
+        return
+    now = time.time()
+    try:
+        with closing(work_db()) as con:
+            row = con.execute("""
+                SELECT p.path, p.pinned,
+                       COALESCE(h.status, 'ok') AS status,
+                       COALESCE(h.checked_at, 0) AS checked_at,
+                       COALESCE(h.miss_count, 0) AS miss_count,
+                       COALESCE(h.first_missing_at, 0) AS first_missing_at
+                FROM projects p LEFT JOIN project_health h ON h.path = p.path
+                WHERE p.path=?""", (resolved,)).fetchone()
+            if row and row['status'] != 'hidden':
+                with con:
+                    _apply_project_probe(con, row, status, now)
+    except (OSError, sqlite3.Error):
+        pass
 
 
 def remember_work_projects(rows):
     """Remember actual activity timestamps, never the time a dashboard was polled."""
+    now = time.time()
     records = []
+    health_records = []
     for row in rows:
         agent = command_cli(row.get('agent') or row.get('cli') or '')
         path = row.get('path')
         if (agent in WORK_AGENTS and isinstance(path, str) and Path(path).is_absolute()
                 and row.get('tracked', True)):
-            records.append((str(Path(path).resolve()), agent, float(row.get('updated') or 0)))
+            resolved = str(Path(path).resolve())
+            records.append((resolved, agent, float(row.get('updated') or 0)))
+            health_records.append((resolved, now))
     if not records:
         return
     try:
@@ -9393,6 +9680,10 @@ def remember_work_projects(rows):
             con.executemany("""INSERT INTO projects(path,agent,last_used) VALUES(?,?,?)
                 ON CONFLICT(path) DO UPDATE SET agent=excluded.agent,last_used=excluded.last_used
                 WHERE excluded.last_used > projects.last_used""", records)
+            con.executemany("""INSERT INTO project_health(path, status, checked_at, miss_count, first_missing_at)
+                VALUES(?, 'ok', ?, 0, 0)
+                ON CONFLICT(path) DO UPDATE SET status='ok', checked_at=excluded.checked_at,
+                    miss_count=0, first_missing_at=0 WHERE project_health.status != 'hidden'""", health_records)
     except (OSError, sqlite3.Error) as exc:
         sys.stderr.write(f'work history: {type(exc).__name__}\n')
 
@@ -9412,12 +9703,13 @@ WORK_LAUNCH_FLAGS = {
                 '--ide', '--verbose', '--chrome', '--no-chrome'},
                {'--model': None, '--permission-mode': {'default', 'acceptEdits', 'bypassPermissions',
                                                      'dontAsk', 'plan', 'auto'},
-                '--effort': {'low', 'medium', 'high', 'max'}}),
+                '--effort': {'low', 'medium', 'high', 'xhigh', 'max'}}),
     'agent': ({'--force', '--approve-mcps'}, {'--model': None, '-m': None}),
     'pi': ({'--no-session'}, {'--provider': None, '--model': None,
-                            '--thinking': {'off', 'minimal', 'low', 'medium', 'high', 'xhigh'}}),
+                            '--thinking': {'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'}}),
     'opencode': ({'--print-logs'}, {'--model': None, '-m': None, '--agent': None}),
-    'agy': ({'--dangerously-skip-permissions'}, {'--model': None}),
+    'agy': ({'--dangerously-skip-permissions'},
+            {'--model': None, '--effort': {'none', 'low', 'medium', 'high', 'xhigh', 'max'}}),
     'grok': ({'--always-approve', '--no-alt-screen'}, {'--model': None, '-m': None, '--reasoning-effort': None}),
 }
 
@@ -9541,10 +9833,27 @@ def parse_work_launch(command, aliases=None, home=None):
             'agent': agent, 'label': label, 'command': command_name, 'argv': args, 'env': env}
 
 
+def _work_history_signature(home):
+    sig = []
+    for name in ('.zshrc', '.zprofile', '.zsh_aliases', '.aliases', '.bashrc', '.bash_profile',
+                 '.zsh_history', '.bash_history'):
+        try:
+            st = (home / name).stat()
+            sig.append((name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append((name, 0, 0))
+    return (str(home), tuple(sig))
+
+
 def work_launch_history(home=None):
     home = Path(home or user_home())
+    sig = _work_history_signature(home)
+    with _WORK_LOCK:
+        cached = _WORK_HISTORY_CACHE.get(str(home))
+        if cached and cached[0] == sig:
+            return cached[1]
     aliases = work_launch_aliases(home)
-    presets = {}
+    presets: dict[str, dict[str, Any]] = {}
     for name in ('.zsh_history', '.bash_history'):
         file = home / name
         text = work_history_text(file)
@@ -9633,7 +9942,10 @@ def work_launch_history(home=None):
                     previous['path'] = cwd
             if cwd:
                 previous['project_last_used'][cwd] = max(last_used, previous['project_last_used'].get(cwd, 0))
-    return sorted(presets.values(), key=lambda record: (-record['last_used'], -record['count'], record['label']))[:100]
+    result = sorted(presets.values(), key=lambda record: (-float(record['last_used']), -int(record['count']), str(record['label'])))[:100]
+    with _WORK_LOCK:
+        _WORK_HISTORY_CACHE[str(home)] = (sig, result)
+    return result
 
 
 def public_work_preset(record):
@@ -9745,31 +10057,761 @@ def work_sessions():
     return sorted(sessions, key=lambda session: (-session['attached'], session['name'], session['id']))
 
 
+def _sort_efforts(levels):
+    seen = []
+    for level in levels:
+        cleaned = str(level or '').strip().lower()
+        if cleaned in WORK_EFFORT_RANK and cleaned not in seen:
+            seen.append(cleaned)
+    seen.sort(key=lambda item: WORK_EFFORT_RANK[item])
+    return seen
+
+
+def _binary_signature(executable):
+    if not executable or not os.path.isfile(executable):
+        return ''
+    try:
+        st = os.stat(executable)
+        return f'{executable}:{st.st_mtime_ns}:{st.st_size}'
+    except OSError:
+        return ''
+
+
+def _parse_cli_help_efforts(agent, executable, path_env=''):
+    """Extract supported thinking/effort levels from `<cli> --help`, cached by binary mtime+size."""
+    sig = _binary_signature(executable)
+    if not sig:
+        return ()
+    with _WORK_LOCK:
+        cached = _CLI_HELP_CACHE.get((agent, sig))
+        if cached is not None:
+            return cached
+    flag_map = {'claude': '--effort', 'pi': '--thinking', 'agy': '--effort', 'grok': '--reasoning-effort'}
+    flag = flag_map.get(agent)
+    found = ()
+    if flag:
+        try:
+            env = {**os.environ, **({'PATH': path_env} if path_env else {})}
+            proc = subprocess.run([executable, '--help'], capture_output=True, text=True, timeout=3, env=env)
+            text = (proc.stdout or '') + '\n' + (proc.stderr or '')
+            lines = text.splitlines()
+            for idx, line in enumerate(lines):
+                if flag in line:
+                    snippet = ' '.join(lines[idx:idx + 3]).lower()
+                    levels = [lvl for lvl in WORK_EFFORT_ORDER if re.search(rf'\b{re.escape(lvl)}\b', snippet)]
+                    if len(levels) >= 2:
+                        found = tuple(_sort_efforts(levels))
+                        break
+        except (OSError, subprocess.SubprocessError):
+            pass
+    with _WORK_LOCK:
+        _CLI_HELP_CACHE[(agent, sig)] = found
+    return found
+
+
+def _agy_split_variant(model_id, label=''):
+    """Split an Antigravity model ID like `gemini-4-neon-high` into `(family_id, family_label, effort)`."""
+    raw_id = (model_id or '').strip()
+    raw_label = (label or '').strip()
+    match = _AGY_VARIANT_SUFFIX_RE.search(raw_id)
+    if not match:
+        return raw_id, raw_label or raw_id, ''
+    effort = match.group(1).lower()
+    family_id = raw_id[:match.start()]
+    family_label = _AGY_LABEL_EFFORT_RE.sub('', raw_label).strip() if raw_label else family_id
+    return family_id, family_label or family_id, effort
+
+
+def _codex_local_catalog(home):
+    root = codex_home() if home == Path(user_home()) else home / '.codex'
+    default_model, default_effort = '', ''
+    try:
+        cfg_path = root / 'config.toml'
+        if cfg_path.is_file():
+            cfg = tomllib.loads(cfg_path.read_text(encoding='utf-8'))
+            if isinstance(cfg.get('model'), str):
+                default_model = cfg['model'].strip()
+            if isinstance(cfg.get('model_reasoning_effort'), str):
+                default_effort = cfg['model_reasoning_effort'].strip().lower()
+    except (OSError, ValueError, TypeError):
+        pass
+    models = []
+    try:
+        cache_path = root / 'models_cache.json'
+        if cache_path.is_file():
+            raw = json.loads(cache_path.read_text(encoding='utf-8'))
+            items = raw.get('models', []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            for idx, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                slug = str(item.get('slug') or item.get('id') or '').strip()
+                if not slug or not WORK_MODEL_RE.fullmatch(slug):
+                    continue
+                label = str(item.get('display_name') or item.get('name') or slug).strip()
+                raw_levels = item.get('supported_reasoning_levels') or []
+                efforts = []
+                for entry in raw_levels:
+                    if isinstance(entry, dict) and entry.get('effort'):
+                        efforts.append(str(entry['effort']))
+                    elif isinstance(entry, str):
+                        efforts.append(entry)
+                efforts = _sort_efforts(efforts) or list(WORK_AGENT_DEFAULT_EFFORTS['codex'])
+                models.append({
+                    'id': slug, 'label': label, 'efforts': efforts,
+                    'default_effort': str(item.get('default_reasoning_level') or '').strip().lower(),
+                    'featured': idx < 4 or slug == default_model,
+                    'source': 'local',
+                })
+    except (OSError, ValueError, TypeError):
+        pass
+    if default_model and WORK_MODEL_RE.fullmatch(default_model) and not any(m['id'] == default_model for m in models):
+        models.insert(0, {
+            'id': default_model, 'label': default_model,
+            'efforts': list(WORK_AGENT_DEFAULT_EFFORTS['codex']),
+            'featured': True, 'source': 'local',
+        })
+    return {'default_model': default_model, 'default_effort': default_effort, 'models': models}
+
+
+def _claude_local_catalog(home):
+    default_model, default_effort = '', ''
+    try:
+        settings_path = home / '.claude' / 'settings.json'
+        if settings_path.is_file():
+            data = json.loads(settings_path.read_text(encoding='utf-8'))
+            if isinstance(data, dict):
+                if isinstance(data.get('model'), str):
+                    default_model = data['model'].strip()
+                raw_eff = data.get('effortLevel') or data.get('effort') or ''
+                if isinstance(raw_eff, str):
+                    default_effort = raw_eff.strip().lower()
+    except (OSError, ValueError, TypeError):
+        pass
+    efforts = list(WORK_AGENT_DEFAULT_EFFORTS['claude'])
+    models = [
+        {'id': 'opus', 'label': 'Opus (latest)', 'efforts': efforts, 'featured': True, 'source': 'builtin'},
+        {'id': 'sonnet', 'label': 'Sonnet (latest)', 'efforts': efforts, 'featured': True, 'source': 'builtin'},
+        {'id': 'haiku', 'label': 'Haiku (latest)', 'efforts': efforts, 'featured': True, 'source': 'builtin'},
+    ]
+    if default_model and WORK_MODEL_RE.fullmatch(default_model) and not any(m['id'] == default_model for m in models):
+        models.insert(0, {'id': default_model, 'label': model_label(default_model), 'efforts': efforts,
+                          'featured': True, 'source': 'local'})
+    return {'default_model': default_model, 'default_effort': default_effort, 'models': models}
+
+
+def _pi_local_catalog(home):
+    default_model, default_effort = '', ''
+    default_provider = ''
+    pi_dir = home / '.pi' / 'agent'
+    try:
+        settings_path = pi_dir / 'settings.json'
+        if settings_path.is_file():
+            data = json.loads(settings_path.read_text(encoding='utf-8'))
+            if isinstance(data, dict):
+                default_provider = str(data.get('defaultProvider') or '').strip()
+                raw_model = str(data.get('defaultModel') or '').strip()
+                if raw_model:
+                    default_model = f'{default_provider}/{raw_model}' if (default_provider and '/' not in raw_model) else raw_model
+                default_effort = str(data.get('defaultThinkingLevel') or '').strip().lower()
+    except (OSError, ValueError, TypeError):
+        pass
+    models = []
+    try:
+        models_path = pi_dir / 'models.json'
+        if models_path.is_file():
+            data = json.loads(models_path.read_text(encoding='utf-8'))
+            providers = data.get('providers', {}) if isinstance(data, dict) else {}
+            if isinstance(providers, dict):
+                for provider, pdata in providers.items():
+                    if not isinstance(pdata, dict):
+                        continue
+                    for entry in pdata.get('models') or ():
+                        if not isinstance(entry, dict):
+                            continue
+                        mid = str(entry.get('id') or '').strip()
+                        if not mid:
+                            continue
+                        full_id = f'{provider}/{mid}' if '/' not in mid else mid
+                        if not WORK_MODEL_RE.fullmatch(full_id):
+                            continue
+                        thinking = entry.get('reasoning') is not False
+                        models.append({
+                            'id': full_id, 'label': str(entry.get('name') or full_id).strip(),
+                            'efforts': list(WORK_AGENT_DEFAULT_EFFORTS['pi']) if thinking else [],
+                            'featured': full_id == default_model,
+                            'source': 'local',
+                        })
+    except (OSError, ValueError, TypeError):
+        pass
+    return {'default_model': default_model, 'default_effort': default_effort, 'models': models}
+
+
+def _opencode_local_catalog(home):
+    default_model = ''
+    models = []
+    for path in (home / '.config' / 'opencode' / 'opencode.json', home / '.opencode.json'):
+        try:
+            if not path.is_file():
+                continue
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(data, dict) and isinstance(data.get('model'), str):
+                default_model = data['model'].strip()
+                if WORK_MODEL_RE.fullmatch(default_model):
+                    models.append({'id': default_model, 'label': default_model, 'efforts': [],
+                                   'featured': True, 'source': 'local'})
+                break
+        except (OSError, ValueError, TypeError):
+            pass
+    return {'default_model': default_model, 'default_effort': '', 'models': models}
+
+
+def _introspect_agy_models(executable, path_env=''):
+    env = {**os.environ, **({'PATH': path_env} if path_env else {})}
+    try:
+        proc = subprocess.run([executable, 'models'], capture_output=True, text=True, timeout=8, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    families: dict[str, tuple[str, list[str], dict[str, str], bool]] = {}
+    order: list[str] = []
+    for line in (proc.stdout or '').splitlines():
+        if '\t' not in line:
+            continue
+        raw_id, _, raw_label = line.partition('\t')
+        raw_id = raw_id.strip()
+        raw_label = raw_label.strip()
+        if not raw_id or not WORK_MODEL_RE.fullmatch(raw_id):
+            continue
+        family_id, family_label, effort = _agy_split_variant(raw_id, raw_label)
+        if not WORK_MODEL_RE.fullmatch(family_id):
+            family_id, family_label, effort = raw_id, raw_label or raw_id, ''
+        entry = families.get(family_id)
+        if entry is None:
+            entry = (family_label, [], {}, len(order) < 4)
+            families[family_id] = entry
+            order.append(family_id)
+        _flabel, efforts_list, variants_map, _feat = entry
+        if effort:
+            if effort not in efforts_list:
+                efforts_list.append(effort)
+            variants_map[effort] = raw_id
+        else:
+            variants_map[''] = raw_id
+    result = []
+    for fid in order:
+        flabel, efforts_list, variants_map, feat = families[fid]
+        result.append({
+            'id': fid, 'label': flabel, 'efforts': _sort_efforts(efforts_list),
+            'variants': variants_map, 'featured': feat, 'source': 'cli',
+        })
+    return result
+
+
+def _introspect_pi_models(executable, path_env=''):
+    env = {**os.environ, **({'PATH': path_env} if path_env else {})}
+    try:
+        proc = subprocess.run([executable, '--list-models'], capture_output=True, text=True, timeout=5, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    models = []
+    for line in (proc.stdout or '').splitlines():
+        parts = line.split()
+        if len(parts) < 5 or parts[0].lower() == 'provider':
+            continue
+        provider, mid = parts[0].strip(), parts[1].strip()
+        thinking_col = parts[4].strip().lower()
+        full_id = f'{provider}/{mid}' if '/' not in mid else mid
+        if not WORK_MODEL_RE.fullmatch(full_id):
+            continue
+        models.append({
+            'id': full_id, 'label': mid if provider else full_id, 'provider': provider,
+            'efforts': list(WORK_AGENT_DEFAULT_EFFORTS['pi']) if thinking_col == 'yes' else [],
+            'featured': False, 'source': 'cli',
+        })
+    return models
+
+
+def _introspect_grok_models(executable, path_env=''):
+    env = {**os.environ, **({'PATH': path_env} if path_env else {})}
+    try:
+        proc = subprocess.run([executable, 'models'], capture_output=True, text=True, timeout=5, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    models = []
+    for line in (proc.stdout or '').splitlines():
+        match = re.match(r'^\s*[\*\-]\s+([A-Za-z0-9][A-Za-z0-9._:/+-]*)', line)
+        if not match:
+            continue
+        mid = match.group(1)
+        if mid == 'default' or not WORK_MODEL_RE.fullmatch(mid):
+            continue
+        models.append({
+            'id': mid, 'label': mid, 'efforts': list(WORK_AGENT_DEFAULT_EFFORTS['grok']),
+            'featured': len(models) < 4, 'source': 'cli',
+        })
+    return models
+
+
+def _introspect_agent_cli_models(agent, executable, path_env=''):
+    if not executable or not os.path.isfile(executable):
+        return None
+    efforts = _parse_cli_help_efforts(agent, executable, path_env)
+    models = []
+    if agent == 'agy':
+        models = _introspect_agy_models(executable, path_env)
+    elif agent == 'pi':
+        models = _introspect_pi_models(executable, path_env)
+    elif agent == 'grok':
+        models = _introspect_grok_models(executable, path_env)
+    return {'models': models, 'help_efforts': list(efforts)}
+
+
+def _refresh_cached_cli_catalog(state_dir, discovery, agents=None):
+    now = time.time()
+    path_env = discovery.get('path', '')
+    rows_to_save = []
+    for row in discovery.get('agents') or ():
+        agent = row.get('id')
+        if not row.get('available') or (agents is not None and agent not in agents):
+            continue
+        executable = row.get('executable') or ''
+        sig = _binary_signature(executable)
+        if not sig:
+            continue
+        data = _introspect_agent_cli_models(agent, executable, path_env)
+        if data is not None:
+            rows_to_save.append((agent, sig, now, json.dumps(data, ensure_ascii=False)))
+    if not rows_to_save or not Path(state_dir).exists():
+        return
+    try:
+        with closing(_open_work_db(state_dir)) as con, con:
+            con.executemany("""INSERT INTO model_catalog(agent, signature, updated_at, payload)
+                VALUES(?,?,?,?) ON CONFLICT(agent) DO UPDATE SET
+                signature=excluded.signature, updated_at=excluded.updated_at, payload=excluded.payload""",
+                            rows_to_save)
+    except (OSError, sqlite3.Error):
+        pass
+
+
+def _schedule_model_catalog_refresh(discovery, agents, state_dir=None):
+    target_dir = Path(state_dir) if state_dir is not None else STATE
+    key = str(target_dir)
+    with _MODEL_REFRESH_LOCK:
+        if key in _MODEL_REFRESH_ACTIVE:
+            return False
+        _MODEL_REFRESH_ACTIVE.add(key)
+
+    def worker():
+        try:
+            _refresh_cached_cli_catalog(target_dir, discovery, set(agents))
+        except Exception:
+            pass
+        finally:
+            with _MODEL_REFRESH_LOCK:
+                _MODEL_REFRESH_ACTIVE.discard(key)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return True
+
+
+def extract_launch_model_effort(agent, argv):
+    """Extract (model, effort) from a validated launch argv list."""
+    model, effort = '', ''
+    provider = ''
+    idx = 0
+    while idx < len(argv):
+        flag, equal, value = argv[idx].partition('=')
+        if flag in ('--model', '-m', '--provider', '--effort', '--thinking', '--reasoning-effort', '-c', '--config'):
+            if not equal:
+                idx += 1
+                if idx >= len(argv):
+                    break
+                value = argv[idx]
+            if flag in ('--model', '-m'):
+                model = value
+            elif flag == '--provider':
+                provider = value
+            elif flag in ('--effort', '--thinking', '--reasoning-effort'):
+                effort = value.lower()
+            elif flag in ('-c', '--config') and value.startswith('model_reasoning_effort='):
+                effort = value.partition('=')[2].strip().strip('"\'').lower()
+        idx += 1
+    if agent == 'pi' and provider and model and '/' not in model:
+        model = f'{provider}/{model}'
+    return model, effort
+
+
+def _recent_models_evidence(con, history, observed_agents=()):
+    """Collect recently used (model, effort) pairs per agent ordered newest-first."""
+    by_agent = {}
+
+    def record(agent, model, effort='', stamp=0.0):
+        if agent not in WORK_AGENTS:
+            return
+        model = (model or '').strip()
+        effort = (effort or '').strip().lower()
+        if not model or not WORK_MODEL_RE.fullmatch(model):
+            return
+        if agent == 'agy':
+            fid, _, var_eff = _agy_split_variant(model)
+            model = fid or model
+            effort = effort or var_eff
+        items = by_agent.setdefault(agent, {})
+        prev = items.get(model)
+        if prev is None or stamp >= prev[0]:
+            items[model] = (stamp, effort)
+
+    try:
+        for row in con.execute('SELECT agent, model, effort, updated_at FROM project_agent_prefs ORDER BY updated_at DESC LIMIT 200'):
+            record(row['agent'], row['model'], row['effort'], float(row['updated_at'] or 0) + 1e12)
+    except sqlite3.Error:
+        pass
+    for item in observed_agents or ():
+        agent = command_cli(item.get('agent') or item.get('cli') or '')
+        record(agent, item.get('model') or '', item.get('effort') or '', float(item.get('updated') or 0) + 5e11)
+    for preset in history or ():
+        m, e = extract_launch_model_effort(preset.get('agent') or '', preset.get('argv') or ())
+        record(preset.get('agent') or '', m, e, float(preset.get('last_used') or 0))
+    return {
+        agent: [m for m, _ in sorted(entries.items(), key=lambda pair: -pair[1][0])]
+        for agent, entries in by_agent.items()
+    }
+
+
+def _select_featured_models(agent, models, default_model=''):
+    """Ensure 3-4 flagship/representative models are marked featured for the compact default list."""
+    featured = [m for m in models if m.get('featured')]
+    if len(featured) >= 3 or len(models) <= 4:
+        for m in models[:4]:
+            if len(featured) < 4 and not m.get('featured'):
+                m['featured'] = True
+                featured.append(m)
+        return
+    if default_model:
+        for m in models:
+            if m['id'] == default_model and not m.get('featured'):
+                m['featured'] = True
+                featured.append(m)
+                break
+    # Pick flagship families first (opus/sonnet/neon/carbon/gpt-6/gpt-5) so lists like Pi stay focused.
+    priority_tokens = ('opus', 'sonnet', 'neon', 'carbon', 'gpt-6', 'gpt-5', 'gemini-4', 'deepseek-v4')
+    for token in priority_tokens:
+        for m in models:
+            if len(featured) >= 4:
+                return
+            if not m.get('featured') and token in m['id'].lower():
+                m['featured'] = True
+                featured.append(m)
+    for m in models:
+        if len(featured) >= 4:
+            return
+        if not m.get('featured'):
+            m['featured'] = True
+            featured.append(m)
+
+
+def work_model_catalog(discovery, history=(), observed_agents=(), force_refresh=False):
+    """Build per-agent model & thinking catalog from local files, cached CLI introspection, and recent evidence."""
+    home = Path(user_home())
+    now = time.time()
+    available_agents = [row for row in (discovery.get('agents') or ()) if row.get('available')]
+    if force_refresh and available_agents:
+        _refresh_cached_cli_catalog(STATE, discovery, {row['id'] for row in available_agents})
+
+    cached_rows = {}
+    stale_agents = []
+    with closing(work_db()) as con:
+        for row in con.execute('SELECT agent, signature, updated_at, payload FROM model_catalog'):
+            try:
+                cached_rows[row['agent']] = (row['signature'], float(row['updated_at'] or 0), json.loads(row['payload']))
+            except (ValueError, TypeError):
+                pass
+        recent_by_agent = _recent_models_evidence(con, history, observed_agents)
+
+    local_builders = {
+        'codex': _codex_local_catalog,
+        'claude': _claude_local_catalog,
+        'pi': _pi_local_catalog,
+        'opencode': _opencode_local_catalog,
+    }
+    catalog = {}
+    for row in available_agents:
+        agent = row['id']
+        executable = row.get('executable') or ''
+        sig = _binary_signature(executable)
+        cached = cached_rows.get(agent)
+        cli_data = {}
+        updated_at = 0.0
+        if cached:
+            cached_sig, cached_at, payload = cached
+            cli_data = payload if isinstance(payload, dict) else {}
+            updated_at = cached_at
+            if sig and (cached_sig != sig or (now - cached_at) > MODEL_CATALOG_TTL):
+                stale_agents.append(agent)
+        elif sig and agent in ('agy', 'pi', 'grok', 'claude'):
+            stale_agents.append(agent)
+
+        local: dict[str, Any] = local_builders[agent](home) if agent in local_builders else {'default_model': '', 'default_effort': '', 'models': []}
+        default_model = local.get('default_model') or ''
+        default_effort = local.get('default_effort') or ''
+        help_efforts = _sort_efforts(cli_data.get('help_efforts') or ())
+        agent_efforts = help_efforts or list(WORK_AGENT_DEFAULT_EFFORTS.get(agent, ()))
+
+        merged: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+
+        def add_model(entry: dict[str, Any]):
+            mid = str(entry['id'])
+            if agent == 'agy':
+                fid, flabel, eff = _agy_split_variant(mid, str(entry.get('label') or ''))
+                if eff and fid and WORK_MODEL_RE.fullmatch(fid):
+                    existing: dict[str, Any] | None = merged.get(fid)
+                    if existing is None:
+                        existing = {'id': fid, 'label': flabel, 'efforts': [], 'variants': {},
+                                    'featured': bool(entry.get('featured')), 'recent': bool(entry.get('recent')),
+                                    'source': entry.get('source', 'observed')}
+                        merged[fid] = existing
+                        order.append(fid)
+                    eff_list = list(existing['efforts'])
+                    if eff not in eff_list:
+                        existing['efforts'] = _sort_efforts([*eff_list, eff])
+                    variants = dict(existing.get('variants') or {})
+                    variants[eff] = mid
+                    existing['variants'] = variants
+                    existing['featured'] = existing['featured'] or bool(entry.get('featured'))
+                    existing['recent'] = existing['recent'] or bool(entry.get('recent'))
+                    return
+            existing = merged.get(mid)
+            if existing is None:
+                merged[mid] = {
+                    'id': mid,
+                    'label': entry.get('label') or model_label(mid) or mid,
+                    'efforts': list(entry['efforts']) if 'efforts' in entry else list(agent_efforts),
+                    'featured': bool(entry.get('featured')),
+                    'recent': bool(entry.get('recent')),
+                    'source': entry.get('source', 'local'),
+                    **({'variants': dict(entry['variants'])} if entry.get('variants') else {}),
+                }
+                order.append(mid)
+            else:
+                if entry.get('efforts'):
+                    existing['efforts'] = _sort_efforts([*existing['efforts'], *entry['efforts']])
+                if entry.get('variants'):
+                    variants = dict(existing.get('variants') or {})
+                    variants.update(entry['variants'])
+                    existing['variants'] = variants
+                existing['featured'] = existing['featured'] or bool(entry.get('featured'))
+                existing['recent'] = existing['recent'] or bool(entry.get('recent'))
+
+        for item in local.get('models') or ():
+            add_model(item)
+        for item in cli_data.get('models') or ():
+            add_model(item)
+        recent_ids = recent_by_agent.get(agent, [])[:5]
+        for rank, rid in enumerate(recent_ids):
+            add_model({'id': rid, 'label': model_label(rid) or rid, 'efforts': list(agent_efforts),
+                       'recent': rank < 3, 'featured': False, 'source': 'recent'})
+            if rid in merged and rank < 3:
+                merged[rid]['recent'] = True
+
+        models = [merged[mid] for mid in order]
+        _select_featured_models(agent, models, default_model)
+        # Keep agent-level effort_levels as the union of model efforts and agent defaults.
+        union_efforts = _sort_efforts([*agent_efforts, *(e for m in models for e in m.get('efforts') or ())])
+        catalog[agent] = {
+            'agent': agent,
+            'default_model': default_model,
+            'default_effort': default_effort,
+            'effort_levels': union_efforts,
+            'hot_switch': agent in WORK_HOT_SWITCH_AGENTS,
+            'hot_switch_effort': agent in WORK_HOT_SWITCH_AGENTS and bool(union_efforts),
+            'updated_at': updated_at,
+            'models': models,
+        }
+
+    if stale_agents and not force_refresh:
+        _schedule_model_catalog_refresh(discovery, stale_agents, STATE)
+    return catalog
+
+
+def validate_work_model_effort(model, effort):
+    model = '' if model is None else str(model).strip()
+    effort = '' if effort is None else str(effort).strip().lower()
+    if model and not WORK_MODEL_RE.fullmatch(model):
+        raise ValueError('Enter a valid model identifier')
+    if effort and effort not in WORK_EFFORT_RANK:
+        raise ValueError('Choose a supported thinking/effort level')
+    return model, effort
+
+
+def _resolve_agy_model_arg(model, effort, catalog_entry):
+    """Map an Antigravity family ID + effort to its concrete CLI variant ID when known."""
+    if not model or not isinstance(catalog_entry, dict):
+        return model, effort
+    entry = next((m for m in catalog_entry.get('models') or () if m.get('id') == model), None)
+    variants = entry.get('variants') if isinstance(entry, dict) else None
+    if not isinstance(variants, dict) or not variants:
+        return model, effort
+    if effort and effort in variants:
+        return variants[effort], ''
+    for preferred in ('medium', 'high', 'low', ''):
+        if preferred in variants:
+            return variants[preferred], effort
+    return next(iter(variants.values())), effort
+
+
+def merge_work_launch_args(agent, base_args, model='', effort='', catalog_entry=None):
+    """Merge explicit Web model/effort overrides on top of base launch argv without duplicate flags."""
+    args = list(base_args or ())
+    strip_flags = set()
+    if model:
+        strip_flags.update(('--model', '-m'))
+        if agent == 'pi' and '/' in model:
+            strip_flags.add('--provider')
+    if effort:
+        strip_flags.update(('--effort', '--thinking', '--reasoning-effort'))
+
+    filtered = []
+    idx = 0
+    while idx < len(args):
+        token = args[idx]
+        flag, equal, value = token.partition('=')
+        if flag in strip_flags:
+            idx += 1 if equal else 2
+            continue
+        if effort and agent == 'codex' and flag in ('-c', '--config'):
+            cfg_val = value if equal else (args[idx + 1] if idx + 1 < len(args) else '')
+            if cfg_val.startswith('model_reasoning_effort='):
+                idx += 1 if equal else 2
+                continue
+        filtered.append(token)
+        idx += 1
+
+    eff_to_pass = effort
+    model_to_pass = model
+    if agent == 'agy' and model_to_pass:
+        model_to_pass, eff_to_pass = _resolve_agy_model_arg(model_to_pass, eff_to_pass, catalog_entry)
+
+    if model_to_pass:
+        if agent in ('codex', 'grok', 'opencode'):
+            filtered.extend(['-m', model_to_pass])
+        else:
+            filtered.extend(['--model', model_to_pass])
+
+    if eff_to_pass:
+        if agent == 'claude':
+            filtered.extend(['--effort', eff_to_pass])
+        elif agent == 'codex':
+            filtered.extend(['-c', f'model_reasoning_effort={eff_to_pass}'])
+        elif agent == 'pi':
+            filtered.extend(['--thinking', eff_to_pass])
+        elif agent == 'agy':
+            filtered.extend(['--effort', eff_to_pass])
+        elif agent == 'grok':
+            filtered.extend(['--reasoning-effort', eff_to_pass])
+    return filtered
+
+
+def save_project_agent_pref(con, path, agent, model='', effort='', now=None):
+    if not path or agent not in WORK_AGENTS:
+        return
+    now = time.time() if now is None else float(now)
+    con.execute("""INSERT INTO project_agent_prefs(path, agent, model, effort, updated_at)
+        VALUES(?,?,?,?,?) ON CONFLICT(path, agent) DO UPDATE SET
+        model=excluded.model, effort=excluded.effort, updated_at=excluded.updated_at""",
+                (path, agent, model, effort, now))
+
+
+def load_project_agent_prefs(con):
+    prefs = {}
+    for row in con.execute('SELECT path, agent, model, effort FROM project_agent_prefs ORDER BY updated_at DESC'):
+        if row['model'] or row['effort']:
+            prefs.setdefault(row['path'], {})[row['agent']] = {'model': row['model'], 'effort': row['effort']}
+    return prefs
+
+
+def work_models(host='', fleet_only=False, force_refresh=False):
+    local = local_host_name()
+    if host and host != local:
+        return work_peer_request(host, '/api/work-models' + ('?refresh=1' if force_refresh else ''))
+    if fleet_only:
+        return 400, {'ok': False, 'error': 'Source host required'}
+    discovery = work_discovery(refresh=force_refresh)
+    history = [record for record in work_launch_history() if work_preset_executable(record, discovery)]
+    observed_agents = []
+    try:
+        with closing(db()) as con:
+            observed_agents = agents_payload(con).get('agents', [])
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass
+    catalog = work_model_catalog(discovery, history, observed_agents, force_refresh=force_refresh)
+    return 200, {'ok': True, 'host': local, 'catalog': catalog}
+
+
 def work_options(host='', fleet_only=False):
     local = local_host_name()
     if host and host != local:
         return work_peer_request(host, '/api/work-options')
     if fleet_only:
         return 400, {'ok': False, 'error': 'Source host required'}
+    observed_agents = []
     try:
         with closing(db()) as con:
             observed = agents_payload(con)
-        remember_work_projects(observed.get('agents', []))
+            observed_agents = observed.get('agents', [])
+        remember_work_projects(observed_agents)
     except (OSError, RuntimeError, subprocess.SubprocessError):
         pass  # Recently saved projects remain usable even when tmux has no server yet.
     discovery = work_discovery()
     history = [record for record in work_launch_history() if work_preset_executable(record, discovery)]
+    now = time.time()
     with closing(work_db()) as con:
-        projects = [{**dict(row), 'pinned': bool(row['pinned'])} for row in con.execute(
-            'SELECT * FROM projects ORDER BY pinned DESC,last_used DESC LIMIT 100')]
+        # First-time check for newly migrated rows (checked_at=0) stays tightly time-bounded.
+        reconcile_work_projects(con, unchecked_only=True, budget=PROJECT_SYNC_PROBE_BUDGET_S, now=now)
+        all_known = {
+            row['path']: row['status']
+            for row in con.execute("""
+                SELECT p.path, COALESCE(h.status, 'ok') AS status
+                FROM projects p LEFT JOIN project_health h ON h.path = p.path
+            """)
+        }
+        # Persist brand-new shell-history paths once so dead history paths are never re-statted every open.
+        mount_cache = {}
+        new_proj_rows = []
+        new_health_rows = []
+        for record in history:
+            for path, last_used in record['project_last_used'].items():
+                if path not in all_known:
+                    status = probe_project_access(path, mount_cache)
+                    all_known[path] = status
+                    miss = 0 if status == 'ok' else 1
+                    first_miss = now if status in ('missing', 'denied') else 0.0
+                    new_proj_rows.append((path, record['agent'], last_used))
+                    new_health_rows.append((path, status, now, miss, first_miss))
+        if new_proj_rows:
+            with con:
+                con.executemany('INSERT OR IGNORE INTO projects(path, agent, last_used, pinned) VALUES(?,?,?,0)',
+                                new_proj_rows)
+                con.executemany("""INSERT OR IGNORE INTO project_health(path, status, checked_at, miss_count, first_missing_at)
+                    VALUES(?,?,?,?,?)""", new_health_rows)
+        # Only expose accessible projects (status='ok'); inaccessible pinned & unpinned paths stay hidden.
+        projects = [
+            {'path': row['path'], 'agent': row['agent'], 'last_used': row['last_used'], 'pinned': bool(row['pinned'])}
+            for row in con.execute("""
+                SELECT p.path, p.agent, p.last_used, p.pinned
+                FROM projects p LEFT JOIN project_health h ON h.path = p.path
+                WHERE COALESCE(h.status, 'ok') = 'ok'
+                ORDER BY p.pinned DESC, p.last_used DESC LIMIT 100
+            """)
+        ]
         launches = list(con.execute('SELECT result FROM requests WHERE result IS NOT NULL ORDER BY rowid DESC LIMIT 1000'))
-    existing_paths = {project['path'] for project in projects}
-    for record in history:
-        for path, last_used in record['project_last_used'].items():
-            if path not in existing_paths and Path(path).is_dir():
-                projects.append({'path': path, 'agent': record['agent'], 'last_used': last_used,
-                                 'pinned': False, 'launch_preset': record['id']})
-                existing_paths.add(path)
+        project_prefs = load_project_agent_prefs(con)
+        needs_bg = _has_stale_projects(con, now=now)
+    if needs_bg:
+        _schedule_project_maintenance(STATE)
     for project in projects:
         matching = [record for record in history if record['agent'] == project['agent']
                     and project['path'] in record['project_last_used']]
@@ -9806,11 +10848,16 @@ def work_options(host='', fleet_only=False):
                     if row['agent'] in available), fallback)
     sessions = work_sessions()
     default_preset = next((record['id'] for record in history if record['agent'] == default), '')
+    visible_paths = {project['path'] for project in projects}
+    visible_prefs = {path: prefs for path, prefs in project_prefs.items() if path in visible_paths}
+    catalog = work_model_catalog(discovery, history, observed_agents)
     return 200, {'ok': True, 'host': local, 'projects': projects, 'agents': agents,
                  'default_agent': default, 'sessions': sessions,
                  'launch_presets': [public_work_preset(record) for record in history],
                  'default_launch_preset': default_preset,
-                 'default_session': sessions[0]['id'] if sessions else ''}
+                 'default_session': sessions[0]['id'] if sessions else '',
+                 'model_catalog': catalog,
+                 'project_prefs': visible_prefs}
 
 
 def work_usage(host='', fleet_only=False, providers=None, force_refresh=False):
@@ -9843,10 +10890,16 @@ def dispatch_work_pin(payload):
     try:
         path = work_path(payload.get('path'))
     except ValueError as exc:
+        record_project_access_failure(payload.get('path'))
         return 400, {'ok': False, 'error': str(exc)}
+    now = time.time()
     with closing(work_db()) as con, con:
         con.execute("""INSERT INTO projects(path,agent,last_used,pinned) VALUES(?,'',0,?)
             ON CONFLICT(path) DO UPDATE SET pinned=excluded.pinned""", (path, int(payload['pinned'])))
+        con.execute("""INSERT INTO project_health(path, status, checked_at, miss_count, first_missing_at)
+            VALUES(?, 'ok', ?, 0, 0)
+            ON CONFLICT(path) DO UPDATE SET status='ok', checked_at=excluded.checked_at,
+                miss_count=0, first_missing_at=0""", (path, now))
     return 200, {'ok': True, 'host': local_host_name(), 'path': path, 'pinned': payload['pinned']}
 
 
@@ -9902,7 +10955,17 @@ def dispatch_work_start(payload):
     preset_id = payload.get('launch_preset') or ''
     if not isinstance(preset_id, str) or (preset_id and not re.fullmatch(r'history-[0-9a-f]{24}', preset_id)):
         return 400, {'ok': False, 'error': 'Choose a launch command from this host’s history'}
-    signature = json.dumps([path, agent, session_id] + ([preset_id] if preset_id else []))
+    has_model_pref = 'model' in payload or 'effort' in payload
+    try:
+        model, effort = validate_work_model_effort(payload.get('model'), payload.get('effort'))
+    except ValueError as exc:
+        return 400, {'ok': False, 'error': str(exc)}
+    sig_parts = [path, agent, session_id]
+    if preset_id:
+        sig_parts.append(preset_id)
+    if model or effort:
+        sig_parts.append({'model': model, 'effort': effort})
+    signature = json.dumps(sig_parts)
     window = 'work-' + hashlib.sha256(request_id.encode()).hexdigest()[:20]
     # Serialize creation across threads and processes. Persist the identity before tmux
     # so a timeout/restart can recover the existing session instead of creating another.
@@ -9920,6 +10983,7 @@ def dispatch_work_start(payload):
             work_path(path)
         except ValueError as exc:
             con.rollback()
+            record_project_access_failure(path)
             return 400, {'ok': False, 'error': str(exc)}
         # Make request identity durable before a process can disappear after tmux creates it.
         con.commit()
@@ -9939,8 +11003,16 @@ def dispatch_work_start(payload):
             if not preset or preset['agent'] != agent or not (executable := work_preset_executable(preset, discovery)):
                 con.rollback()
                 return 409, {'ok': False, 'error': 'The historical launch command is no longer available; choose another command'}
-            launch_args = preset['argv']
+            launch_args = list(preset['argv'])
             launch_env = [key + '=' + value for key, value in sorted(preset['env'].items())]
+        if model or effort:
+            catalog_entry = None
+            if agent == 'agy':
+                try:
+                    catalog_entry = work_model_catalog(discovery).get(agent)
+                except Exception:
+                    catalog_entry = None
+            launch_args = merge_work_launch_args(agent, launch_args, model=model, effort=effort, catalog_entry=catalog_entry)
         session = next((row for row in work_sessions() if row['id'] == session_id), None)
         if not session:
             con.rollback()
@@ -9969,16 +11041,180 @@ def dispatch_work_start(payload):
         if created:
             # A never-opened folder makes the agent stop at a trust prompt nobody is watching.
             threading.Thread(target=accept_trust_prompt, args=(sock, pane), daemon=True).start()
+        now = time.time()
         result = {'ok': True, 'host': local_host_name(), 'path': path, 'agent': agent,
                   'session': session['name'], 'session_id': session_id, 'window': window,
                   'window_id': window_id, 'pane': pane, 'pid': pid, 'request_id': request_id}
         if preset_id:
             result['launch_preset'] = preset_id
+        if model:
+            result['model'] = model
+        if effort:
+            result['effort'] = effort
         con.execute('UPDATE requests SET result=? WHERE request_id=?', (json.dumps(result), request_id))
         con.execute("""INSERT INTO projects(path,agent,last_used) VALUES(?,?,?)
-            ON CONFLICT(path) DO UPDATE SET agent=excluded.agent,last_used=excluded.last_used""", (path, agent, time.time()))
+            ON CONFLICT(path) DO UPDATE SET agent=excluded.agent,last_used=excluded.last_used""", (path, agent, now))
+        con.execute("""INSERT INTO project_health(path, status, checked_at, miss_count, first_missing_at)
+            VALUES(?, 'ok', ?, 0, 0)
+            ON CONFLICT(path) DO UPDATE SET status='ok', checked_at=excluded.checked_at,
+                miss_count=0, first_missing_at=0""", (path, now))
+        if has_model_pref:
+            save_project_agent_pref(con, path, agent, model=model, effort=effort, now=now)
         con.commit()
         return 200, result
+
+
+def build_hot_switch_commands(agent, model='', effort='', current_model='', catalog_entry=None):
+    """Build in-session slash commands for hot-switching model/effort on a running CLI pane."""
+    agent = command_cli(agent or '')
+    if agent not in WORK_HOT_SWITCH_AGENTS:
+        return [], '', '', '此 Agent 尚未支援執行中熱切換，請於開新工作時指定'
+    if not model and not effort:
+        return [], '', '', '請選擇要切換的模型或思考強度'
+    commands = []
+    resolved_model = model or current_model or ''
+    resolved_effort = effort
+    if agent == 'claude':
+        if model:
+            commands.append(f'/model {model}')
+        if effort:
+            commands.append(f'/effort {effort}')
+    elif agent == 'pi':
+        if model:
+            commands.append(f'/model {model}')
+        if effort:
+            commands.append(f'/thinking {effort}')
+    elif agent == 'agy':
+        eff_cmd = effort
+        if model:
+            target, eff_cmd = _resolve_agy_model_arg(model, effort, catalog_entry)
+            commands.append(f'/model {target}')
+            resolved_model = model
+        if eff_cmd:
+            commands.append(f'/effort {eff_cmd}')
+    elif agent == 'codex':
+        target = model or current_model
+        if not target:
+            return [], '', '', 'Codex 調整思考強度時需要同時指定模型'
+        resolved_model = target
+        if effort:
+            commands.append(f'/model {target} --reasoning={effort}')
+        else:
+            commands.append(f'/model {target}')
+    return commands, resolved_model, resolved_effort, ''
+
+
+def _hot_switch_screen_issue(screen):
+    """Detect CLI error messages or an accidental interactive selector after sending /model."""
+    tail = '\n'.join((screen or '').splitlines()[-14:]).lower()
+    for marker in _HOT_SWITCH_ERROR_MARKERS:
+        if marker in tail:
+            for line in reversed((screen or '').splitlines()[-14:]):
+                if marker in line.lower():
+                    return 'error', clean(line.strip(), 160)
+            return 'error', marker
+    for marker in _HOT_SWITCH_PICKER_MARKERS:
+        if marker in tail:
+            return 'picker', 'CLI 開啟了互動選單，已自動取消；請確認模型 ID 是否正確'
+    return '', ''
+
+
+def dispatch_switch_model(payload):
+    """Hot-switch an idle pane's model and/or thinking level via native CLI slash commands."""
+    if not isinstance(payload, dict):
+        return 400, {'ok': False, 'error': 'invalid json'}
+    pane = clean(payload.get('pane') or '')
+    pid = clean(str(payload.get('pid') or ''))
+    host = clean(payload.get('host') or '')
+    if not pane or not pid:
+        return 400, {'ok': False, 'error': 'pane and pid are required'}
+    try:
+        model, effort = validate_work_model_effort(payload.get('model'), payload.get('effort'))
+    except ValueError as exc:
+        return 400, {'ok': False, 'error': str(exc)}
+    if not model and not effort:
+        return 400, {'ok': False, 'error': 'model or effort is required'}
+    local = local_host_name()
+    if host and host != local and not payload.get('_local_only'):
+        forwarded = {k: v for k, v in payload.items() if k != 'host'}
+        forwarded['_local_only'] = True
+        return work_peer_request(host, '/api/switch-model', forwarded)
+
+    sock = resolve_socket()
+    live = live_pane_meta(pane, pid, sock)
+    if not live:
+        return 409, {'ok': False, 'error': 'pane not found or pid mismatch'}
+    with closing(db()) as con:
+        row = con.execute('SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, str(pid))).fetchone()
+        row_dict = dict(row) if row else {}
+        current_model, current_effort = pane_model(con, row_dict) if row_dict else ('', '')
+    state = row_dict.get('state') or ''
+    if state == 'RUNNING':
+        return 409, {'ok': False, 'error': 'Agent 正在執行中，請等本回合結束後再切換'}
+    if state == 'WAIT':
+        return 409, {'ok': False, 'error': 'Agent 正在等待確認或回答問題，請先回應後再切換'}
+    agent = command_cli(row_dict.get('agent') or payload.get('agent') or live.get('command') or '')
+    catalog_entry = None
+    if agent == 'agy':
+        try:
+            catalog_entry = work_model_catalog(work_discovery()).get('agy')
+        except Exception:
+            catalog_entry = None
+    commands, resolved_model, resolved_effort, err = build_hot_switch_commands(
+        agent, model=model, effort=effort, current_model=current_model, catalog_entry=catalog_entry,
+    )
+    if err:
+        return 400, {'ok': False, 'error': err}
+
+    with PANE_INPUT_LOCK, retry_input_lock(pane, pid) as acquired:
+        if not acquired:
+            return 409, {'ok': False, 'error': 'input is being sent; try again shortly'}
+        with closing(db()) as con:
+            pause_err = pause_retry_for_manual_input(con, pane, pid)
+        if pause_err:
+            return 409, {'ok': False, 'error': pause_err}
+        before_screen = str(tmux('capture-pane', '-p', '-J', '-t', pane, check=False, sock=sock) or '')
+        for idx, cmd in enumerate(commands):
+            if idx > 0:
+                time.sleep(0.6)
+            send_err = send_to_pane(pane, pid, cmd, submit=True, sock=sock)
+            if send_err:
+                return 409, {'ok': False, 'error': send_err}
+        time.sleep(0.8)
+        after_screen = str(tmux('capture-pane', '-p', '-J', '-t', pane, check=False, sock=sock) or '')
+        if after_screen != before_screen:
+            kind, detail = _hot_switch_screen_issue(after_screen)
+            if kind == 'picker':
+                tmux('send-keys', '-t', pane, 'Escape', check=False, sock=sock)
+                return 409, {'ok': False, 'error': detail, 'commands': commands}
+            if kind == 'error':
+                return 409, {'ok': False, 'error': detail, 'commands': commands}
+
+    now = time.time()
+    final_model = resolved_model or current_model
+    final_effort = resolved_effort or ('' if model and not effort and agent == 'agy' else current_effort)
+    try:
+        with closing(db()) as con, con:
+            if row_dict:
+                con.execute(
+                    'UPDATE panes SET hint_model=?, hint_effort=?, hint_model_at=? WHERE socket=? AND pane=? AND pid=?',
+                    (clean(final_model, 120), clean(final_effort, 60), now, sock, pane, str(pid)),
+                )
+    except sqlite3.Error:
+        pass
+    pane_cwd = live.get('path') or ''
+    if pane_cwd and Path(pane_cwd).is_absolute():
+        try:
+            resolved_path = str(Path(pane_cwd).resolve())
+            with closing(work_db()) as con, con:
+                save_project_agent_pref(con, resolved_path, agent, model=final_model, effort=final_effort, now=now)
+        except (OSError, sqlite3.Error):
+            pass
+    return 200, {
+        'ok': True, 'host': local, 'pane': pane, 'pid': pid, 'agent': agent,
+        'model': final_model, 'model_label': model_label(final_model),
+        'effort': final_effort, 'commands': commands,
+    }
 
 def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=None, snapshots=None):
     index = web_index_path()
@@ -9993,6 +11229,7 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
         '/api/kill': dispatch_kill, '/api/send': dispatch_send, '/api/upload': dispatch_upload,
         '/api/upload/probe': dispatch_upload_probe,
         '/api/retry': dispatch_retry,
+        '/api/switch-model': dispatch_switch_model,
         '/api/preview': dispatch_preview, '/api/message': dispatch_message, '/api/ack': dispatch_ack,
         '/api/answer': dispatch_answer,
         '/api/work/start': dispatch_work_start, '/api/work/pin': dispatch_work_pin,
@@ -10113,11 +11350,17 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                     code, body = 500, {'ok': False, 'error': 'failed to load quick replies'}
                 self._send(code, json.dumps(body, ensure_ascii=False), 'application/json; charset=utf-8')
                 return
-            if path in ('/api/work-options', '/api/work-usage'):
-                host = parse_qs(urlparse(self.path).query).get('host', [''])[0]
+            if path in ('/api/work-options', '/api/work-usage', '/api/work-models'):
+                query = parse_qs(urlparse(self.path).query)
+                host = query.get('host', [''])[0]
+                force = query.get('refresh', [''])[0] == '1'
                 try:
-                    code, body = (work_options(host, fleet_only) if path == '/api/work-options' else work_usage(
-                        host, fleet_only, force_refresh=parse_qs(urlparse(self.path).query).get('refresh', [''])[0] == '1'))
+                    if path == '/api/work-options':
+                        code, body = work_options(host, fleet_only)
+                    elif path == '/api/work-models':
+                        code, body = work_models(host, fleet_only, force_refresh=force)
+                    else:
+                        code, body = work_usage(host, fleet_only, force_refresh=force)
                 except Exception as exc:
                     sys.stderr.write(f'web {path}: {type(exc).__name__}: {exc}\n')
                     code, body = 500, {'ok': False, 'error': 'Could not load work options'}
@@ -10454,6 +11697,8 @@ def prune_work_db():
                     '(SELECT rowid FROM requests ORDER BY rowid DESC LIMIT ?)', (WORK_REQUESTS_KEEP,))
         con.execute('DELETE FROM projects WHERE pinned=0 AND path NOT IN '
                     '(SELECT path FROM projects WHERE pinned=0 ORDER BY last_used DESC LIMIT ?)', (WORK_PROJECTS_KEEP,))
+        con.execute('DELETE FROM project_health WHERE path NOT IN (SELECT path FROM projects)')
+        con.execute('DELETE FROM project_agent_prefs WHERE path NOT IN (SELECT path FROM projects)')
 
 
 def compact_databases(min_free_bytes=SQLITE_COMPACT_MIN_FREE_BYTES):

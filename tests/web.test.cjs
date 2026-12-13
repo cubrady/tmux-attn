@@ -7756,3 +7756,118 @@ test('stripping a PNG drops text, Exif and time chunks and keeps every pixel chu
   assert.equal(strip([...head, ...pngChunk('eXIf', [1, 2]), ...pixels]), null, 'Exif may hold a rotation only the canvas path applies');
   assert.equal(ui.context.stripPngMetadata(null), null);
 });
+
+test('new work model picker shows curated recent + featured models, expands on demand, remembers per-project prefs, and submits overrides', async () => {
+  const calls = [];
+  const catalog = {
+    claude: {
+      agent: 'claude', default_model: 'sonnet', default_effort: 'high',
+      effort_levels: ['low', 'medium', 'high', 'xhigh', 'max'], hot_switch: true,
+      models: [
+        { id: 'opus', label: 'Opus', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], featured: true, recent: true },
+        { id: 'sonnet', label: 'Sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], featured: true, recent: false },
+        { id: 'extra-model', label: 'Extra Hidden Model', efforts: [], featured: false, recent: false },
+      ],
+    },
+    codex: {
+      agent: 'codex', default_model: 'gpt-6-luna', effort_levels: ['low', 'high', 'max'], hot_switch: true,
+      models: [
+        { id: 'gpt-6-luna', label: 'GPT-6 Luna', efforts: ['low', 'high', 'max'], featured: true, recent: false },
+      ],
+    },
+  };
+  const ui = dashboard(async (url, opts) => {
+    calls.push([url, opts]);
+    if (url.startsWith('/api/work-options')) {
+      return { ok: true, json: async () => ({
+        ok: true, host: 'local', sessions: [{ id: '$1', name: 'main', attached: 1 }], default_session: '$1',
+        projects: [{ path: '/proj/alpha', agent: 'claude', last_used: 100, pinned: false }],
+        agents: [{ id: 'claude', label: 'Claude', available: true }, { id: 'codex', label: 'Codex', available: true }],
+        default_agent: 'claude', model_catalog: catalog,
+        project_prefs: { '/proj/alpha': { claude: { model: 'opus', effort: 'xhigh' }, codex: { model: 'gpt-6-luna', effort: 'max' } } },
+      }) };
+    }
+    if (url.startsWith('/api/work/start')) return { ok: true, json: async () => ({ ok: true, host: 'local', pane: '%5', pid: '55' }) };
+    return { ok: true, json: async () => ({ ok: true, accounts: [] }) };
+  });
+  vm.runInContext("workOpen=true;document.getElementById('work-host').value='local';document.getElementById('work-path').value='/proj/alpha'", ui.context);
+  await ui.context.loadWorkOptions();
+  // Saved per-project preference for claude loads automatically.
+  assert.equal(ui.elements.get('work-model').value, 'opus');
+  assert.equal(vm.runInContext('workEffort', ui.context), 'xhigh');
+  // Curated default view shows recent + featured and collapses extra models behind "+ 顯示全部".
+  const chipsHtml = ui.elements.get('work-model-chips').innerHTML;
+  assert.match(chipsHtml, /Opus.*最近/);
+  assert.doesNotMatch(chipsHtml, /Extra Hidden Model/);
+  assert.match(chipsHtml, /\+ 顯示全部 3 個/);
+  // Expanding reveals all models; picking a non-thinking model hides the effort row.
+  ui.elements.get('work-model-chips').listeners.click({ target: { closest: s => (s === '[data-model-expand]' ? { dataset: { modelExpand: '1' } } : null) } });
+  assert.match(ui.elements.get('work-model-chips').innerHTML, /Extra Hidden Model/);
+  ui.elements.get('work-model-chips').listeners.click({ target: { closest: s => (s === '[data-model-pick]' ? { dataset: { modelPick: 'extra-model' }, disabled: false } : null) } });
+  assert.equal(ui.elements.get('work-effort-row').hidden, true);
+  // Switching agent loads that project's independent saved pref for codex.
+  ui.elements.get('work-agents').listeners.click({ target: { closest: s => (s === '[data-work-agent]' ? { dataset: { workAgent: 'codex' }, disabled: false } : null) } });
+  assert.equal(ui.elements.get('work-model').value, 'gpt-6-luna');
+  assert.equal(vm.runInContext('workEffort', ui.context), 'max');
+  await ui.context.startWork({ preventDefault() {} });
+  const body = JSON.parse(calls.find(([url]) => url === '/api/work/start')[1].body);
+  assert.equal(body.agent, 'codex');
+  assert.equal(body.model, 'gpt-6-luna');
+  assert.equal(body.effort, 'max');
+});
+
+test('card sheet model chip lazily loads catalog, enforces state locks, and hot-switches via /api/switch-model', async () => {
+  const calls = [];
+  const ui = dashboard(async (url, opts) => {
+    calls.push([url, opts]);
+    if (url.startsWith('/api/work-models')) {
+      return { ok: true, json: async () => ({
+        ok: true, host: 'local',
+        catalog: {
+          claude: {
+            agent: 'claude', effort_levels: ['low', 'medium', 'high', 'xhigh'], hot_switch: true,
+            models: [
+              { id: 'sonnet', label: 'Sonnet', efforts: ['low', 'medium', 'high', 'xhigh'], featured: true },
+              { id: 'opus', label: 'Opus', efforts: ['low', 'medium', 'high', 'xhigh'], featured: true },
+            ],
+          },
+        },
+      }) };
+    }
+    if (url === '/api/switch-model') {
+      return { ok: true, json: async () => ({
+        ok: true, host: 'local', pane: '%3', pid: '321', agent: 'claude',
+        model: 'opus', model_label: 'Opus', effort: 'xhigh', commands: ['/model opus', '/effort xhigh'],
+      }) };
+    }
+    return { ok: true, json: async () => ({ ok: true, users: [], agent: '' }) };
+  });
+  const card = {
+    host: 'local', pane: '%3', pid: '321', cli: 'claude', agent: 'claude',
+    state: 'RUNNING', tracked: true, model: 'sonnet', model_label: 'Sonnet', effort: 'high',
+    project: 'demo', path: '/proj/demo', updated: 10,
+  };
+  ui.render({ agents: [card], hosts: [{ name: 'local', source: 'local' }] });
+  ui.open(card);
+  assert.match(ui.elements.get('sheet-env').innerHTML, /data-toggle-model/);
+  assert.match(ui.elements.get('sheet-env').innerHTML, /class="model">sonnet</);
+  // Clicking the model chip opens the drawer and locks controls while RUNNING.
+  const toggleBtn = { setAttribute() {} };
+  ui.elements.get('sheet-env').listeners.click({ target: { closest: s => (s === '[data-toggle-model]' ? toggleBtn : null) } });
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(ui.elements.get('sheet-model').hidden, false);
+  assert.equal(ui.elements.get('sheet-model-apply').disabled, true);
+  assert.match(ui.elements.get('sheet-model-status').textContent, /執行中/);
+  // Once IDLE, selecting opus + xhigh and applying calls /api/switch-model and updates card + sheet immediately.
+  card.state = 'IDLE';
+  ui.context.renderSheetModel(card);
+  ui.elements.get('sheet-model-chips').listeners.click({ target: { closest: s => (s === '[data-model-pick]' ? { dataset: { modelPick: 'opus' }, disabled: false } : null) } });
+  ui.elements.get('sheet-model-efforts').listeners.click({ target: { closest: s => (s === '[data-effort-pick]' ? { dataset: { effortPick: 'xhigh' }, disabled: false } : null) } });
+  assert.equal(ui.elements.get('sheet-model-apply').disabled, false);
+  await ui.context.applySheetModelSwitch();
+  const req = JSON.parse(calls.find(([url]) => url === '/api/switch-model')[1].body);
+  assert.deepEqual(req, { host: 'local', pane: '%3', pid: '321', agent: 'claude', model: 'opus', effort: 'xhigh' });
+  assert.equal(card.model, 'opus');
+  assert.equal(card.effort, 'xhigh');
+  assert.match(ui.elements.get('sheet-model-status').textContent, /已切換.*\/model opus/);
+});
