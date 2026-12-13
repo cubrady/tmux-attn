@@ -2330,6 +2330,12 @@
       text-overflow: ellipsis;
     }
     .md-table-full { display: none; }
+    /* Desktop/tablet reader (50rem measure) has room: show the table inline, no card. */
+    @media (min-width: 720px) {
+      .md-table-card { border: 0; border-radius: 0; background: none; overflow: visible; }
+      .md-table-open, .md-table-preview { display: none; }
+      .md-table-full { display: block; }
+    }
     .table-viewer[hidden] { display: none !important; }
     .table-viewer {
       position: fixed;

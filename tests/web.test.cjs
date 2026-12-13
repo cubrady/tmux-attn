@@ -2014,6 +2014,15 @@ test('wide markdown tables become summary cards with a full-table viewer', () =>
   assert.equal(ui.elements.get('table-viewer-body').innerHTML, '');
 });
 
+test('wide markdown tables render inline on desktop widths and stay cards on phones', () => {
+  const html = readFileSync(join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const media = html.match(/@media \(min-width: 720px\) \{\s*\.md-table-card[\s\S]*?\n    \}/);
+  assert.ok(media, 'desktop media block for md-table-card exists');
+  assert.match(media[0], /\.md-table-open, \.md-table-preview \{ display: none; \}/);
+  assert.match(media[0], /\.md-table-full \{ display: block; \}/);
+  assert.match(html, /\.md-table-full \{ display: none; \}/, 'phones keep the collapsed card');
+});
+
 test('sending directly from the reader returns to the dashboard route', async () => {
   const t = readerSetup();
   await openSheetWithPreview(t);
