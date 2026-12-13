@@ -8284,6 +8284,98 @@
         throw err instanceof Error ? err : new Error('無法處理這張圖片');
       }
     }
+    // ---- Video shrinking -----------------------------------------------------------------------
+    // Recordings are most of what gets uploaded. Re-encode them in the browser with WebCodecs (hardware
+    // where there is any) to ~0.08 bits per pixel per frame, copy the audio untouched, and send the original
+    // whenever the result is not clearly smaller or anything about it is doubtful. WebCodecs only exists
+    // in secure contexts (HTTPS / localhost); elsewhere videos upload as they always did.
+    const VIDEO_SHRINK_MIN_BYTES = 1536 * 1024;
+    const VIDEO_SOURCE_MAX_BYTES = 500 * 1024 * 1024;
+    const VIDEO_MAX_EDGE = 1920;
+    const VIDEO_MAX_FPS = 30;
+    const VIDEO_BITS_PER_PIXEL = 0.08;
+    const VIDEO_LEAN_SOURCE_RATIO = 1.25; // a source within this factor of our target has little left to give
+    const VIDEO_KEEP_RATIO = 0.8; // the shrunk copy must be at most this share of the original
+    const VIDEO_SHRINK_TIMEOUT_MS = 5 * 60 * 1000;
+    const VIDEO_CONVERTER_URL = '/icons/vendor/mediabunny-1.66.7-convert.min.js';
+    function planVideoShrink({ size, width, height, fps, bitrate }) {
+      if (!(size >= VIDEO_SHRINK_MIN_BYTES && size <= VIDEO_SOURCE_MAX_BYTES) || !(width > 0 && height > 0)) return null;
+      const scale = Math.min(1, VIDEO_MAX_EDGE / Math.max(width, height));
+      const even = value => Math.max(2, 2 * Math.round(value / 2));
+      const outWidth = scale < 1 ? even(width * scale) : width;
+      const outHeight = scale < 1 ? even(height * scale) : height;
+      const sourceFps = Number.isFinite(fps) && fps > 0 ? fps : VIDEO_MAX_FPS;
+      const capFps = sourceFps > VIDEO_MAX_FPS + 0.5;
+      const target = Math.round(outWidth * outHeight * Math.min(sourceFps, VIDEO_MAX_FPS) * VIDEO_BITS_PER_PIXEL);
+      const lean = Number.isFinite(bitrate) && bitrate > 0 && bitrate <= target * VIDEO_LEAN_SOURCE_RATIO;
+      if (lean && scale === 1 && !capFps) return null;
+      return {
+        bitrate: Math.max(100000, target),
+        ...(scale < 1 ? { width: outWidth, height: outHeight } : {}),
+        ...(capFps ? { frameRate: VIDEO_MAX_FPS } : {}),
+      };
+    }
+    let videoConverterPromise = null;
+    function loadVideoConverter() {
+      if (!videoConverterPromise) {
+        videoConverterPromise = import(VIDEO_CONVERTER_URL).catch((err) => { videoConverterPromise = null; throw err; });
+      }
+      return videoConverterPromise;
+    }
+    async function shrinkVideo(file, { onProgress = () => {}, shouldAbort = () => false } = {}) {
+      if (typeof VideoEncoder !== 'function' || !(file.size >= VIDEO_SHRINK_MIN_BYTES) || file.size > VIDEO_SOURCE_MAX_BYTES) return file;
+      let input = null;
+      let timer = 0;
+      try {
+        const lib = await loadVideoConverter();
+        input = new lib.Input({
+          source: new lib.BlobSource(file),
+          formats: [new lib.Mp4InputFormat(), new lib.QuickTimeInputFormat(), new lib.WebMInputFormat(), new lib.MatroskaInputFormat()],
+        });
+        const track = await input.getPrimaryVideoTrack();
+        if (!track || !(await track.canDecode())) return file;
+        const stats = await track.computePacketStats(120);
+        const plan = planVideoShrink({
+          size: file.size, width: track.displayWidth, height: track.displayHeight,
+          fps: stats.averagePacketRate, bitrate: stats.averageBitrate,
+        });
+        if (!plan) return file;
+        const outWidth = plan.width || track.displayWidth;
+        const outHeight = plan.height || track.displayHeight;
+        if (!(await lib.canEncodeVideo('avc', { width: outWidth, height: outHeight, bitrate: plan.bitrate }))) return file;
+        const output = new lib.Output({ format: new lib.Mp4OutputFormat(), target: new lib.BufferTarget() });
+        const conversion = await lib.Conversion.init({
+          input, output,
+          video: {
+            codec: 'avc', bitrate: plan.bitrate,
+            ...(plan.width ? { width: plan.width, height: plan.height } : {}),
+            ...(plan.frameRate ? { frameRate: plan.frameRate } : {}),
+          },
+        });
+        // A copy that lost a track (audio we cannot copy into MP4, say) is worse than the original.
+        if (!conversion.isValid || conversion.discardedTracks.length) return file;
+        conversion.onProgress = (progress) => {
+          onProgress(progress);
+          if (shouldAbort()) conversion.cancel();
+        };
+        timer = setTimeout(() => conversion.cancel(), VIDEO_SHRINK_TIMEOUT_MS);
+        await conversion.execute();
+        if (shouldAbort()) return file;
+        const shrunk = new Blob([output.target.buffer], { type: 'video/mp4' });
+        return shrunk.size > 0 && shrunk.size <= file.size * VIDEO_KEEP_RATIO ? shrunk : file;
+      } catch (err) {
+        // Shrinking is an optimisation: whatever goes wrong, the original still uploads.
+        console.warn('video shrink skipped:', err && err.message ? err.message : err);
+        return file;
+      } finally {
+        clearTimeout(timer);
+        if (input && typeof input.dispose === 'function') input.dispose();
+      }
+    }
+    function withMp4Extension(name) {
+      const base = String(name || 'video').replace(/\.[^./\\]+$/, '');
+      return `${base || 'video'}.mp4`;
+    }
     function blobToBase64(blob) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -8325,6 +8417,17 @@
           bannerText: '正在準備與編碼附件…',
           percent: 0,
           indeterminate: true,
+        };
+      }
+      if (phase === 'compressing') {
+        const known = Number.isFinite(item && item.progress);
+        const pct = known ? Math.max(0, Math.min(99, Math.round(item.progress))) : 0;
+        return {
+          shortLabel: known ? `壓縮 ${pct}%` : '壓縮中',
+          pillLabel: known ? `壓縮影片 ${pct}%` : '壓縮影片中',
+          bannerText: known ? `正在壓縮影片以縮短上傳時間（${pct}%）…` : '正在壓縮影片以縮短上傳時間…',
+          percent: pct,
+          indeterminate: !known,
         };
       }
       if (phase === 'uploading' && Number.isFinite(item && item.progress)) {
@@ -8373,10 +8476,12 @@
     }
     function attachmentHtml(item) {
       const unzipped = item.extracted > 0 ? `（已解壓縮 ${item.extracted} 個檔案，送出時請 AI 讀取）` : '';
+      const shrunk = item.shrunkFrom > 0 && item.size > 0 && item.size < item.shrunkFrom
+        ? `（已壓縮 ${formatBytes(item.shrunkFrom)} → ${formatBytes(item.size)}）` : '';
       const prog = item.status === 'uploading' ? attachmentProgressMeta(item) : null;
       const label = item.status === 'error'
         ? `${item.name}：${item.error || '上傳失敗'}`
-        : (prog ? `${item.name}（${prog.pillLabel}）` : item.name + unzipped);
+        : (prog ? `${item.name}（${prog.pillLabel}）` : item.name + unzipped + shrunk);
       const isVideo = item.kind === 'file' && isVideoFile(item.name, item.mime);
       const ext = escapeHtml((fileExtension(item.name) || 'file').toUpperCase());
       const subText = item.status === 'error'
@@ -8799,8 +8904,18 @@
           });
           return;
         }
-        const blob = isImage && !editedImageFiles.has(file) ? await prepareImage(file) : file;
+        let blob = file;
+        if (isImage) {
+          blob = editedImageFiles.has(file) ? file : await prepareImage(file);
+        } else if (isVideoFile(file.name, file.type)) {
+          updateAttachmentProgress(key, { uploadPhase: 'compressing', progress: null, remoteTarget });
+          blob = await shrinkVideo(file, {
+            onProgress: progress => { if (stillWanted()) updateAttachmentProgress(key, { uploadPhase: 'compressing', progress: progress * 100, remoteTarget }); },
+            shouldAbort: () => !stillWanted(),
+          });
+        }
         if (!stillWanted()) return;
+        const shrunkFrom = blob !== file && !isImage ? file.size : 0;
         if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error(`附件太大（上限 ${MAX_ATTACHMENT_MB}MB）`);
         let preparedSha = '';
         if (isImage && isReadableBlob(blob)) {
@@ -8819,7 +8934,7 @@
             }
           }
         }
-        const uploadName = !isImage ? uploadFilenameFor(file) : '';
+        const uploadName = isImage ? '' : shrunkFrom ? withMp4Extension(uploadFilenameFor(file)) : uploadFilenameFor(file);
         const body = await postUpload({
           host: agent.host || '', pane: agent.pane, pid: agent.pid, rawSha256,
           ...(uploadName ? { filename: uploadName } : {}),
@@ -8841,6 +8956,7 @@
             progress: null,
             uploadId: body.id,
             extracted: Number(body.extracted) || 0,
+            shrunkFrom,
             size: finalSize,
             sha256: finalSha,
             error: '',

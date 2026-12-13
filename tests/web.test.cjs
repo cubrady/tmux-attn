@@ -7501,3 +7501,154 @@ test('a server without the raw route gets base64 JSON, and the page stops trying
   assert.equal(legacy[0].raw_sha256, t.sha('first'));
   assert.deepEqual(t.state().map(item => item.status), ['ready', 'ready']);
 });
+
+// ---- video shrinking ----
+const MB = 1024 * 1024;
+
+test('video shrink plan: only worthwhile recordings are re-encoded, at 0.08 bits per pixel per frame', () => {
+  const ui = dashboard();
+  const plan = input => {
+    const result = ui.context.planVideoShrink({ size: 6 * MB, width: 1280, height: 720, fps: 24, bitrate: 6e6, ...input });
+    return result && JSON.parse(JSON.stringify(result));
+  };
+  assert.deepEqual(plan({}), { bitrate: Math.round(1280 * 720 * 24 * 0.08) }, 'bitrate follows pixels x fps');
+  assert.equal(plan({ size: 1 * MB }), null, 'small files are not worth the work');
+  assert.equal(plan({ size: 501 * MB }), null, 'beyond the source cap');
+  assert.equal(plan({ width: 0 }), null);
+  assert.equal(plan({ bitrate: 1.5e6 }), null, 'a source already near the target has nothing to give');
+  assert.equal(plan({ bitrate: 2.2e6 }), null, 'just inside the lean threshold (1.25 x 1,769,472 = 2,211,840) is left alone');
+  assert.deepEqual(plan({ bitrate: 2.3e6 }), { bitrate: 1769472 }, 'just above it is re-encoded');
+  assert.deepEqual(plan({ bitrate: Infinity }), { bitrate: 1769472 }, 'unknown source bitrate: try, and let the size check decide');
+  assert.deepEqual(plan({ width: 3840, height: 2160, fps: 60, bitrate: 40e6 }),
+    { bitrate: Math.round(1920 * 1080 * 30 * 0.08), width: 1920, height: 1080, frameRate: 30 }, '4K60 becomes 1080p30');
+  assert.deepEqual(plan({ width: 1080, height: 1920, fps: 30, bitrate: 17e6 }), { bitrate: Math.round(1080 * 1920 * 30 * 0.08) },
+    'portrait phone video at 1080p keeps its size');
+  assert.deepEqual(plan({ width: 2161, height: 3841, fps: 30, bitrate: 3e6 }).width % 2, 0, 'scaled dimensions stay even');
+  assert.deepEqual(plan({ bitrate: 1.5e6, fps: 60 }), { bitrate: Math.round(1280 * 720 * 30 * 0.08), frameRate: 30 },
+    'a lean 60 fps source still gets its frame rate capped');
+});
+
+function videoHarness(options = {}) {
+  const record = { progress: [] };
+  const lib = (() => {
+    const { width = 1280, height = 720, fps = 24, bitrate = 6e6, canDecode = true, canEncode = true, valid = true, discarded = [],
+      outBytes = 1000, throws = null, noTrack = false } = options.converter || {};
+    class Input {
+      constructor(opts) { record.input = opts; }
+      async getPrimaryVideoTrack() {
+        return noTrack ? null : { displayWidth: width, displayHeight: height, canDecode: async () => canDecode,
+          computePacketStats: async () => ({ averagePacketRate: fps, averageBitrate: bitrate }) };
+      }
+      dispose() { record.disposed = true; }
+    }
+    class Conversion {
+      static async init(opts) { record.conversion = opts; const c = new Conversion(); c.isValid = valid; c.discardedTracks = discarded; return c; }
+      async execute() { if (throws) throw throws; this.onProgress(0.25, 1); this.onProgress(1, 4); record.executed = true; }
+      async cancel() { record.cancelled = (record.cancelled || 0) + 1; }
+    }
+    const format = class {};
+    return { Input, Conversion, BlobSource: class { constructor(file) { this.file = file; } }, Output: class { constructor(o) { this.target = o.target; } },
+      BufferTarget: class { constructor() { this.buffer = new ArrayBuffer(outBytes); } },
+      Mp4OutputFormat: format, Mp4InputFormat: format, QuickTimeInputFormat: format, WebMInputFormat: format, MatroskaInputFormat: format,
+      canEncodeVideo: async (codec, dims) => { record.canEncode = [codec, dims]; return canEncode; } };
+  })();
+  const ui = dashboard({
+    globals: { VideoEncoder: options.noEncoder ? undefined : function VideoEncoder() {}, Blob, console: { warn: (...args) => { record.warned = args.join(' '); } } },
+  });
+  ui.context.loadVideoConverter = options.loadFails ? async () => { throw new Error('offline'); } : async () => lib;
+  const file = { name: 'clip.mov', type: 'video/quicktime', size: options.size || 6 * MB };
+  const run = (abort = () => false) => ui.context.shrinkVideo(file, { onProgress: p => record.progress.push(p), shouldAbort: abort });
+  return { run, file, record, ui };
+}
+
+test('a recording is re-encoded to H.264 at the planned bitrate with its audio left alone', async () => {
+  const t = videoHarness();
+  const out = await t.run();
+  assert.notEqual(out, t.file);
+  assert.equal(out.type, 'video/mp4');
+  assert.equal(out.size, 1000);
+  const video = JSON.parse(JSON.stringify(t.record.conversion.video));
+  assert.deepEqual(video, { codec: 'avc', bitrate: Math.round(1280 * 720 * 24 * 0.08) });
+  assert.equal('audio' in t.record.conversion, false, 'no audio options: mediabunny copies the audio packets as they are');
+  assert.deepEqual(t.record.progress, [0.25, 1]);
+  assert.equal(t.record.disposed, true);
+  assert.equal(t.record.cancelled, undefined);
+  assert.equal(t.record.canEncode[0], 'avc');
+});
+
+test('anything doubtful about a video shrink sends the original instead', async () => {
+  const cases = {
+    'no WebCodecs (plain-HTTP page, old browser)': { noEncoder: true },
+    'converter fails to load': { loadFails: true },
+    'no video track': { converter: { noTrack: true } },
+    'cannot decode the source': { converter: { canDecode: false } },
+    'source already lean': { converter: { bitrate: 1.5e6 } },
+    'cannot encode at the planned size': { converter: { canEncode: false } },
+    'conversion is not valid': { converter: { valid: false } },
+    'a track would be dropped': { converter: { discarded: [{ reason: 'undecodable_source_codec' }] } },
+    'encoding throws': { converter: { throws: new Error('encoder crashed') } },
+    'result is not clearly smaller (over 80%)': { converter: { outBytes: 5 * MB } },
+    'empty result': { converter: { outBytes: 0 } },
+    'too small to bother': { size: 1 * MB },
+  };
+  for (const [name, options] of Object.entries(cases)) {
+    const t = videoHarness(options);
+    assert.equal(await t.run(), t.file, name);
+  }
+  const crashed = videoHarness({ converter: { throws: new Error('encoder crashed') } });
+  await crashed.run();
+  assert.match(crashed.record.warned, /encoder crashed/, 'a failed shrink is logged, not swallowed');
+});
+
+test('removing the attachment mid-conversion cancels the encoder and discards the result', async () => {
+  const t = videoHarness();
+  assert.equal(await t.run(() => true), t.file);
+  assert.ok(t.record.cancelled >= 1);
+});
+
+test('an uploaded recording is compressed first, shown with its progress, sent as .mp4, and its sizes are reported', async () => {
+  const { webcrypto } = require('node:crypto');
+  const phases = [];
+  const uploads = [];
+  const ui = dashboard({
+    rawUploads: true,
+    globals: { crypto: webcrypto, VideoEncoder: function VideoEncoder() {}, Blob, console,
+      URL: { createObjectURL: f => `blob:${f.name}`, revokeObjectURL() {} } },
+    fetchRequest: async (url, options) => {
+      if (url === '/api/preview') return new Promise(() => {});
+      if (url.startsWith('/api/upload-bin?')) { uploads.push({ url, body: options.body }); return response({ ok: true, id: 'a'.repeat(32) + '.mp4', bytes: 900 }); }
+      return response({ ok: true, found: false });
+    },
+  });
+  const original = { name: 'Screen Recording.MOV', type: 'video/quicktime', size: 6 * MB, lastModified: 0 };
+  const shrunk = { size: 900, type: 'video/mp4' };
+  ui.context.shrinkVideo = async (file, { onProgress }) => {
+    assert.equal(file, original);
+    phases.push(JSON.parse(vm.runInContext('JSON.stringify(attachments.map(a => [a.status, a.uploadPhase, a.progress]))', ui.context)));
+    onProgress(0.5);
+    phases.push(JSON.parse(vm.runInContext('JSON.stringify(attachments.map(a => [a.status, a.uploadPhase, a.progress]))', ui.context)));
+    return shrunk;
+  };
+  const current = agent('lab', 'WAIT');
+  ui.render({ agents: [current] });
+  ui.open(current);
+  ui.context.addAttachments([original]);
+  for (let i = 0; i < 20; i += 1) await flush();
+  assert.deepEqual(phases, [[['uploading', 'compressing', null]], [['uploading', 'compressing', 50]]]);
+  assert.equal(uploads.length, 1);
+  assert.match(uploads[0].url, /filename=Screen%20Recording\.mp4(&|$)/);
+  assert.equal(uploads[0].body, shrunk);
+  const [item] = JSON.parse(vm.runInContext('JSON.stringify(attachments.map(a => ({ status: a.status, size: a.size, shrunkFrom: a.shrunkFrom })))', ui.context));
+  assert.deepEqual(item, { status: 'ready', size: 900, shrunkFrom: 6 * MB });
+  assert.match(ui.elements.get('sheet-attachments').innerHTML, /已壓縮 6\.0 MB → 900 B/);
+  const label = ui.context.attachmentProgressMeta({ uploadPhase: 'compressing', progress: 42.4 });
+  assert.deepEqual([label.shortLabel, label.pillLabel, label.percent, label.indeterminate], ['壓縮 42%', '壓縮影片 42%', 42, false]);
+  assert.equal(ui.context.attachmentProgressMeta({ uploadPhase: 'compressing', progress: null }).indeterminate, true);
+});
+
+test('the file extension follows the shrunk container', () => {
+  const ui = dashboard();
+  for (const [name, expected] of [['a.mov', 'a.mp4'], ['Screen Recording.MOV', 'Screen Recording.mp4'], ['v', 'v.mp4'], ['x.tar.mkv', 'x.tar.mp4'], ['', 'video.mp4'], ['.mov', 'video.mp4']]) {
+    assert.equal(ui.context.withMp4Extension(name), expected, name);
+  }
+});

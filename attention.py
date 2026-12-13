@@ -8476,6 +8476,18 @@ def web_icon_path(name):
     return path if path.is_file() else None
 
 
+VENDOR_NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*\.js\Z')
+
+
+def web_vendor_path(name):
+    """A vendored browser script. They live under web/icons/vendor because that directory is the one
+    every version of `tmux-attn update` deploys, so a new script reaches peers in the same update."""
+    if not isinstance(name, str) or not VENDOR_NAME_RE.match(name):
+        return None
+    path = ROOT / 'web' / 'icons' / 'vendor' / name
+    return path if path.is_file() else None
+
+
 def peer_upload_reply(data):
     """The part of a peer's /api/upload reply we relay, or None if it is malformed."""
     if (isinstance(data, dict) and data.get('ok') is True and isinstance(data.get('id'), str)
@@ -9973,6 +9985,7 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
     if not index.is_file():
         raise SystemExit(f'Missing web UI: {index}')
     page_cache = StaticPage(index)
+    vendor_pages = {}
     security = security if security is not None else WebSecurity.from_environment(bind, port)
     snapshots = snapshots if snapshots is not None else FeedSnapshots(include_local=not fleet_only)
 
@@ -10013,20 +10026,20 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
-        def _send_page(self, page):
+        def _send_page(self, page, content_type='text/html; charset=utf-8', cache_control='private, no-cache'):
             """The app shell holds no data (the API stays no-store), so the browser may keep it
             but must revalidate; an unchanged page costs a 304 instead of ~370 KB."""
             body, packed, etag, packed_etag = page.current()
             use_gzip = accepts_gzip(self.headers.get('Accept-Encoding'))
             if use_gzip:
                 body, etag = packed, packed_etag
-            headers = {'ETag': etag, 'Cache-Control': 'private, no-cache', 'Vary': 'Accept-Encoding',
+            headers = {'ETag': etag, 'Cache-Control': cache_control, 'Vary': 'Accept-Encoding',
                        'Content-Security-Policy': "frame-ancestors 'none'",
                        'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
             modified = not etag_matches(self.headers.get('If-None-Match'), etag)
             self.send_response(200 if modified else 304)
             if modified:
-                headers.update({'Content-Type': 'text/html; charset=utf-8', 'Content-Length': str(len(body))})
+                headers.update({'Content-Type': content_type, 'Content-Length': str(len(body))})
                 if use_gzip:
                     headers['Content-Encoding'] = 'gzip'
             for key, value in headers.items():
@@ -10191,6 +10204,15 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                     sys.stderr.write(f'web /api/usage: {type(exc).__name__}: {exc}\n')
                     self._send(500, json.dumps({'ok': False, 'error': 'failed to load usage'}),
                                'application/json; charset=utf-8')
+                return
+            if path.startswith('/icons/vendor/'):
+                script = web_vendor_path(path[len('/icons/vendor/'):])
+                if script:
+                    # File names carry the library version, so a given name never changes.
+                    self._send_page(vendor_pages.setdefault(script, StaticPage(script)),
+                                    'text/javascript; charset=utf-8', 'public, max-age=31536000, immutable')
+                    return
+                self._send(404, json.dumps({'ok': False, 'error': 'not found'}), 'application/json; charset=utf-8')
                 return
             if path.startswith('/icons/'):
                 icon = web_icon_path(path[len('/icons/'):])

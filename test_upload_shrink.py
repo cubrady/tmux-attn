@@ -255,6 +255,63 @@ class HttpTests(StateCase):
             self.assertEqual(status, 409)
 
 
+class VendorAssetTests(StateCase):
+    """The lazily loaded video converter is served from web/icons/vendor, a directory every updater deploys."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(self.tmp.name) / 'checkout'
+        (self.root / 'web/icons/vendor').mkdir(parents=True)
+        (self.root / 'web/index.html').write_text('<html></html>')
+        self.body = b'export const x = 1;' * 200
+        (self.root / 'web/icons/vendor/lib-1.0.min.js').write_bytes(self.body)
+        (self.root / 'web/icons/vendor/notes.txt').write_text('nope')
+        patcher = patch.object(a, 'ROOT', self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def serve(self):
+        handler = domain_web_handler(app=a)
+
+        class Quiet(handler):
+            def log_message(self, format, *args):
+                pass
+
+        server = a.ThreadingHTTPServer(('127.0.0.1', 0), Quiet)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def get(self, port, path, **headers):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+        conn.request('GET', path, headers=headers)
+        response = conn.getresponse()
+        return response.status, dict(response.getheaders()), response.read()
+
+    def test_vendor_script_is_served_as_javascript_cached_for_a_year_and_gzipped(self):
+        port = self.serve()
+        status, headers, body = self.get(port, '/icons/vendor/lib-1.0.min.js')
+        self.assertEqual((status, body), (200, self.body))
+        self.assertEqual(headers['Content-Type'], 'text/javascript; charset=utf-8')
+        self.assertIn('immutable', headers['Cache-Control'])
+        self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+        status, headers, body = self.get(port, '/icons/vendor/lib-1.0.min.js', **{'Accept-Encoding': 'gzip'})
+        self.assertEqual(headers['Content-Encoding'], 'gzip')
+        import gzip
+        self.assertEqual(gzip.decompress(body), self.body)
+        self.assertLess(len(body), len(self.body))
+        status, _headers, body = self.get(port, '/icons/vendor/lib-1.0.min.js', **{'If-None-Match': headers['ETag'], 'Accept-Encoding': 'gzip'})
+        self.assertEqual((status, body), (304, b''))
+
+    def test_only_plain_js_names_inside_the_vendor_folder_resolve(self):
+        port = self.serve()
+        for path in ('/icons/vendor/notes.txt', '/icons/vendor/missing.js', '/icons/vendor/../index.html',
+                     '/icons/vendor/%2e%2e/index.html', '/icons/vendor/sub/lib-1.0.min.js', '/icons/vendor/', '/icons/vendor/.js',
+                     '/icons/vendor/LIB-1.0.min.JS'):
+            self.assertEqual(self.get(port, path)[0], 404, path)
+
+
 class SecurityTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
