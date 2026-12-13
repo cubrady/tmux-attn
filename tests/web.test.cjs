@@ -7570,6 +7570,7 @@ test('a recording is re-encoded to H.264 at the planned bitrate with its audio l
   const video = JSON.parse(JSON.stringify(t.record.conversion.video));
   assert.deepEqual(video, { codec: 'avc', bitrate: Math.round(1280 * 720 * 24 * 0.08) });
   assert.equal('audio' in t.record.conversion, false, 'no audio options: mediabunny copies the audio packets as they are');
+  assert.deepEqual(JSON.parse(JSON.stringify(t.record.conversion.tags)), {}, 'no tags: the input\'s title / location must not be copied over');
   assert.deepEqual(t.record.progress, [0.25, 1]);
   assert.equal(t.record.disposed, true);
   assert.equal(t.record.cancelled, undefined);
@@ -7703,8 +7704,11 @@ test('a JPEG that needs rotating or cannot be parsed is left to the re-encode pa
   assert.equal(strip(fakeJpeg({}).slice(0, -2)), null, 'no end-of-image marker');
   assert.equal(strip([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff, 1, 2]), null, 'segment longer than the file');
   assert.equal(ui.context.stripJpegMetadata(null), null);
-  const keepsIcc = fakeJpeg({ extra: jpegSegment(0xe2, [0x49, 0x43, 0x43, 0x5f, 1, 2, 3]) });
-  assert.deepEqual(strip(keepsIcc) && asArray(strip(keepsIcc)), keepsIcc, 'the ICC colour profile stays (colours would shift without it)');
+  const ascii = text => [...text].map(char => char.charCodeAt(0));
+  const keepsIcc = fakeJpeg({ extra: [...jpegSegment(0xe2, [...ascii('ICC_PROFILE\0'), 1, 2, 3]), ...jpegSegment(0xee, [...ascii('Adobe'), 0, 100, 0, 0, 0, 0, 1])] });
+  assert.deepEqual(asArray(strip(keepsIcc)), keepsIcc, 'the ICC colour profile and the Adobe colour transform stay (colours would shift without them)');
+  const vendorData = [...jpegSegment(0xe3, [1, 2, 3]), ...jpegSegment(0xeb, ascii('JUMBF')), ...jpegSegment(0xef, [9]), ...jpegSegment(0xe2, ascii('FPXR\0junk')), ...jpegSegment(0xe0, ascii('Unknown'))];
+  assert.deepEqual(asArray(strip(fakeJpeg({ extra: vendorData }))), fakeJpeg({}), 'unknown application segments go: only a short allowlist may stay');
 });
 
 function pngChunk(type, data = []) {
@@ -7723,6 +7727,10 @@ test('stripping a PNG drops text, Exif and time chunks and keeps every pixel chu
     ...before, ...pngChunk('iTXt', [3]), ...pngChunk('zTXt', [4]), ...after];
   const strip = bytes => asArray(ui.context.stripPngMetadata(new Uint8Array(bytes)));
   assert.deepEqual(strip(dirty), [...head, ...pixels]);
+  const xtra = pngChunk('XTRA', [5]);
+  const noisy = [...head, ...pngChunk('prVt', [1, 2]), ...before, ...pngChunk('vpAg', [3]), ...xtra, ...pngChunk('eXIf', [4]), ...after];
+  assert.deepEqual(strip(noisy), [...head, ...before, ...xtra, ...after],
+    'unknown optional chunks go; an unknown critical chunk (upper-case first letter) is kept because the picture may need it');
   assert.deepEqual(strip([...head, ...pixels]), [...head, ...pixels]);
   assert.equal(ui.context.stripPngMetadata(new Uint8Array([...head, ...before, ...pngChunk('IDAT', [1])])), null, 'no IEND');
   assert.equal(ui.context.stripPngMetadata(new Uint8Array([...head, ...pngChunk('IDAT', [1, 2, 3]).slice(0, 9)])), null, 'chunk longer than the data');

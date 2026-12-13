@@ -8261,6 +8261,15 @@
       }
       return 0;
     }
+    // Of the application segments only what changes how the pixels look survives: JFIF (APP0), the ICC
+    // colour profile (APP2) and Adobe's colour-transform flag (APP14). Everything else (Exif, XMP,
+    // Photoshop, vendor data, unknown segments) and comments are dropped.
+    function keepJpegAppSegment(marker, segment) {
+      const starts = text => [...text].every((char, index) => segment[index] === char.charCodeAt(0));
+      if (marker === 0xe0) return starts('JFIF\0');
+      if (marker === 0xe2) return starts('ICC_PROFILE\0');
+      return marker === 0xee && starts('Adobe');
+    }
     function stripJpegMetadata(bytes) {
       if (!bytes || bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
       const kept = [bytes.subarray(0, 2)];
@@ -8289,7 +8298,9 @@
           if (orientation > 1 || orientation < 0) return null;
         } else if (marker === 0xe2 && segment[0] === 0x4d && segment[1] === 0x50 && segment[2] === 0x46) {
           return null;
-        } else if (marker !== 0xed && marker !== 0xfe) {
+        } else if (!(marker >= 0xe0 && marker <= 0xef) && marker !== 0xfe) {
+          kept.push(bytes.subarray(at, end)); // tables and frame headers
+        } else if (keepJpegAppSegment(marker, segment)) {
           kept.push(bytes.subarray(at, end));
         }
         at = end;
@@ -8302,7 +8313,9 @@
     }
     // The same for PNG: drops the chunks that carry text, Exif and timestamps, keeps every pixel chunk
     // byte for byte. Null when the data is not a well-formed PNG.
-    const PNG_DROPPED_CHUNKS = new Set(['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME']);
+    // Critical chunks (upper-case first letter) are always kept; of the optional ones only those that
+    // affect how the pixels look or animate. Text, Exif, timestamps and unknown chunks go.
+    const PNG_KEPT_OPTIONAL_CHUNKS = new Set(['tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'sBIT', 'pHYs', 'bKGD', 'hIST', 'cICP', 'mDCV', 'cLLI', 'acTL', 'fcTL', 'fdAT']);
     function stripPngMetadata(bytes) {
       const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
       if (!bytes || bytes.length < 33 || signature.some((byte, index) => bytes[index] !== byte)) return null;
@@ -8314,7 +8327,7 @@
         const end = at + 12 + length;
         if (end > bytes.length) return null;
         const type = String.fromCharCode(bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]);
-        if (!PNG_DROPPED_CHUNKS.has(type)) kept.push(bytes.subarray(at, end));
+        if (type.charCodeAt(0) < 0x61 || PNG_KEPT_OPTIONAL_CHUNKS.has(type)) kept.push(bytes.subarray(at, end));
         sawEnd = type === 'IEND';
         at = end;
       }
@@ -8353,6 +8366,11 @@
       }
     }
     const JPEG_KEEP_ORIGINAL_SLACK = 1.15; // re-encoding must save more than ~13% to be worth its loss of quality
+    // The picture is already re-encoded when these run; failing to read the original again must leave
+    // that re-encode (metadata-free) as the answer, never the untouched file.
+    async function readBlobBytesOrNull(blob) {
+      try { return await readBlobBytes(blob); } catch (_) { return null; }
+    }
     async function prepareImage(file) {
       // Downscale and re-encode: keeps uploads small on mobile data and drops EXIF (incl. GPS).
       // Fall back to optionless createImageBitmap, <img> decode, or the raw validated image when decode fails.
@@ -8390,7 +8408,7 @@
           // Not resized: the original PNG minus its metadata chunks is pixel-exact, so it is the baseline and
           // only a lossless WebP that is smaller may replace it (the canvas re-encode can round the colour of
           // semi-transparent pixels and is not worth trading for a few bytes). Resized: canvas PNG vs WebP.
-          const original = scale === 1 ? stripPngMetadata(await readBlobBytes(file)) : null;
+          const original = scale === 1 ? stripPngMetadata(await readBlobBytesOrNull(file)) : null;
           let best = original ? new Blob([original], { type: 'image/png' }) : blob;
           const webp = await losslessWebpBlob(canvas);
           if (webp && webp.size < best.size) best = webp;
@@ -8399,7 +8417,7 @@
         if (scale === 1 && (mime === 'image/jpeg' || mime === 'image/jpg' || /^jpe?g$/.test(fileExtension(file.name)))) {
           // Already small enough to keep as is: drop the metadata without re-encoding, unless re-encoding
           // saves a lot. (Photos that need shrinking, or rotating, take the canvas path above.)
-          const bytes = await readBlobBytes(file);
+          const bytes = await readBlobBytesOrNull(file);
           const stripped = bytes ? stripJpegMetadata(bytes) : null;
           if (stripped && stripped.length <= blob.size * JPEG_KEEP_ORIGINAL_SLACK) return new Blob([stripped], { type: 'image/jpeg' });
         }
@@ -8479,6 +8497,7 @@
         const output = new lib.Output({ format: new lib.Mp4OutputFormat(), target: new lib.BufferTarget() });
         const conversion = await lib.Conversion.init({
           input, output,
+          tags: {}, // by default the input's tags (title, location, ...) are copied over; send none
           video: {
             codec: 'avc', bitrate: plan.bitrate,
             ...(plan.width ? { width: plan.width, height: plan.height } : {}),
