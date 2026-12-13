@@ -7652,3 +7652,80 @@ test('the file extension follows the shrunk container', () => {
     assert.equal(ui.context.withMp4Extension(name), expected, name);
   }
 });
+
+// ---- lossless image shrinking ----
+function jpegSegment(marker, payload) {
+  const length = payload.length + 2;
+  return [0xff, marker, length >> 8, length & 0xff, ...payload];
+}
+function exifPayload(orientation, { big = false } = {}) {
+  // "Exif\0\0" + TIFF header + one IFD with a single Orientation entry
+  const u16 = value => (big ? [value >> 8, value & 0xff] : [value & 0xff, value >> 8]);
+  const u32 = value => (big ? [0, 0, value >> 8, value & 0xff] : [value & 0xff, value >> 8, 0, 0]);
+  const tiff = [...(big ? [0x4d, 0x4d] : [0x49, 0x49]), ...u16(42), ...u32(8), ...u16(1), ...u16(0x0112), ...u16(3), ...u32(1), ...u16(orientation), 0, 0, ...u32(0)];
+  return [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff];
+}
+const SCAN_DATA = [0x12, 0xff, 0x00, 0x34, 0xff, 0xd0, 0x56, 0xff, 0x00, 0xff, 0xd1, 0x78]; // stuffed 0xFF00 and restart markers
+function fakeJpeg({ app1, extra = [], trailing = [] }) {
+  return [0xff, 0xd8, ...jpegSegment(0xe0, [0x4a, 0x46, 0x49, 0x46, 0]), ...(app1 || []), ...extra,
+    ...jpegSegment(0xdb, [0, 1, 2, 3]), ...jpegSegment(0xc0, [8, 0, 1, 0, 1, 1, 1, 0x11, 0]),
+    ...jpegSegment(0xda, [1, 1, 0, 0, 0x3f, 0]), ...SCAN_DATA, 0xff, 0xd9, ...trailing];
+}
+const asArray = value => (value ? Array.from(value) : value);
+
+test('stripping a JPEG removes Exif/GPS, Photoshop data, comments and trailing bytes but never touches the image data', () => {
+  const ui = dashboard();
+  const strip = bytes => asArray(ui.context.stripJpegMetadata(new Uint8Array(bytes)));
+  const bare = fakeJpeg({});
+  const dirty = fakeJpeg({
+    app1: jpegSegment(0xe1, exifPayload(1)),
+    extra: [...jpegSegment(0xfe, [0x68, 0x69]), ...jpegSegment(0xed, [0x50, 0x68, 0x6f]), ...jpegSegment(0xe1, [0x68, 0x74, 0x74, 0x70, 0x3a, 0x2f, 0x2f])],
+    trailing: [0xde, 0xad, 0xbe, 0xef],
+  });
+  assert.deepEqual(strip(dirty), bare.filter(() => true), 'identical to the same JPEG made without any metadata');
+  assert.deepEqual(strip(bare), bare, 'a clean JPEG comes back unchanged');
+  assert.deepEqual(strip(fakeJpeg({ app1: jpegSegment(0xe1, exifPayload(1, { big: true })) })), bare, 'big-endian Exif');
+  assert.deepEqual(strip(fakeJpeg({ app1: jpegSegment(0xe1, exifPayload(0 + 1)) })).slice(-14), [...SCAN_DATA, 0xff, 0xd9], 'stuffed 0xFF00 and restart markers survive');
+  const exifNoOrientation = [0x45, 0x78, 0x69, 0x66, 0, 0, 0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  assert.deepEqual(strip(fakeJpeg({ app1: jpegSegment(0xe1, exifNoOrientation) })), bare, 'Exif without an orientation tag');
+});
+
+test('a JPEG that needs rotating or cannot be parsed is left to the re-encode path', () => {
+  const ui = dashboard();
+  const strip = bytes => ui.context.stripJpegMetadata(new Uint8Array(bytes));
+  for (const orientation of [2, 3, 6, 8]) {
+    assert.equal(strip(fakeJpeg({ app1: jpegSegment(0xe1, exifPayload(orientation)) })), null, `orientation ${orientation}`);
+  }
+  const mpf = jpegSegment(0xe2, [0x4d, 0x50, 0x46, 0, 1, 2, 3]);
+  assert.equal(strip(fakeJpeg({ extra: mpf })), null, 'multi-picture files carry offsets we cannot rewrite');
+  assert.equal(strip([0x89, 0x50, 0x4e, 0x47]), null, 'not a JPEG');
+  assert.equal(strip(fakeJpeg({}).slice(0, 20)), null, 'truncated');
+  assert.equal(strip(fakeJpeg({}).slice(0, -2)), null, 'no end-of-image marker');
+  assert.equal(strip([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff, 1, 2]), null, 'segment longer than the file');
+  assert.equal(ui.context.stripJpegMetadata(null), null);
+  const keepsIcc = fakeJpeg({ extra: jpegSegment(0xe2, [0x49, 0x43, 0x43, 0x5f, 1, 2, 3]) });
+  assert.deepEqual(strip(keepsIcc) && asArray(strip(keepsIcc)), keepsIcc, 'the ICC colour profile stays (colours would shift without it)');
+});
+
+function pngChunk(type, data = []) {
+  const length = data.length;
+  return [length >>> 24, (length >> 16) & 0xff, (length >> 8) & 0xff, length & 0xff, ...[...type].map(c => c.charCodeAt(0)), ...data, 0xc0, 0xff, 0xee, 0x00];
+}
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+test('stripping a PNG drops text, Exif and time chunks and keeps every pixel chunk byte for byte', () => {
+  const ui = dashboard();
+  const head = [...PNG_SIGNATURE, ...pngChunk('IHDR', [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0])];
+  const before = [...pngChunk('gAMA', [0, 1, 134, 160]), ...pngChunk('iCCP', [1, 2])];
+  const after = [...pngChunk('tRNS', [9]), ...pngChunk('IDAT', [1, 2, 3, 4]), ...pngChunk('IEND')];
+  const pixels = [...before, ...after];
+  const dirty = [...head, ...pngChunk('tEXt', [0x41, 0, 0x42]), ...pngChunk('eXIf', [1, 2]), ...pngChunk('tIME', [0, 0, 0, 0, 0, 0, 0]),
+    ...before, ...pngChunk('iTXt', [3]), ...pngChunk('zTXt', [4]), ...after];
+  const strip = bytes => asArray(ui.context.stripPngMetadata(new Uint8Array(bytes)));
+  assert.deepEqual(strip(dirty), [...head, ...pixels]);
+  assert.deepEqual(strip([...head, ...pixels]), [...head, ...pixels]);
+  assert.equal(ui.context.stripPngMetadata(new Uint8Array([...head, ...before, ...pngChunk('IDAT', [1])])), null, 'no IEND');
+  assert.equal(ui.context.stripPngMetadata(new Uint8Array([...head, ...pngChunk('IDAT', [1, 2, 3]).slice(0, 9)])), null, 'chunk longer than the data');
+  assert.equal(ui.context.stripPngMetadata(new Uint8Array(40)), null, 'bad signature');
+  assert.equal(ui.context.stripPngMetadata(null), null);
+});

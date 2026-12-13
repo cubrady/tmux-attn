@@ -8237,6 +8237,122 @@
         img.src = url;
       });
     }
+    // Removes what a JPEG carries besides pixels (Exif incl. GPS, XMP, Photoshop data, comments, anything
+    // after the image) without touching the compressed data, so the picture is bit-for-bit the same.
+    // Returns null when that is not possible without re-encoding: not a JPEG, damaged, an Exif orientation
+    // other than "upright" (it would need rotating), or an MPF block (its offsets would need rewriting).
+    function jpegExifOrientation(segment) {
+      // segment: APP1 bytes after the 2-byte length. 1 = upright; 0 = not Exif or no orientation tag.
+      const exif = [0x45, 0x78, 0x69, 0x66, 0, 0];
+      if (segment.length < 14 || exif.some((byte, index) => segment[index] !== byte)) return 0;
+      const little = segment[6] === 0x49 && segment[7] === 0x49;
+      if (!little && !(segment[6] === 0x4d && segment[7] === 0x4d)) return -1;
+      const u16 = at => (little ? segment[at] | (segment[at + 1] << 8) : (segment[at] << 8) | segment[at + 1]);
+      const u32 = at => (little
+        ? (segment[at] | (segment[at + 1] << 8) | (segment[at + 2] << 16) | (segment[at + 3] << 24)) >>> 0
+        : ((segment[at] << 24) | (segment[at + 1] << 16) | (segment[at + 2] << 8) | segment[at + 3]) >>> 0);
+      const ifd = 6 + u32(10);
+      if (ifd + 2 > segment.length) return -1;
+      const count = u16(ifd);
+      for (let entry = 0; entry < count; entry += 1) {
+        const at = ifd + 2 + entry * 12;
+        if (at + 12 > segment.length) return -1;
+        if (u16(at) === 0x0112) return u16(at + 8);
+      }
+      return 0;
+    }
+    function stripJpegMetadata(bytes) {
+      if (!bytes || bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+      const kept = [bytes.subarray(0, 2)];
+      let at = 2;
+      let ended = false;
+      while (at + 1 < bytes.length && !ended) {
+        if (bytes[at] !== 0xff) return null;
+        if (bytes[at + 1] === 0xff) { at += 1; continue; } // fill byte
+        const marker = bytes[at + 1];
+        if (marker === 0xd9) { kept.push(bytes.subarray(at, at + 2)); ended = true; break; }
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { kept.push(bytes.subarray(at, at + 2)); at += 2; continue; }
+        if (at + 4 > bytes.length) return null;
+        const length = (bytes[at + 2] << 8) | bytes[at + 3];
+        if (length < 2 || at + 2 + length > bytes.length) return null;
+        const segment = bytes.subarray(at + 4, at + 2 + length);
+        let end = at + 2 + length;
+        if (marker === 0xda) {
+          // Entropy-coded data runs until the next marker that is not a stuffed 0xFF00 or a restart.
+          while (end + 1 < bytes.length) {
+            if (bytes[end] === 0xff && bytes[end + 1] !== 0x00 && !(bytes[end + 1] >= 0xd0 && bytes[end + 1] <= 0xd7) && bytes[end + 1] !== 0xff) break;
+            end += bytes[end] === 0xff && bytes[end + 1] !== 0xff ? 2 : 1;
+          }
+          kept.push(bytes.subarray(at, end));
+        } else if (marker === 0xe1) {
+          const orientation = jpegExifOrientation(segment);
+          if (orientation > 1 || orientation < 0) return null;
+        } else if (marker === 0xe2 && segment[0] === 0x4d && segment[1] === 0x50 && segment[2] === 0x46) {
+          return null;
+        } else if (marker !== 0xed && marker !== 0xfe) {
+          kept.push(bytes.subarray(at, end));
+        }
+        at = end;
+      }
+      if (!ended) return null;
+      const out = new Uint8Array(kept.reduce((sum, part) => sum + part.length, 0));
+      let offset = 0;
+      for (const part of kept) { out.set(part, offset); offset += part.length; }
+      return out;
+    }
+    // The same for PNG: drops the chunks that carry text, Exif and timestamps, keeps every pixel chunk
+    // byte for byte. Null when the data is not a well-formed PNG.
+    const PNG_DROPPED_CHUNKS = new Set(['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME']);
+    function stripPngMetadata(bytes) {
+      const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      if (!bytes || bytes.length < 33 || signature.some((byte, index) => bytes[index] !== byte)) return null;
+      const kept = [bytes.subarray(0, 8)];
+      let at = 8;
+      let sawEnd = false;
+      while (at + 12 <= bytes.length && !sawEnd) {
+        const length = ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0;
+        const end = at + 12 + length;
+        if (end > bytes.length) return null;
+        const type = String.fromCharCode(bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]);
+        if (!PNG_DROPPED_CHUNKS.has(type)) kept.push(bytes.subarray(at, end));
+        sawEnd = type === 'IEND';
+        at = end;
+      }
+      if (!sawEnd) return null;
+      const out = new Uint8Array(kept.reduce((sum, part) => sum + part.length, 0));
+      let offset = 0;
+      for (const part of kept) { out.set(part, offset); offset += part.length; }
+      return out;
+    }
+    // Lossless WebP of what the canvas holds, or null. Safari answers toBlob('image/webp') with a PNG and
+    // Firefox only encodes lossy, so the result is decoded again and must match every pixel (colour of
+    // fully transparent pixels aside) before it is allowed to replace the PNG.
+    async function losslessWebpBlob(canvas) {
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', 1));
+      if (!blob || blob.type !== 'image/webp') return null;
+      let bitmap = null;
+      try {
+        bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+        const probe = document.createElement('canvas');
+        probe.width = canvas.width;
+        probe.height = canvas.height;
+        const probeContext = probe.getContext('2d', { willReadFrequently: true });
+        probeContext.drawImage(bitmap, 0, 0);
+        const expected = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height).data;
+        const actual = probeContext.getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let index = 0; index < expected.length; index += 4) {
+          if (expected[index + 3] !== actual[index + 3]) return null;
+          if (expected[index + 3] !== 0 && (expected[index] !== actual[index] || expected[index + 1] !== actual[index + 1]
+              || expected[index + 2] !== actual[index + 2])) return null;
+        }
+        return blob;
+      } catch (_) {
+        return null;
+      } finally {
+        if (bitmap && bitmap.close) bitmap.close();
+      }
+    }
+    const JPEG_KEEP_ORIGINAL_SLACK = 1.15; // re-encoding must save more than ~13% to be worth its loss of quality
     async function prepareImage(file) {
       // Downscale and re-encode: keeps uploads small on mobile data and drops EXIF (incl. GPS).
       // Fall back to optionless createImageBitmap, <img> decode, or the raw validated image when decode fails.
@@ -8270,6 +8386,23 @@
         closable = null;
         const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.85));
         if (!blob) throw new Error('無法處理這張圖片');
+        if (type === 'image/png') {
+          // Not resized: the original PNG minus its metadata chunks is pixel-exact, so it is the baseline and
+          // only a lossless WebP that is smaller may replace it (the canvas re-encode can round the colour of
+          // semi-transparent pixels and is not worth trading for a few bytes). Resized: canvas PNG vs WebP.
+          const original = scale === 1 ? stripPngMetadata(await readBlobBytes(file)) : null;
+          let best = original ? new Blob([original], { type: 'image/png' }) : blob;
+          const webp = await losslessWebpBlob(canvas);
+          if (webp && webp.size < best.size) best = webp;
+          return best;
+        }
+        if (scale === 1 && (mime === 'image/jpeg' || mime === 'image/jpg' || /^jpe?g$/.test(fileExtension(file.name)))) {
+          // Already small enough to keep as is: drop the metadata without re-encoding, unless re-encoding
+          // saves a lot. (Photos that need shrinking, or rotating, take the canvas path above.)
+          const bytes = await readBlobBytes(file);
+          const stripped = bytes ? stripJpegMetadata(bytes) : null;
+          if (stripped && stripped.length <= blob.size * JPEG_KEEP_ORIGINAL_SLACK) return new Blob([stripped], { type: 'image/jpeg' });
+        }
         return blob;
       } catch (err) {
         if (closable && closable.close) closable.close();
