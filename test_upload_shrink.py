@@ -10,6 +10,7 @@ import time
 import unittest
 import zipfile
 import io
+from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -145,7 +146,7 @@ class DispatchTests(StateCase):
             self.assertEqual(opened.call_args.args[0].full_url, 'http://lab:7788/api/upload/probe')
             self.assertEqual(json.loads(opened.call_args.args[0].data), {'sha256': SHA(b'z'), 'kind': 'image'})
         self.assertEqual((code, body), (200, {'ok': True, 'found': True, 'id': 'f' * 32 + '.png', 'bytes': 9, 'sha256': SHA(b'z')}))
-        gone = HTTPError('http://lab', 404, 'nf', {}, None)
+        gone = HTTPError('http://lab', 404, 'nf', Message(), None)
         with patch.object(a, 'load_peers', return_value=[peer]), patch.object(a, 'peer_urlopen', side_effect=gone):
             self.assertEqual(a.dispatch_upload_probe({'host': 'lab', 'sha256': SHA(b'z'), 'kind': 'image'}), (200, {'ok': True, 'found': False}))
         with patch.object(a, 'load_peers', return_value=[peer]), patch.object(a, 'peer_urlopen', side_effect=OSError('down')):
@@ -197,7 +198,7 @@ class DispatchTests(StateCase):
             def opener(request, timeout=0, _status=status):
                 calls.append(request)
                 if len(calls) == 1:
-                    raise HTTPError(request.full_url, _status, 'old', {}, None)
+                    raise HTTPError(request.full_url, _status, 'old', Message(), None)
                 return FakeResp({'ok': True, 'id': 'e' * 32 + '.png'})
 
             with patch.object(a, 'load_peers', return_value=[peer]), patch.object(a, 'peer_urlopen', side_effect=opener):
