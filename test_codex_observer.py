@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 from datetime import datetime, timezone
 import attention as a
-from codex_observer import approval_screen,read_lifecycle,startup_match,resumed_match,retire_mapping,repair_mapping,cursor_screen,native_cursor_pids,observe_cursor,discover,claude_screen,native_claude_pids,observe_claude,native_codex_pids,is_native_codex_cli,pi_screen,native_pi_pids,agy_screen,agy_screen_model,native_agy_pids,agy_transcript_for_pid,observe_agy
+from codex_observer import approval_screen,read_lifecycle,startup_match,resumed_match,retire_mapping,repair_mapping,cursor_screen,native_cursor_pids,observe_cursor,discover,claude_screen,native_claude_pids,observe_claude,native_codex_pids,is_native_codex_cli,pi_screen,native_pi_pids,agy_screen,agy_welcome_screen,agy_screen_model,native_agy_pids,agy_transcript_for_pid,observe_agy
 from codex_observer import queued_questions_screen,sync_attention_overlay,observe_codex_unmapped
 from codex_observer import codex_terminal_footer,read_codex_terminals,parked_codex_terminals
 from codex_observer import _darwin_procargs_environment, process_codex_home
@@ -328,8 +328,11 @@ class RepairTests(unittest.TestCase):
  def test_fresh_cli_in_reused_pane_clears_old_conversation_in_feed(self):
   self.assert_reused_pane_conversation(expected={'users':[],'agent':''})
 
+ def test_same_process_codex_new_welcome_screen_clears_old_conversation(self):
+  self.assert_reused_pane_conversation(case='same_process', expected={'users':[],'agent':''})
+
  def test_reused_pane_keeps_conversation_when_replacement_is_unproven(self):
-  for case in ('same_process', 'resume', 'active', 'native_registration'):
+  for case in ('conversation_visible', 'resume', 'active', 'native_registration'):
    with self.subTest(case=case):
     self.assert_reused_pane_conversation(case=case,expected={'users':['Old request'],'agent':'Old response'})
 
@@ -348,10 +351,12 @@ class RepairTests(unittest.TestCase):
    screen='  >_ OpenAI Codex (v0.173.0)\n  /work/awesome-studio\n\n  ⠠⠤⠤⠄\n  ⠈⠉⠁\n\n› Ask Codex to do anything\n\n  GPT-6.2-Sol high · /work/awesome-studio\n  ← for agents · ? for shortcuts              2 warnings'
    if case == 'active':
     screen=screen.replace('› Ask','• Working (2s • esc to interrupt)\n› Ask')
+   elif case == 'conversation_visible':
+    screen=screen.replace('› Ask','• Old response\n\n› Ask')
    with patch.object(a,'STATE',home/'inbox'),patch.object(a,'load_project_aliases',return_value={}),closing(a.db()) as con:
     a.register_codex_session(con,'sock','%1','123',{'session_id':'old-thread','transcript_path':str(rollout)})
     with con:
-     con.execute('UPDATE codex_sessions SET cli_pid=?',(456 if case == 'same_process' else 321,))
+     con.execute('UPDATE codex_sessions SET cli_pid=?',(456 if case in ('same_process', 'conversation_visible') else 321,))
     a.record(con,'sock','%1','123','codex','IDLE','Agent exited')
     a.remember_preview(con,'sock','%1','123',user='Old request',agent='Old response',transcript_path=str(rollout))
     self.assertEqual(a.agents_payload(con,'sock',live)['agents'][0]['preview']['agent'],'Old response')
@@ -366,11 +371,17 @@ class RepairTests(unittest.TestCase):
          patch('codex_observer.tmux',side_effect=capture):
      discover(con,'sock',live,table,{})
      observe_codex_unmapped(con,'sock',live,table)
+     if case == 'same_process':
+      # A subsequent startup_match must not re-attach the detached old rollout on the same PID.
+      with patch('codex_observer.startup_match', return_value=('old-thread', str(rollout))):
+       discover(con,'sock',live,table,{})
     card=a.agents_payload(con,'sock',live)['agents'][0]
     self.assertEqual(card['project'],'awesome-studio')
     self.assertEqual(card['preview'],expected)
-    if case == 'fresh':
+    if case in ('fresh', 'same_process'):
      self.assertEqual((card['state'],card['reason'],card['needs_review']),('IDLE','閒置，等待新任務',False))
+     self.assertIsNone(con.execute('SELECT * FROM codex_sessions').fetchone())
+     self.assertEqual(con.execute('SELECT reset_path FROM panes').fetchone()[0], str(rollout))
     elif case == 'native_registration':
      self.assertEqual(con.execute('SELECT thread_id FROM codex_sessions').fetchone()[0],'new-thread')
 
@@ -970,6 +981,80 @@ class CodexProfileTests(unittest.TestCase):
      self.assertEqual((row['agent'], row['state'], row['reason']), ('agy', 'WAIT', 'Approval dialog visible'))
      self.assertEqual(row['transcript_path'], str(transcript))
      self.assertEqual((row['hint_model'], row['hint_effort']), ('Claude Opus 4.6', 'high'))
+
+ def test_agy_console_new_clears_preview_on_conversation_switch_and_welcome_screen(self):
+  import subprocess
+  table = {100: (1, 'zsh'), 200: (100, 'agy')}
+  welcome = (
+   '  ▀▀▀▀▀▀  Antigravity CLI v2.0.0\n'
+   '  ▄▄▄▄▄▄  Gemini 4 Neon (high)\n'
+   '  ▀▀▀▀▀▀  ~/proj/tmux-attn\n'
+   '────────────────────────────────────────\n'
+   '> Type your message or @path/to/file\n'
+   '────────────────────────────────────────\n'
+   '? for shortcuts   auto · Gemini 4 Neon · high\n'
+  )
+  finished = (
+   '  ▀▀▀▀▀▀  Antigravity CLI v2.0.0\n'
+   '  ▄▄▄▄▄▄  Gemini 4 Neon (high)\n'
+   '✦ Done!\n'
+   '────────────────────────────────────────\n'
+   '> Type your message or @path/to/file\n'
+   '────────────────────────────────────────\n'
+   '? for shortcuts   auto · Gemini 4 Neon · high\n'
+  )
+  self.assertTrue(agy_welcome_screen(welcome))
+  self.assertFalse(agy_welcome_screen(finished))
+
+  with tempfile.TemporaryDirectory() as directory:
+   root = Path(directory)
+   base = root / '.gemini/antigravity-cli'
+   old_conv = '11111111-1111-1111-1111-111111111111'
+   new_conv = '22222222-2222-2222-2222-222222222222'
+   old_t = base / 'brain' / old_conv / '.system_generated/logs/transcript.jsonl'
+   old_t.parent.mkdir(parents=True)
+   old_t.write_text(json.dumps({
+    'step_index': 0, 'type': 'USER_INPUT', 'content': '<USER_REQUEST>\nold task\n</USER_REQUEST>',
+   }) + '\n' + json.dumps({
+    'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'old answer',
+   }) + '\n')
+   new_lock = base / 'presence' / f'{new_conv}.lock'
+   new_lock.parent.mkdir(parents=True)
+   new_lock.write_text('')
+   new_t = base / 'brain' / new_conv / '.system_generated/logs/transcript.jsonl'
+   # New lock file discovers the pending transcript path even before transcript.jsonl is written.
+   with patch('codex_observer.sys.platform', 'darwin'), patch(
+       'codex_observer.subprocess.run',
+       return_value=subprocess.CompletedProcess([], 0, f'p200\nn{new_lock}\n', ''),
+   ):
+    self.assertEqual(agy_transcript_for_pid(200), str(new_t))
+
+   with patch.object(a, 'STATE', root / 'inbox'), closing(a.db()) as con:
+    live = {('%28', '100'): {'pane': '%28', 'pid': '100', 'session': 'work', 'window': 'agy',
+                             'window_id': '@1', 'path': '/proj/tmux-attn', 'command': 'agy'}}
+    # 1. Conversation switch (old -> new pending transcript) clears stale preview and unread state.
+    a.record(con, 'sock', '%28', '100', 'agy', 'IDLE', 'Response finished; review needed', True)
+    a.remember_preview(con, 'sock', '%28', '100', user='old task', agent='old answer', transcript_path=str(old_t))
+    with patch('codex_observer.tmux', return_value=finished), \
+         patch('codex_observer.agy_transcript_for_pid', return_value=str(old_t)):
+     observe_agy(con, 'sock', live, table)
+     self.assertEqual(a.agents_payload(con, 'sock', live)['agents'][0]['preview']['agent'], 'old answer')
+    with patch('codex_observer.tmux', return_value=welcome), \
+         patch('codex_observer.agy_transcript_for_pid', return_value=str(new_t)):
+     observe_agy(con, 'sock', live, table)
+     row = dict(con.execute('SELECT * FROM panes WHERE pane=?', ('%28',)).fetchone())
+     self.assertEqual((row['state'], row['needs_review'], row['transcript_path']), ('IDLE', 0, str(new_t)))
+     self.assertEqual(a.agents_payload(con, 'sock', live)['agents'][0]['preview'], {'users': [], 'agent': ''})
+
+    # 2. Empty welcome screen clears stale preview even if agy hasn't opened a new lock yet.
+    a.record(con, 'sock', '%28', '100', 'agy', 'IDLE', 'Response finished; review needed', True)
+    a.remember_preview(con, 'sock', '%28', '100', user='old task', agent='old answer', transcript_path=str(old_t))
+    with patch('codex_observer.tmux', return_value=welcome), \
+         patch('codex_observer.agy_transcript_for_pid', return_value=''):
+     observe_agy(con, 'sock', live, table)
+     row = dict(con.execute('SELECT * FROM panes WHERE pane=?', ('%28',)).fetchone())
+     self.assertEqual((row['state'], row['needs_review'], row['reset_path']), ('IDLE', 0, str(old_t)))
+     self.assertEqual(a.agents_payload(con, 'sock', live)['agents'][0]['preview'], {'users': [], 'agent': ''})
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

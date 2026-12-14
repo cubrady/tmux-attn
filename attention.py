@@ -2827,7 +2827,8 @@ def send_to_pane(pane, pid, text, submit=True, sock=None, images=(), files=()):
     try:
         pasted = False
         if text.strip():
-            paste_to_pane(pane, text, sock)
+            content = text.strip() if is_new_session_command(text, images, files) else text
+            paste_to_pane(pane, content, sock)
             pasted = True
         for path in paths:
             if pasted:
@@ -2867,6 +2868,8 @@ def reset_pane_conversation(sock, pane, pid):
         revision = record(con, sock, pane, pid, row['agent'], 'IDLE', 'New session; no work yet',
                           event_key=row['event_key'] or '', replace_identity=True)
         with con:
+            if row['agent'] == 'codex':
+                con.execute('DELETE FROM codex_sessions WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid))
             return bool(con.execute(
                 """UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,preview_revision=0,
                    handoff_response='',handoff_revision=0,reset_path=?

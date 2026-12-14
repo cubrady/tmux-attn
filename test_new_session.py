@@ -70,12 +70,35 @@ class NewSessionResetTests(unittest.TestCase):
         self.assertEqual(self.card_preview(), {'users': [], 'agent': ''})
 
     def test_clear_and_reset_aliases_and_case_insensitive(self):
-        for command in ('/clear', ' /RESET ', '/New'):
+        for command in ('/clear', ' /RESET ', '/New', '/new\n', ' /new \r\n'):
             with self.subTest(command=command):
                 a.remember_preview(self.con, 'socket', '%1', '123', user='x', agent='again',
                                    transcript_path=str(self.old))
                 self.assertEqual(self.send(command)[0], 200)
                 self.assertEqual(self.card_preview()['agent'], '')
+
+    def test_send_to_pane_strips_newline_for_new_session_commands(self):
+        with patch.object(a, 'live_pane_meta', return_value=self.live[('%1', '123')]), \
+             patch.object(a, 'tmux', side_effect=['123', '']) as tmux_mock, \
+             patch.object(a, 'paste_to_pane') as paste_mock, \
+             patch.object(a.time, 'sleep'):
+            self.assertIsNone(a.send_to_pane('%1', '123', '/new\n', submit=True, sock='socket'))
+        paste_mock.assert_called_once_with('%1', '/new', 'socket')
+        self.assertEqual(tmux_mock.call_args_list[-1].args, ('send-keys', '-t', '%1', 'Enter'))
+
+    def test_codex_web_new_detaches_codex_session_and_remembers_reset_path(self):
+        a.record(self.con, 'socket', '%1', '123', 'codex', 'IDLE', 'Finished', True)
+        with self.con:
+            self.con.execute(
+                "INSERT INTO codex_sessions(socket,pane,pid,cli_pid,thread_id,rollout_path,origin) VALUES('socket','%1','123',456,'t1',?,'native')",
+                (str(self.old),),
+            )
+        a.remember_preview(self.con, 'socket', '%1', '123', user='old task', agent='old answer',
+                           transcript_path=str(self.old))
+        self.assertEqual(self.send('/new\n')[0], 200)
+        self.assertIsNone(self.con.execute("SELECT * FROM codex_sessions WHERE pane='%1'").fetchone())
+        self.assertEqual(self.row()['reset_path'], str(self.old))
+        self.assertEqual(self.card_preview(), {'users': [], 'agent': ''})
 
     def test_new_session_transcript_shows_once_it_exists(self):
         self.send('/new')

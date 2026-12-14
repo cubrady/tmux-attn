@@ -260,8 +260,9 @@ Word（`.doc`、`.docx`）、Excel（`.xls`、`.xlsx`）、PowerPoint（`.ppt`�
 資料夾隨原 zip 一起到期，所有解壓縮資料夾合計上限 512MB（先清最舊）。無法安全解開（損毀、過大、空檔）時，
 仍照原樣把 zip 路徑貼給 agent。
 
-**`/new`、`/clear`、`/reset`**：在網頁送出這三個指令之一（且 agent 沒有在工作或等待中）後，該卡片會立即清掉
+**`/new`、`/clear`、`/reset`**：在網頁送出這三個指令之一（會自動去除前後空白／斷行，且 agent 沒有在工作或等待中）或直接在終端機清空回歡迎畫面（Codex、Antigravity CLI、Claude Code `/clear`）後，該卡片會同步清掉
 舊對話的預覽與完成狀態，並忽略已結束的 transcript，直到出現新對話內容（或 hook 回報同一份 transcript，代表對話其實沒換）。
+Markdown 對話預覽與全文閱讀中的程式碼／指令區塊也提供一鍵複製按鈕。
 文字、Office、影片與其他文件送出後以路徑交給 agent，能否解析取決於該 agent 的工具。
 多主機時，hub 與每台 client 都要更新到同一版才能使用新增的檔案附件。
 

@@ -2332,6 +2332,83 @@
       font-size: 0.8em;
       line-height: 1.4;
     }
+    .md-code-block {
+      margin: 0.45em 0;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: var(--r-md);
+      overflow: hidden;
+    }
+    .md-code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 8px 4px 12px;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--bg-elevated) 72%, var(--line));
+      min-height: 30px;
+    }
+    .md-code-lang {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+      user-select: none;
+    }
+    .md-code-copy {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border: 1px solid transparent;
+      border-radius: var(--r-sm);
+      background: transparent;
+      color: var(--muted);
+      font: 500 0.72rem/1.3 var(--font);
+      cursor: pointer;
+      transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+    }
+    .md-code-copy:hover {
+      color: var(--fg);
+      background: color-mix(in srgb, var(--bg) 60%, var(--line));
+      border-color: var(--line);
+    }
+    .md-code-copy:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -1px;
+    }
+    .md-code-copy.is-copied {
+      color: var(--accent);
+    }
+    .md-code-copy svg {
+      width: 13px;
+      height: 13px;
+      flex: 0 0 auto;
+    }
+    .preview-line .text.md .md-code-block pre,
+    .ask-title.md .md-code-block pre {
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      padding: 10px 12px;
+      line-height: 1.45;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .preview-line .text.md .md-code-block pre code,
+    .ask-title.md .md-code-block pre code {
+      display: block;
+      font-family: var(--mono);
+      background: transparent;
+      padding: 0;
+      font-size: 0.84em;
+      line-height: 1.45;
+    }
+    .card .md-code-head { display: none; }
+    .card .preview-line .text.md .md-code-block { margin: 0.25em 0; }
+    .card .preview-line .text.md .md-code-block pre { padding: 4px 8px; }
     .preview-line .text.md blockquote {
       border-left: 3px solid var(--line);
       padding-left: 0.75em;
@@ -7519,6 +7596,58 @@
       };
     }
 
+    const CODE_COPY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    const CODE_COPIED_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+    const codeCopyTimers = new WeakMap();
+
+    function wrapMarkdownCodeBlocks(html) {
+      return String(html || '').replace(
+        /<pre(?:\s[^>]*)?>\s*<code([^>]*)>([\s\S]*?)<\/code>\s*<\/pre>/gi,
+        (_full, codeAttrs, body) => {
+          const classMatch = String(codeAttrs || '').match(/\bclass="([^"]*)"/i);
+          const langMatch = (classMatch ? classMatch[1] : '').match(/\blanguage-([a-z0-9_+.#-]+)\b/i);
+          const lang = langMatch ? langMatch[1].toLowerCase() : '';
+          const trimmed = String(body || '').replace(/\r?\n$/, '');
+          const codeClass = lang ? ` class="language-${escapeHtml(lang)}"` : '';
+          const label = `<span class="md-code-lang">${escapeHtml(lang)}</span>`;
+          return `<div class="md-code-block">`
+            + `<div class="md-code-head">${label}`
+            + `<button type="button" class="md-code-copy" data-code-copy aria-label="複製程式碼">${CODE_COPY_SVG}<span>複製</span></button>`
+            + `</div>`
+            + `<pre><code${codeClass}>${trimmed}</code></pre>`
+            + `</div>`;
+        },
+      );
+    }
+
+    async function copyCodeBlock(button) {
+      const block = button && button.closest && button.closest('.md-code-block');
+      const code = block && block.querySelector && block.querySelector('pre code');
+      const text = code ? String(code.textContent ?? '') : '';
+      if (!text) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+        else legacyCopy(text);
+        if (codeCopyTimers.has(button)) clearTimeout(codeCopyTimers.get(button));
+        button.classList?.add('is-copied');
+        button.innerHTML = `${CODE_COPIED_SVG}<span>已複製</span>`;
+        codeCopyTimers.set(button, setTimeout(() => {
+          button.classList?.remove('is-copied');
+          button.innerHTML = `${CODE_COPY_SVG}<span>複製</span>`;
+          codeCopyTimers.delete(button);
+        }, 1800));
+        const inReader = readerOpen || Boolean(button && button.closest && button.closest('#reader-body'));
+        const readerStatus = inReader ? document.getElementById('reader-status') : null;
+        if (readerStatus) readerStatus.textContent = '已複製程式碼';
+        else showToast('已複製', 'info', 1600);
+      } catch (_) {
+        const inReader = readerOpen || Boolean(button && button.closest && button.closest('#reader-body'));
+        const readerStatus = inReader ? document.getElementById('reader-status') : null;
+        if (readerStatus) readerStatus.textContent = '無法複製';
+        else showToast('無法複製', 'warn', 2000);
+      }
+    }
+
     function renderMarkdown(text, fileContext = null) {
       const raw = String(text ?? '');
       if (!raw) return '';
@@ -7541,10 +7670,10 @@
             const url = outputFilePreviewUrl(path, fileContext.agent, fileContext.text);
             if (url) token.href = url + fragment;
           } });
-          return DOMPurify.sanitize(html, {
+          return wrapMarkdownCodeBlocks(DOMPurify.sanitize(html, {
             USE_PROFILES: { html: true, mathMl: true },
             ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
-          });
+          }));
         }
       } catch (_) { /* fall through */ }
       return escapeHtml(raw).replace(/\n/g, '<br>');
@@ -12049,6 +12178,13 @@
       if (agent) renderSheetTasks(agent);
     });
     document.getElementById('sheet-preview').addEventListener('click', (event) => {
+      const codeCopy = event.target.closest('[data-code-copy]');
+      if (codeCopy) {
+        event.preventDefault();
+        event.stopPropagation();
+        copyCodeBlock(codeCopy);
+        return;
+      }
       const fold = event.target.closest('[data-earlier]');
       if (fold) {
         // In place, not a re-render: replacing the button would drop keyboard focus.
@@ -12086,6 +12222,12 @@
     // The title is agent-written markdown: controls rendered inside it are never ours.
     const askControl = (event, selector) => !event.target.closest('.ask-title') && event.target.closest(selector);
     document.getElementById('sheet-ask').addEventListener('click', (event) => {
+      const codeCopy = event.target.closest('[data-code-copy]');
+      if (codeCopy) {
+        event.preventDefault();
+        copyCodeBlock(codeCopy);
+        return;
+      }
       const submit = askControl(event, '.ask-submit');
       if (submit) {
         submitAnswers(submit.dataset.group);
@@ -12148,6 +12290,12 @@
       }
     });
     document.getElementById('reader-body').addEventListener('click', (event) => {
+      const codeCopy = event.target.closest('[data-code-copy]');
+      if (codeCopy) {
+        event.preventDefault();
+        copyCodeBlock(codeCopy);
+        return;
+      }
       const tableOpen = event.target.closest('[data-table-open]');
       if (tableOpen) {
         openTableViewerFromCard(tableOpen.closest('.md-table-card'));

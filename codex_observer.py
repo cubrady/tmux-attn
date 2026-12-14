@@ -626,9 +626,37 @@ def agy_transcript_for_pid(cli_pid):
         if match:
             base, conv_id = match.group(1), match.group(2)
             transcript = Path(base) / 'brain' / conv_id / '.system_generated' / 'logs' / 'transcript.jsonl'
-            if transcript.is_file():
+            if transcript.is_file() or Path(target).exists():
                 found.add(str(transcript))
     return next(iter(found)) if len(found) == 1 else ''
+
+
+_AGY_LOGO_RE = re.compile(r'[▀▄█▌▐░▒▓]')
+
+
+def agy_welcome_screen(screen):
+    """True when the visible Antigravity CLI viewport is only the empty welcome banner."""
+    state = agy_screen(screen)
+    if not state or state[0] != 'IDLE':
+        return False
+    composer = _retry_composer(screen, '>')
+    if not composer:
+        return False
+    body, draft = composer
+    if draft and not draft.lower().startswith('type your message'):
+        return False
+    if not body or not any('Antigravity CLI' in line for line in body[:12]):
+        return False
+    banner_lines = 0
+    for line in body:
+        stripped = line.strip()
+        if _AGY_LOGO_RE.search(stripped):
+            banner_lines += 1
+            continue
+        if re.match(r'^(?:Tip:|Tips?:|Update available\b|/new\b)', stripped, re.I):
+            continue
+        return False
+    return banner_lines >= 2
 
 
 def agy_screen_model(screen):
@@ -1076,6 +1104,7 @@ def observe_agy(con, sock, live, table):
         ).fetchone()
         screen = tmux('capture-pane', '-p', '-J', '-t', pane, check=False, sock=sock)
         state = agy_screen(screen)
+        welcome = agy_welcome_screen(screen)
         model, effort = agy_screen_model(screen)
         transcript = agy_transcript_for_pid(cli_pid)
         if transcript:
@@ -1093,20 +1122,71 @@ def observe_agy(con, sock, live, table):
             elif current['state'] != state[0]:
                 if state[0] == 'IDLE' and current['state'] in ('RUNNING', 'WAIT'):
                     if time.time() - max(current['updated'], current['last_event_time']) >= 2:
-                        t_path = transcript or current['transcript_path'] or ''
-                        _, last_agent = read_transcript(t_path, 'agy') if t_path else ([], '')
-                        done = classify('agy', 'Stop', {'last_assistant_message': last_agent})
-                        done = (*done, False) if len(done) == 2 else done
-                        record(con, sock, pane, pid, 'agy', *done, source='observer')
+                        if welcome:
+                            record(con, sock, pane, pid, 'agy', 'IDLE', 'New session; no work yet',
+                                   replace_identity=True, source='observer')
+                        else:
+                            t_path = transcript or current['transcript_path'] or ''
+                            _, last_agent = read_transcript(t_path, 'agy') if t_path else ([], '')
+                            done = classify('agy', 'Stop', {'last_assistant_message': last_agent})
+                            done = (*done, False) if len(done) == 2 else done
+                            record(con, sock, pane, pid, 'agy', *done, source='observer')
                 elif time.time() - max(current['updated'], current['last_event_time']) >= 2 or state[0] == 'WAIT':
                     record(con, sock, pane, pid, 'agy', *state, source='observer')
-        if not current:
-            current = con.execute(
-                'SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid)
-            ).fetchone()
+        current = con.execute(
+            'SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid)
+        ).fetchone()
         if current and current['agent'] == 'agy':
+            old_transcript = current['transcript_path'] or ''
+            reset_path = current['reset_path'] or ''
+            conversation_changed = bool(transcript and old_transcript and transcript != old_transcript)
+            has_stale_preview = bool(
+                (current['preview_users'] or '[]') != '[]'
+                or current['preview_agent']
+                or current['needs_review']
+                or current['handoff_response']
+            )
+            if conversation_changed:
+                new_users, new_agent = read_transcript(transcript, 'agy') if Path(transcript).is_file() else ([], '')
+                if (not state or state[0] == 'IDLE') and not new_users and not new_agent:
+                    rev = record(con, sock, pane, pid, 'agy', 'IDLE', 'New session; no work yet',
+                                 replace_identity=True, source='observer')
+                    with con:
+                        con.execute(
+                            """UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,
+                               preview_revision=0,handoff_response='',handoff_revision=0,
+                               reset_path='',transcript_path=?
+                               WHERE socket=? AND pane=? AND pid=? AND revision=?""",
+                            (transcript, sock, pane, pid, rev),
+                        )
+                else:
+                    with con:
+                        con.execute(
+                            """UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,
+                               preview_revision=0,handoff_response='',handoff_revision=0,
+                               reset_path='',transcript_path=?,revision=revision+1
+                               WHERE socket=? AND pane=? AND pid=?""",
+                            (transcript, sock, pane, pid),
+                        )
+                current = con.execute(
+                    'SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid)
+                ).fetchone()
+            elif welcome and current['state'] == 'IDLE' and has_stale_preview:
+                ended = old_transcript or transcript or reset_path
+                rev = record(con, sock, pane, pid, 'agy', 'IDLE', 'New session; no work yet',
+                             replace_identity=True, source='observer')
+                with con:
+                    con.execute(
+                        """UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,
+                           preview_revision=0,handoff_response='',handoff_revision=0,reset_path=?
+                           WHERE socket=? AND pane=? AND pid=? AND revision=?""",
+                        (ended, sock, pane, pid, rev),
+                    )
+                current = con.execute(
+                    'SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid)
+                ).fetchone()
             updates, params = [], []
-            if transcript and transcript != (current['transcript_path'] or ''):
+            if transcript and transcript != (current['transcript_path'] or '') and transcript != (current['reset_path'] or ''):
                 updates.append('transcript_path=?')
                 params.append(transcript)
             if model and model != (current['hint_model'] or ''):
@@ -1620,8 +1700,15 @@ def detach_exited_codex(con, mapping):
             AND EXISTS (SELECT 1 FROM panes WHERE socket=? AND pane=? AND pid=? AND agent='codex' AND state='IDLE')""",
             (sock, pane, pid, cli_pid, thread, path, origin, sock, pane, pid))
         if removed.rowcount:
-            record(con, sock, pane, pid, 'codex', 'IDLE', 'Waiting for next task',
-                   replace_identity=True, source='observer', clear_source=True)
+            revision = record(con, sock, pane, pid, 'codex', 'IDLE', 'Waiting for next task',
+                              replace_identity=True, source='observer', clear_source=True)
+            if path and revision is not None:
+                con.execute(
+                    'UPDATE panes SET reset_path=? WHERE socket=? AND pane=? AND pid=? AND revision=?',
+                    (path, sock, pane, pid, revision),
+                )
+            return True
+    return False
 
 
 def discover(con, sock, live, table, attempted):
@@ -1650,15 +1737,23 @@ def discover(con, sock, live, table, attempted):
                 screen = tmux('capture-pane','-p','-J','-t',pane,check=False,sock=sock)
                 match = resumed_match(state_db,cwd,screen,home=home)
                 origin = 'resume'
-                if (not match and not resumed and 'fork' not in args and existing
-                    and existing['cli_pid'] and existing['cli_pid'] not in table
-                    and codex_welcome_screen(screen, cwd, home)):
+                exited_fresh = bool(not resumed and 'fork' not in args and existing
+                                    and existing['cli_pid'] and existing['cli_pid'] not in table)
+                same_pid_reset = bool(existing and (same_cli or (not existing['cli_pid'] and not resumed and 'fork' not in args)))
+                if not match and (exited_fresh or same_pid_reset) and codex_welcome_screen(screen, cwd, home):
                     detach_exited_codex(con, existing)
-                    attempted.pop(cli_pid, None)
+                    if exited_fresh:
+                        attempted.pop(cli_pid, None)
                     continue
             if not match and not resumed and not same_cli:
-                match = startup_match(state_db,cwd,process_start(cli_pid))
-                origin = 'startup'
+                candidate = startup_match(state_db,cwd,process_start(cli_pid))
+                pane_row = con.execute(
+                    'SELECT reset_path FROM panes WHERE socket=? AND pane=? AND pid=?',
+                    (sock, pane, pane_pid),
+                ).fetchone()
+                if candidate and candidate[1] != ((pane_row['reset_path'] or '') if pane_row else ''):
+                    match = candidate
+                    origin = 'startup'
             # A slow startup can miss the narrow time window. A verified named
             # foreground root is equally useful for a CLI without a resume argv.
             if not match and not resumed and not existing:
@@ -1688,7 +1783,8 @@ def discover(con, sock, live, table, attempted):
                     # The former root's cached conversation is a different
                     # identity, even though the terminal PID stayed the same.
                     con.execute("""UPDATE panes SET transcript_path=?,preview_users='[]',
-                        preview_agent='',preview_mtime=0,preview_revision=0
+                        preview_agent='',preview_mtime=0,preview_revision=0,
+                        handoff_response='',handoff_revision=0,reset_path=''
                         WHERE socket=? AND pane=? AND pid=? AND agent='codex'""",
                         (path,sock,pane,pane_pid))
                 if latest:
@@ -1818,10 +1914,22 @@ def observe():
                         cursors[key] = (offset,previous)
                     # The UI can await human input or parked background terminals.
                     screen = tmux('capture-pane','-p','-J','-t',pane,'-S','-35',check=False,sock=sock)
+                    cli_pid = mapping['cli_pid']
+                    if ('>_ OpenAI Codex (' in screen and _CODEX_IDLE_PLACEHOLDER in screen
+                            and native_codex_pids(pid, table) == [cli_pid]):
+                        try:
+                            cwd = process_cwd(cli_pid)
+                            home = user_home(process_codex_environment(cli_pid))
+                        except (OSError, ValueError, subprocess.SubprocessError):
+                            cwd, home = None, None
+                        if cwd and home is not None and codex_welcome_screen(screen, cwd, home):
+                            if detach_exited_codex(con, mapping):
+                                cursors.pop(key, None)
+                                overlays.pop(key, None)
+                                continue
                     if not sync_attention_overlay(con,sock,pane,pid,key,screen,previous,overlays) and event:
                         state,stamp,turn = event
                         record(con,sock,pane,pid,'codex',*state,event_time=stamp,event_key=turn,source='observer')
-                    cli_pid = mapping['cli_pid']
                     if native_codex_pids(pid, table) == [cli_pid]:
                         observation = codex_retry_observation(
                             screen, mapping['thread_id'], mapping['rollout_path'], previous,

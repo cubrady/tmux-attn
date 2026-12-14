@@ -7871,3 +7871,88 @@ test('card sheet model chip lazily loads catalog, enforces state locks, and hot-
   assert.equal(card.effort, 'xhigh');
   assert.match(ui.elements.get('sheet-model-status').textContent, /已切換.*\/model opus/);
 });
+
+test('markdown fenced code blocks wrap with language label, trim trailing newline, and copy cleanly', async () => {
+  const copied = [];
+  const ui = dashboard({
+    globals: {
+      marked: {
+        setOptions() {},
+        parse: text => text,
+      },
+      DOMPurify: { addHook() {}, sanitize: html => html },
+      navigator: { clipboard: { writeText: async text => { copied.push(text); } } },
+    },
+  });
+
+  const sampleHtml = '<p>1. 在終端機執行：</p>'
+    + '<pre><code class="language-bash">agy mcp add --type http notion https://mcp.notion.com/mcp\n</code></pre>'
+    + '<pre><code class="language-json">{\n  &quot;mcpServers&quot;: {\n    &quot;notion&quot;: { &quot;url&quot;: &quot;https://mcp.notion.com/mcp&quot; }\n  }\n}\n</code></pre>'
+    + '<pre><code>plain cmd\n</code></pre>';
+  const rendered = ui.context.renderMarkdown(sampleHtml);
+  assert.equal((rendered.match(/class="md-code-block"/g) || []).length, 3);
+  assert.equal((rendered.match(/data-code-copy/g) || []).length, 3);
+  assert.match(rendered, /<span class="md-code-lang">bash<\/span>/);
+  assert.match(rendered, /<span class="md-code-lang">json<\/span>/);
+  assert.match(rendered, /<pre><code class="language-bash">agy mcp add --type http notion https:\/\/mcp\.notion\.com\/mcp<\/code><\/pre>/);
+  assert.match(rendered, /<pre><code>plain cmd<\/code><\/pre>/);
+
+  // Clicking the copy button inside the reader copies the exact code text and shows feedback.
+  let openedReader = false;
+  ui.context.openReaderFromSheet = () => { openedReader = true; };
+  const timers = [];
+  ui.context.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
+  ui.context.clearTimeout = () => {};
+
+  const classes = new Set();
+  const makeCopyBtn = (codeText, { inReader = false } = {}) => {
+    const block = { querySelector: sel => (sel === 'pre code' ? { textContent: codeText } : null) };
+    const btn = {
+      innerHTML: '',
+      classList: {
+        add: c => classes.add(c),
+        remove: c => classes.delete(c),
+        contains: c => classes.has(c),
+      },
+      closest: sel => (sel === '.md-code-block' ? block
+        : sel === '[data-code-copy]' ? btn
+        : (inReader && sel === '#reader-body') ? ui.elements.get('reader-body') : null),
+    };
+    return btn;
+  };
+
+  // Reader click path
+  const readerBtn = makeCopyBtn('agy mcp add --type http notion https://mcp.notion.com/mcp', { inReader: true });
+  let prevented = false;
+  ui.elements.get('reader-body').listeners.click({
+    target: readerBtn,
+    preventDefault() { prevented = true; },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prevented, true);
+  assert.deepEqual(copied, ['agy mcp add --type http notion https://mcp.notion.com/mcp']);
+  assert.equal(classes.has('is-copied'), true);
+  assert.match(readerBtn.innerHTML, /已複製/);
+  assert.equal(ui.elements.get('reader-status').textContent, '已複製程式碼');
+  timers.at(-1).fn();
+  assert.equal(classes.has('is-copied'), false);
+  assert.match(readerBtn.innerHTML, /複製/);
+
+  // Sheet preview click path copies without triggering openReaderFromSheet.
+  ui.context.readerOpen = false;
+  const sheetBtn = makeCopyBtn('{\n  "mcpServers": {}\n}');
+  let stopped = false;
+  ui.elements.get('sheet-preview').listeners.click({
+    target: {
+      closest: sel => (sel === '[data-code-copy]' ? sheetBtn
+        : sel === '.preview-line[data-role]' ? { dataset: { role: 'agent', index: '0' } } : null),
+    },
+    preventDefault() {},
+    stopPropagation() { stopped = true; },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, true);
+  assert.equal(openedReader, false);
+  assert.equal(copied[1], '{\n  "mcpServers": {}\n}');
+  assert.equal(ui.elements.get('app-toast-text').textContent, '已複製');
+});
