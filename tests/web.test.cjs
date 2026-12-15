@@ -7956,3 +7956,59 @@ test('markdown fenced code blocks wrap with language label, trim trailing newlin
   assert.equal(copied[1], '{\n  "mcpServers": {}\n}');
   assert.equal(ui.elements.get('app-toast-text').textContent, '已複製');
 });
+
+test('window index badge is visually prominent on cards and message detail shows agent, model, effort, and target', () => {
+  const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
+  assert.match(html, /\.env > \.loc \{[^}]*border: 1px solid[\s\S]*?background:[\s\S]*?font-weight: 700;/);
+  assert.match(html, /\.env > \.loc::before \{[^}]*content: "#";/);
+  assert.match(html, /\.sheet-env \.loc \{[^}]*border: 1px solid[\s\S]*?font-weight: 700;/);
+  assert.match(html, /\.reader-meta \.loc \{[^}]*border: 1px solid[\s\S]*?font-weight: 700;/);
+  assert.match(html, /\.reader-meta \.effort \{[^}]*border: 1px solid/);
+
+  const ui = dashboard();
+  const a = {
+    host: 'Brian-MBP', state: 'IDLE', tracked: true, needs_review: true, reviewed: false,
+    pane: '%1', pid: '9', project: 'awesome-studio', title: 'QA review',
+    session: '0', window_index: 0, pane_index: 0,
+    cli: 'claude', agent: 'claude',
+    model: 'claude-sonnet-5-5', model_label: 'sonnet 5.5', effort: 'high',
+    branch: 'main', dirty: true,
+  };
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }, { name: 'cicd-1', ok: true }], agents: [a] });
+  ui.open(a);
+  assert.match(ui.elements.get('sheet-env').innerHTML, /class="loc" title="tmux 0:0\.0">0:0\.0</);
+  assert.match(ui.elements.get('sheet-env').innerHTML, /class="agent-name">claude</);
+
+  ui.context.showReader(a, { role: 'agent', host: 'Brian-MBP', pane: '%1', pid: '9', index: 0 });
+  const meta = ui.elements.get('reader-meta');
+  assert.equal(meta.hidden, false);
+  assert.match(meta.innerHTML, /class="loc" title="tmux 0:0\.0">0:0\.0</);
+  assert.match(meta.innerHTML, /class="cli sm claude"/);
+  assert.match(meta.innerHTML, /class="agent-name">claude</);
+  assert.match(meta.innerHTML, /class="model" title="claude-sonnet-5-5">claude-sonnet-5-5</);
+  assert.match(meta.innerHTML, /class="effort" title="思考強度">high</);
+  assert.match(meta.innerHTML, /class="host-chip tone-\d+" title="Brian-MBP">Brian-MBP</);
+
+  // Live poll updating model/effort refreshes the open reader header metadata too.
+  ui.render({
+    hosts: [{ name: 'Brian-MBP', ok: true }, { name: 'cicd-1', ok: true }],
+    agents: [{ ...a, model: 'claude-opus-5-5', effort: 'max' }],
+  });
+  assert.match(meta.innerHTML, /class="model" title="claude-opus-5-5">claude-opus-5-5</);
+  assert.match(meta.innerHTML, /class="effort" title="思考強度">max</);
+
+  // Fallback to model_label and XSS escaping; hides when agent has no metadata fields.
+  ui.context.fillReaderMeta({ cli: '<cli>', model_label: '<b>m</b>', effort: '"xhigh"' });
+  assert.equal(meta.hidden, false);
+  assert.doesNotMatch(meta.innerHTML, /<cli>|<b>/);
+  assert.match(meta.innerHTML, /&lt;cli&gt;/);
+  assert.match(meta.innerHTML, /&lt;b&gt;m&lt;\/b&gt;/);
+  assert.match(meta.innerHTML, /&quot;xhigh&quot;/);
+
+  const single = dashboard();
+  single.render({ hosts: [{ name: 'only', ok: true }], agents: [] });
+  single.context.fillReaderMeta({ project: 'plain' });
+  const singleMeta = single.elements.get('reader-meta');
+  assert.equal(singleMeta.hidden, true);
+  assert.equal(singleMeta.innerHTML, '');
+});
