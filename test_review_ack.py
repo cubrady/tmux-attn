@@ -591,6 +591,44 @@ class ReviewAcknowledgementTests(unittest.TestCase):
         self.assertFalse(body['viewable'])
         self.assertTrue(self.item()['unread'])
 
+    def test_observer_recovered_claude_snapshot_binds_prior_stop_marker_and_acknowledges(self):
+        self.completed_claude_snapshot(summary_time=1100.021)
+        a.record(self.con, 'socket', '%1', '123', 'claude', 'RUNNING',
+                 'Subagent finished; parent may continue', event_time=1110)
+        a.record(self.con, 'socket', '%1', '123', 'claude', 'IDLE',
+                 'Response ends with a question; review suggested', True,
+                 event_time=1153, source='observer')
+        code, body = a.dispatch_preview(dict(pane='%1', pid='123'))
+        self.assertEqual(code, 200)
+        self.assertEqual(body['preview']['agent'], 'Current answer')
+        self.assertTrue(body['viewable'])
+        self.assertTrue(self.item()['unread'])
+        ack_code, ack_body = a.dispatch_ack(dict(pane='%1', pid='123', revision=body['revision']))
+        self.assertEqual(ack_code, 200)
+        self.assertTrue(ack_body['ok'])
+        self.assertFalse(ack_body['unread'])
+        self.assertFalse(self.item()['unread'])
+        self.assertEqual(a.attention_category(self.item()), 'idle')
+
+    def test_observer_recovered_claude_still_rejects_stale_transcript_after_new_user(self):
+        self.completed_claude_snapshot(summary_time=1100.021)
+        a.record(self.con, 'socket', '%1', '123', 'claude', 'RUNNING', 'Working', event_time=1110)
+        a.remember_preview(self.con, 'socket', '%1', '123', user='New task')
+        a.record(self.con, 'socket', '%1', '123', 'claude', 'IDLE',
+                 'Response finished; review needed', True, event_time=1153, source='observer')
+        code, body = a.dispatch_preview(dict(pane='%1', pid='123'))
+        self.assertEqual(code, 200)
+        self.assertFalse(body['viewable'])
+        self.assertTrue(self.item()['unread'])
+        self.completed_claude_snapshot(summary_time=1100.021, later_user=True)
+        a.record(self.con, 'socket', '%1', '123', 'claude', 'RUNNING', 'Working', event_time=1110)
+        a.record(self.con, 'socket', '%1', '123', 'claude', 'IDLE',
+                 'Response finished; review needed', True, event_time=1153, source='observer')
+        code, body = a.dispatch_preview(dict(pane='%1', pid='123'))
+        self.assertEqual(code, 200)
+        self.assertFalse(body['viewable'])
+        self.assertTrue(self.item()['unread'])
+
     def test_previous_completed_marker_cannot_bind_new_interrupted_turn(self):
         self.completed_claude_snapshot()
         a.record(self.con, 'socket', '%1', '123', 'claude', 'RUNNING', 'Working', event_time=1100.5)

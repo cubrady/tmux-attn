@@ -1890,9 +1890,15 @@ def completed_transcript_matches_revision(path, row, displayed_agent, *, lines=N
                         final_time, matched = timestamp(entry), False
                     elif kind == 'system' and entry.get('subtype') == 'stop_hook_summary':
                         stopped = timestamp(entry)
+                        updated = float(row['updated'])
+                        within_window = (
+                            stopped is not None and stopped <= updated + 2
+                            if row.get('source') == 'observer'
+                            else stopped is not None and 0 <= stopped - updated <= 2
+                        )
                         matched = (bool(final_text) and final_time is not None and stopped is not None
                                    and stopped >= final_time and not entry.get('preventedContinuation')
-                                   and 0 <= stopped - float(row['updated']) <= 2)
+                                   and within_window)
     except (OSError, TypeError, ValueError):
         return False
     return matched and clip_preview(final_text, PREVIEW_CHARS_FULL) == displayed_agent
