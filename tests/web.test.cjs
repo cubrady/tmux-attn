@@ -1567,9 +1567,56 @@ test('images cannot be added while a send is in flight', async () => {
   const pending = t.ui.elements.get('sheet-form').listeners.submit(submitEvent());
   await flush();
   assert.equal(t.ui.elements.get('sheet-attach').disabled, true);
+  assert.equal(t.ui.elements.get('sheet-paste').disabled, true);
   t.heldSends.forEach(release => release());
   await pending;
   assert.equal(t.ui.elements.get('sheet-attach').disabled, false);
+  assert.equal(t.ui.elements.get('sheet-paste').disabled, false);
+});
+
+test('pasting an image into the composer attaches it; plain text paste stays native', async () => {
+  const t = uploader();
+  const form = t.ui.elements.get('sheet-form');
+
+  let textPrevented = false;
+  form.listeners.paste({
+    clipboardData: { files: [], items: [] },
+    preventDefault() { textPrevented = true; },
+  });
+  assert.equal(textPrevented, false);
+  assert.equal(t.chipKeys().length, 0);
+
+  let imagePrevented = false;
+  form.listeners.paste({
+    clipboardData: {
+      files: [imageFile('clip.png', 'image/png')],
+      items: [],
+    },
+    preventDefault() { imagePrevented = true; },
+  });
+  await flush();
+  assert.equal(imagePrevented, true);
+  assert.equal(t.chipKeys().length, 1);
+  assert.deepEqual(t.uploads().map(call => call.body), [
+    { host: 'lab', pane: '%1', pid: '123', data: 'b64-clip.png' },
+  ]);
+});
+
+test('the paste button inserts clipboard text and explains when clipboard read is unavailable', async () => {
+  const t = uploader();
+  t.ui.context.navigator.clipboard = {
+    async readText() { return 'from clipboard'; },
+  };
+  await t.ui.elements.get('sheet-paste').listeners.click();
+  await flush();
+  assert.equal(t.ui.elements.get('sheet-text').value, 'from clipboard');
+
+  t.ui.elements.get('sheet-text').value = '';
+  t.ui.context.navigator.clipboard = {};
+  await t.ui.elements.get('sheet-paste').listeners.click();
+  await flush();
+  assert.match(t.ui.elements.get('sheet-status').textContent, /無法讀取剪貼簿|無法貼上|長按/);
+  assert.equal(t.ui.elements.get('sheet-text').value, '');
 });
 
 test('a sheet closed while an image is still being prepared never uploads it', async () => {
@@ -2932,11 +2979,13 @@ test('the reply sheet has no trash button and keeps attach and send inside one c
   assert.doesNotMatch(html, /id="sheet-kill"/);
   const form = html.slice(html.indexOf('<form class="sheet-compose"'), html.indexOf('</form>', html.indexOf('<form class="sheet-compose"')));
   const box = form.slice(form.indexOf('<div class="composer"'), form.indexOf('id="sheet-status"'));
-  for (const id of ['sheet-attachments', 'sheet-text', 'sheet-attach', 'sheet-send']) {
+  for (const id of ['sheet-attachments', 'sheet-text', 'sheet-attach', 'sheet-paste', 'sheet-send']) {
     assert.ok(box.includes(`id="${id}"`), `${id} belongs inside .composer`);
   }
   assert.ok(box.indexOf('id="sheet-attachments"') < box.indexOf('id="sheet-text"'), 'thumbnails sit above the text');
   assert.ok(box.indexOf('id="sheet-text"') < box.indexOf('id="sheet-attach"'), 'the toolbar sits below the text');
+  assert.ok(box.indexOf('id="sheet-attach"') < box.indexOf('id="sheet-paste"'), 'paste sits beside attach');
+  assert.ok(box.indexOf('id="sheet-paste"') < box.indexOf('id="sheet-send"'), 'send stays at the end of the bar');
 });
 
 const HUB = '5d18590aaaaa';
