@@ -158,12 +158,12 @@ test('host filter updates summary and cards while keeping fleet counts', () => {
     target: { closest: () => ({ dataset: { host: name } }) },
   });
   click('alpha');
-  assert.match(ui.elements.get('summary').innerHTML, /🙋 1/);
-  assert.match(ui.elements.get('summary').innerHTML, /🏃 0/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'wait'), 1);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'running'), 0);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /group-running/);
   assert.match(ui.elements.get('hosts').innerHTML, /全部<span class="count">\(2\)/);
   click('');
-  assert.match(ui.elements.get('summary').innerHTML, /🏃 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'running'), 1);
   assert.match(ui.elements.get('list').innerHTML, /group-running/);
 });
 
@@ -177,7 +177,7 @@ test('unnamed local agents count against the local host and stale filters clear'
     agents: [agent('', 'IDLE', true, true)] });
   assert.deepEqual(hostNames(ui.elements.get('hosts')), ['local-machine']);
   assert.match(ui.elements.get('hosts').innerHTML, /local-machine.*?\(1\)/);
-  assert.match(ui.elements.get('summary').innerHTML, /👀 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 1);
   assert.doesNotMatch(ui.elements.get('meta').textContent, /篩選/);
 });
 
@@ -255,20 +255,20 @@ test('project selection combines agents, hosts and Later, and scopes cards and s
   assert.match(list.innerHTML, /alpha-agy/);
   assert.match(list.innerHTML, /id="group-later"[\s\S]*beta-claude/);
   assert.doesNotMatch(list.innerHTML, /beta-codex|alpha-zsh/);
-  assert.match(summary.innerHTML, /🙋 1/);
-  assert.match(summary.innerHTML, /🏃 1/);
+  assert.equal(statCount(summary.innerHTML, 'wait'), 1);
+  assert.equal(statCount(summary.innerHTML, 'running'), 1);
   assert.match(summary.innerHTML, /稍後 1/);
   assert.match(chips.innerHTML, /data-project-filter="tmux" aria-pressed="true"/);
   pickProject(ui, 'minday');
   assert.match(list.innerHTML, /beta-codex/);
   assert.doesNotMatch(list.innerHTML, /alpha-codex|alpha-agy|beta-claude/);
-  assert.match(summary.innerHTML, /🏃 1/);
+  assert.equal(statCount(summary.innerHTML, 'running'), 1);
   assert.doesNotMatch(summary.innerHTML, /summary-later/);
   assert.match(ui.elements.get('meta').textContent, /專案 Minday/);
   pickProject(ui, '');
   assert.match(list.innerHTML, /alpha-zsh/);
-  assert.match(summary.innerHTML, /🙋 1/);
-  assert.match(summary.innerHTML, /🏃 2/);
+  assert.equal(statCount(summary.innerHTML, 'wait'), 1);
+  assert.equal(statCount(summary.innerHTML, 'running'), 2);
 });
 
 test('only repeated tracked projects share a tint across status, hosts and filters', () => {
@@ -364,7 +364,7 @@ test('project chips and wait notice follow host selection, and wait navigation k
   assert.equal(group.scrolled, true);
   assert.match(ui.elements.get('list').innerHTML, /alpha-claude/);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /beta-/);
-  assert.match(ui.elements.get('summary').innerHTML, /🙋 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'wait'), 1);
   assert.match(ui.elements.get('project-filters').innerHTML, /data-project-filter="" aria-pressed="true"/);
 });
 
@@ -516,7 +516,8 @@ test('review cards show the agent icon without restoring host chips or sheet tar
   assert.doesNotMatch(card, /class="card-title">%1<\/span>/);
   ui.open(current);
   assert.equal(ui.elements.has('sheet-target'), false);
-  assert.equal(ui.elements.get('sheet-title').textContent, '👀 未命名專案');
+  assert.equal(ui.elements.get('sheet-title').textContent, '未命名專案');
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'review');
   const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
   assert.doesNotMatch(html, /\.host\.tone-7|\.sheet-sub \{/);
 });
@@ -541,6 +542,12 @@ function review(project, revision, acknowledged, updated = revision) {
     pending: revision > acknowledged, updated, preview: { agent: `result ${revision}` } };
 }
 
+// The summary shows each state as label + number (no emoji); read the number for one state.
+function statCount(html, group) {
+  const m = html.match(new RegExp(`data-group="${group}"[^>]*>(?:(?!</button>)[\\s\\S])*?<span class="n">(\\d+)</span>`));
+  return m ? Number(m[1]) : null;
+}
+
 function response(data, ok = true) {
   return { ok, status: ok ? 200 : 409, json: async () => data };
 }
@@ -560,11 +567,11 @@ test('unread results stay in review and viewed results move to idle, newest firs
   assert.match(list, /class="card review unread newest"/);
   assert.match(list, /class="card idle"/);
   assert.doesNotMatch(list, /未看|已看/);
-  assert.match(ui.elements.get('summary').innerHTML, /👀 2/);
-  assert.match(ui.elements.get('summary').innerHTML, /class="l">待看<\/div>/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 2);
+  assert.match(ui.elements.get('summary').innerHTML, /class="l">待看<\/span>/);
   assert.doesNotMatch(ui.elements.get('summary').innerHTML, />未看|>已看|>結果|class="secondary"/);
   assert.match(ui.elements.get('summary').innerHTML, /aria-label="待看 2，跳到待看"/);
-  assert.match(ui.elements.get('summary').innerHTML, /💤 2/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 2);
 });
 
 test('only viewed results disable review navigation and enable idle; legacy pending stays unread', () => {
@@ -572,18 +579,18 @@ test('only viewed results disable review navigation and enable idle; legacy pend
   ui.render({ agents: [review('seen', 1, 1)] });
   const summary = ui.elements.get('summary').innerHTML;
   assert.match(summary, /data-group="review" disabled/);
-  assert.match(summary, /👀 0/);
-  assert.match(summary, /💤 1/);
+  assert.equal(statCount(summary, 'review'), 0);
+  assert.equal(statCount(summary, 'idle'), 1);
   assert.match(summary, /data-group="idle" title="跳到閒置"/);
-  assert.match(summary, /class="l">待看<\/div>/);
+  assert.match(summary, /class="l">待看<\/span>/);
   ui.render({ agents: [agent('legacy', 'IDLE', true, true)] });
   assert.match(ui.elements.get('list').innerHTML, /class="card review unread newest"/);
-  assert.match(ui.elements.get('summary').innerHTML, /👀 1/);
-  assert.match(ui.elements.get('summary').innerHTML, /💤 0/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 1);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 0);
   ui.render({ agents: [] });
   assert.match(ui.elements.get('summary').innerHTML, /data-group="review" disabled/);
-  assert.match(ui.elements.get('summary').innerHTML, /👀 0/);
-  assert.match(ui.elements.get('summary').innerHTML, /class="l">待看<\/div>/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 0);
+  assert.match(ui.elements.get('summary').innerHTML, /class="l">待看<\/span>/);
 });
 
 test('later sessions leave the Web idle count and appear in a collapsed group', () => {
@@ -591,10 +598,10 @@ test('later sessions leave the Web idle count and appear in a collapsed group', 
   const parked = { ...review('tomorrow', 2, 2), later: true };
   ui.render({ agents: [parked, review('now', 2, 2)] });
   const list = ui.elements.get('list').innerHTML;
-  assert.match(ui.elements.get('summary').innerHTML, /💤 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 1);
   assert.match(ui.elements.get('summary').innerHTML, /class="summary-later" data-later-jump aria-label="稍後 1，展開並跳到稍後"/);
   assert.match(list, /<details class="later-group" id="group-later">/);
-  assert.match(list, /🗃️ 稍後 <span class="count">1<\/span>/);
+  assert.match(list, /<svg class="ico ico-archive"[\s\S]*?<\/svg>稍後 <span class="count">1<\/span>/);
   assert.match(list, /<\/summary><div class="later-cards">.*aria-label="移回 tomorrow".*<\/div><\/details>/s);
   assert.match(list, /aria-label="放到稍後 now"/);
   assert.match(list, /class="card-later" data-later="1"[^>]*><svg/);
@@ -887,19 +894,19 @@ test('review and idle counts reflect only selected hosts', () => {
   const click = name => ui.elements.get('hosts').listeners.click({
     target: { closest: () => ({ dataset: { host: name } }) },
   });
-  assert.match(ui.elements.get('summary').innerHTML, /👀 1/);
-  assert.match(ui.elements.get('summary').innerHTML, /💤 2/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 1);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 2);
   click('alpha');
-  assert.match(ui.elements.get('summary').innerHTML, /👀 1/);
-  assert.match(ui.elements.get('summary').innerHTML, /💤 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 1);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 1);
   click('alpha');
   click('beta');
-  assert.match(ui.elements.get('summary').innerHTML, /👀 0/);
-  assert.match(ui.elements.get('summary').innerHTML, /💤 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 0);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 1);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /alpha-unread|alpha-seen/);
   click('');
-  assert.match(ui.elements.get('summary').innerHTML, /👀 1/);
-  assert.match(ui.elements.get('summary').innerHTML, /💤 2/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 1);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 2);
 });
 
 test('successful rendered preview acknowledges its exact version and newer fleet content stays unread', async () => {
@@ -920,9 +927,10 @@ test('successful rendered preview acknowledges its exact version and newer fleet
   assert.deepEqual(calls.map(call => call.url), ['/api/preview', '/api/ack']);
   assert.equal(calls[1].body.revision, 2);
   assert.deepEqual(calls[1].body, { host: 'work', pane: '%task', pid: '123', revision: 2 });
-  assert.match(ui.elements.get('summary').innerHTML, /👀 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 1);
   assert.match(ui.elements.get('sheet-preview').innerHTML, /displayed version 2/);
-  assert.match(ui.elements.get('sheet-title').textContent, /^💤 task/);
+  assert.match(ui.elements.get('sheet-title').textContent, /^task/);
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'idle');
   ui.close();
   assert.match(ui.elements.get('list').innerHTML, /review unread/);
 });
@@ -939,18 +947,19 @@ test('successful acknowledgement moves result into idle, survives stale fleet an
   ui.render({ agents: [current] });
   ui.open(current);
   await settle();
-  assert.match(ui.elements.get('summary').innerHTML, /👀 0/);
-  assert.match(ui.elements.get('summary').innerHTML, /💤 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 0);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 1);
   assert.match(ui.elements.get('summary').innerHTML, /data-group="review" disabled/);
   assert.match(ui.elements.get('list').innerHTML, /class="card idle selected"/);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /class="emoji"/);
   assert.doesNotMatch(ui.elements.get('list').innerHTML, /未看|已看/);
   assert.match(ui.elements.get('list').innerHTML, /已完成，已查看（背景工作仍在運行）/);
-  assert.doesNotMatch(ui.elements.get('list').innerHTML, /尚未查看|👀<\/span>/);
+  assert.doesNotMatch(ui.elements.get('list').innerHTML, /尚未查看|id="group-review"/);
   assert.equal(current.reason, '已完成，尚未查看（背景工作仍在運行）');
   assert.equal(current.emoji, '👀');
   assert.equal(ui.elements.get('sheet-reason').textContent, '已完成，已查看（背景工作仍在運行）');
-  assert.match(ui.elements.get('sheet-title').textContent, /^💤 task/);
+  assert.match(ui.elements.get('sheet-title').textContent, /^task/);
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'idle');
   ui.render({ agents: [current] });
   ui.refreshPreview();
   await settle();
@@ -958,7 +967,8 @@ test('successful acknowledgement moves result into idle, survives stale fleet an
   ui.close();
   ui.open(current);
   await settle();
-  assert.match(ui.elements.get('sheet-title').textContent, /^💤 task/);
+  assert.match(ui.elements.get('sheet-title').textContent, /^task/);
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'idle');
   assert.equal(ui.elements.get('sheet-reason').textContent, '已完成，已查看（背景工作仍在運行）');
 });
 
@@ -975,15 +985,15 @@ test('failed acknowledgement stays unread and retries only on explicit refresh o
   ui.open(current);
   await settle();
   assert.match(ui.elements.get('sheet-status').textContent, /儲存失敗/);
-  assert.match(ui.elements.get('summary').innerHTML, /👀 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 1);
   ui.render({ agents: [current] });
   await settle();
   assert.equal(ackAttempts, 1);
   ui.refreshPreview();
   await settle();
   assert.equal(ackAttempts, 2);
-  assert.match(ui.elements.get('summary').innerHTML, /👀 0/);
-  assert.match(ui.elements.get('summary').innerHTML, /💤 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 0);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 1);
 });
 
 test('history shows a message\'s attachments under that message only', async () => {
@@ -1026,7 +1036,7 @@ test('failed, cached, empty or action-needed previews never acknowledge', async 
     ui.open(current);
     await settle();
     assert.deepEqual(calls.filter(url => url !== '/api/message'), ['/api/preview']);
-    assert.match(ui.elements.get('summary').innerHTML, /👀 1/);
+    assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 1);
     if (data.viewable === false) {
       assert.equal(ui.elements.get('sheet-status').textContent, '最新內容尚未就緒，請稍後重新整理。');
       assert.equal(ui.elements.get('sheet-status').className, 'sheet-feedback');
@@ -1094,7 +1104,8 @@ test('refreshing or reopening the same version waits for its in-flight acknowled
       resolveAck(response({ ok, acknowledged: ok ? 2 : 0 }, ok));
       await settle();
       assert.equal(ackCalls, 1);
-      assert.equal(ui.elements.get('sheet-title').textContent, `${ok ? '💤' : '👀'} task`);
+      assert.equal(ui.elements.get('sheet-title').textContent, 'task');
+      assert.equal(ui.elements.get('sheet-title').dataset.state, ok ? 'idle' : 'review');
       assert.equal(ui.elements.get('sheet-reason').textContent, ok ? '已完成，已查看' : current.reason);
       assert.match(ui.elements.get('sheet-preview').innerHTML, /version 2/);
       if (!ok) assert.match(ui.elements.get('sheet-status').textContent, /儲存失敗/);
@@ -1119,11 +1130,12 @@ test('late acknowledgement updates its result without changing a different open 
   await settle();
   resolveAck(response({ ok: true, acknowledged: 1 }));
   await settle();
-  assert.equal(ui.elements.get('sheet-title').textContent, '👀 second');
+  assert.equal(ui.elements.get('sheet-title').textContent, 'second');
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'review');
   assert.equal(ui.elements.get('sheet-reason').textContent, 'second reason');
   assert.match(ui.elements.get('sheet-preview').innerHTML, /%second/);
-  assert.match(ui.elements.get('summary').innerHTML, /👀 1/);
-  assert.match(ui.elements.get('summary').innerHTML, /💤 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 1);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 1);
 });
 
 test('polling keeps open sheet content and metadata stable until explicit refresh', async () => {
@@ -1208,14 +1220,14 @@ test('preview network failure preserves unread and can retry on reopen', async (
   ui.open(current);
   await settle();
   assert.match(ui.elements.get('sheet-status').textContent, /預覽載入失敗/);
-  assert.match(ui.elements.get('summary').innerHTML, /👀 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 1);
   assert.deepEqual(calls, ['/api/preview']);
   ui.close();
   ui.open(current);
   await settle();
   assert.deepEqual(calls, ['/api/preview', '/api/preview', '/api/message', '/api/ack']);
-  assert.match(ui.elements.get('summary').innerHTML, /👀 0/);
-  assert.match(ui.elements.get('summary').innerHTML, /💤 1/);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'review'), 0);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'idle'), 1);
 });
 
 test('transient host failure retains last-known-good sessions until stale TTL expires', () => {
@@ -2652,7 +2664,7 @@ test('a card for a running agent shows its latest prompt when there is no result
 test('a card parked on background work is still a running card, marked with its own icon', () => {
   const parked = cardHtmlFor({ state: 'RUNNING', pending: false, background_wait: true, reason: '等待背景工作（1 shell）· 可先看進度' });
   assert.match(parked, /class="card running/);
-  assert.match(parked, /<span class="emoji"[^>]*>⏳<\/span>/);
+  assert.match(parked, /<span class="status-mark"[^>]*><svg class="ico ico-hourglass"/);
   assert.match(parked, /class="reason"[^>]*>等待背景工作（1 shell）/);
   for (const overrides of [{ reason: '正在工作' }, { background_wait: false }, {}]) {
     const working = cardHtmlFor({ state: 'RUNNING', pending: false, ...overrides });
@@ -5928,7 +5940,7 @@ test('section jumps clear the slim phone bar and fall back to the header elsewhe
   ui.document.getElementById = id => (id === 'group-later' || id === 'group-wait') ? group : ui.elements.get(id);
   const hosts = [{ name: 'alpha', ok: true }];
   ui.render({ hosts, agents: [{ ...review('one', 2, 2), host: 'alpha', later: true }, filterSession('codex', 'alpha', 'WAIT')] });
-  assert.match(ui.elements.get('summary').innerHTML, /<span class="later-word"> 稍後<\/span>/);
+  assert.match(ui.elements.get('summary').innerHTML, /<span class="later-word">稍後<\/span>/);
   const jumpLater = () => ui.elements.get('summary').listeners.click({ target: { closest: s => s === '[data-later-jump]' ? {} : null } });
   const jumpWait = () => ui.elements.get('summary').listeners.click({ target: { closest: s => s === '.stat[data-group]' ? { dataset: { group: 'wait' } } : null } });
 
@@ -6081,7 +6093,7 @@ test('compact quota ribbon renders by default, merges shared exhausted windows, 
   assert.match(box.innerHTML, /id="usage-ribbon">/);
   assert.match(box.innerHTML, /id="usage-panel" hidden>/);
   // Shared exhausted reset windows collapse into a single compact danger row while Bot remains visible.
-  assert.match(box.innerHTML, /⛔ 月·API·Auto 已用盡/);
+  assert.match(box.innerHTML, /<svg class="ico ico-ban"[\s\S]*?<\/svg>月·API·Auto 已用盡/);
   assert.match(box.innerHTML, /預計 3h 26m 後用盡/);
   // Account with >2 windows shows an overflow badge in compact mode.
   assert.match(box.innerHTML, /\+1<\/span>/);

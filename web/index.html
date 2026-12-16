@@ -509,7 +509,7 @@
       margin-top: 0;
       min-height: 0;
       font-size: 0.75rem;
-      font-weight: 600;
+      font-weight: 500;
       letter-spacing: 0.01em;
       color: var(--muted);
     }
@@ -1367,6 +1367,40 @@
     }
     .card-later[aria-disabled="true"], .sheet-later[aria-disabled="true"] { cursor: default; opacity: 0.85; }
     .card-later:focus-visible, .sheet-later:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    /* Inline stroke icons size with the text they sit in. */
+    .ico { display: inline-block; flex: 0 0 auto; width: 1em; height: 1em; vertical-align: -0.125em; }
+    /* State colour shared by section headings, the summary and the sheet title. */
+    :is(.section, .stat)[data-group="wait"], .sheet-title[data-state="wait"] { --state-color: var(--wait); }
+    :is(.section, .stat)[data-group="review"], .sheet-title[data-state="review"] { --state-color: var(--review); }
+    :is(.section, .stat)[data-group="running"], .sheet-title:is([data-state="running"], [data-state="background"]) { --state-color: var(--running); }
+    .state-dot, .stat-dot {
+      flex: 0 0 auto;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--state-color, var(--idle));
+    }
+    .section-title { display: inline-flex; align-items: center; gap: 8px; }
+    .section-title .ico { width: 14px; height: 14px; color: var(--muted); }
+    .stat:disabled .stat-dot { display: none; }
+    .stat[data-group="running"]:not(:disabled) .stat-dot {
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--running) 18%, transparent);
+    }
+    .summary-later .ico, .later-group summary .ico { width: 14px; height: 14px; }
+    .later-group summary .ico { margin-right: 6px; vertical-align: -0.15em; }
+    :is(.usage-pace, .usage-compact-pace, .usage-exhausted-label, .filter-alert-pill) .ico { margin-right: 4px; }
+    .usage-win-pct .ico { width: 0.85em; height: 0.85em; margin-right: 2px; }
+    .sheet-title[data-state]::before {
+      content: "";
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      margin-right: 8px;
+      border-radius: 50%;
+      vertical-align: 0.12em;
+      background: var(--state-color, var(--idle));
+    }
+    .sheet-title[data-state="background"]::before { opacity: 0.55; }
     .sr-only {
       position: absolute;
       width: 1px;
@@ -1517,12 +1551,13 @@
       gap: 10px;
       min-width: 0;
     }
-    .emoji {
-      font-size: 0.9375rem;
-      line-height: 1.4;
+    .status-mark {
+      display: inline-flex;
       flex: 0 0 auto;
-      margin-top: 5px;
+      margin-top: 6px;
+      color: var(--muted);
     }
+    .status-mark .ico { width: 15px; height: 15px; }
     .project { min-width: 0; overflow-wrap: anywhere; }
     .session-heading {
       flex: 1;
@@ -4410,6 +4445,34 @@
       }
     }
 
+    @media (min-width: 601px) {
+      .brand-actions > .work-open {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 32px;
+        padding: 0 12px 0 10px;
+        border: 0;
+        background: var(--fg);
+        color: var(--bg);
+        font-size: 0.8125rem;
+        font-weight: 500;
+      }
+      .brand-actions > .work-open:hover { background: color-mix(in srgb, var(--fg) 86%, var(--bg)); }
+      .work-open-plus .ico { width: 15px; height: 15px; display: block; }
+    }
+    @media (min-width: 1024px) {
+      .topbar {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        align-items: center;
+        column-gap: 20px;
+      }
+      .brand { display: contents; }
+      .topbar-live { order: 1; margin-top: 0; }
+      .brand-actions { order: 2; grid-column: 3; }
+    }
+
     @media (min-width: 1200px) {
       :root {
         --max: 96rem;
@@ -4613,29 +4676,33 @@
         grid-template-columns: none;
         grid-auto-flow: column;
         grid-auto-columns: minmax(0, 1fr);
-        gap: 1px;
-        background: var(--line);
-        border: 1px solid var(--line);
-        border-radius: 8px;
+        gap: 2px;
+        padding: 3px;
+        background: var(--bg-elevated);
+        border: 0;
+        border-radius: 10px;
         overflow: hidden;
       }
       .stat {
         display: flex;
+        flex-direction: column;
         align-items: center;
         justify-content: center;
+        gap: 1px;
         width: 100%;
         min-height: 40px;
-        padding: 4px 2px;
+        padding: 3px 2px;
         border: 0;
-        border-radius: 0;
-        background: var(--card);
+        border-radius: 7px;
       }
       .stat:disabled {
-        background: var(--card);
+        background: transparent;
         border: 0;
       }
-      .stat .n { font-size: 0.9375rem; }
-      .stat .l, .later-word {
+      .stat .n { order: -1; font-size: 0.9375rem; line-height: 1.1; }
+      .stat .l { font-size: 0.65rem; line-height: 1.1; white-space: nowrap; }
+      .stat .stat-dot { display: none; }
+      .later-word {
         position: absolute;
         width: 1px;
         height: 1px;
@@ -4653,8 +4720,8 @@
         justify-content: center;
         font-size: 0.75rem;
         border: 0;
-        border-radius: 0;
-        background: var(--card);
+        border-radius: 7px;
+        background: transparent;
       }
       .live { order: 2; }
       .live[data-state="loading"], .live[data-state="live"], .live[data-state="updating"] { font-size: 0; gap: 0; padding: 7px; max-width: none; }
@@ -4688,6 +4755,7 @@
         line-height: 1;
         box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
       }
+      .brand-actions > .work-open .work-open-plus .ico { width: 24px; height: 24px; display: block; }
       .brand-actions > .work-open .work-open-label {
         position: absolute;
         width: 1px;
@@ -5232,7 +5300,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             <span class="settings-dot" id="settings-dot" hidden aria-hidden="true"></span>
           </button>
-          <button type="button" class="work-open" id="work-open"><span class="work-open-plus" aria-hidden="true">＋</span><span class="work-open-label"> 開新工作</span></button>
+          <button type="button" class="work-open" id="work-open"><span class="work-open-plus" aria-hidden="true"><svg class="ico ico-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span><span class="work-open-label">開新工作</span></button>
         </div>
       </div>
       <div class="refresh-bar" id="refresh-bar" hidden aria-hidden="true"></div>
@@ -6310,7 +6378,24 @@
     });
     document.getElementById('work-form').addEventListener('submit', startWork);
 
+    // Text-only surfaces (browser notifications) keep the shared emoji vocabulary; the page itself uses dots and icons.
     const SECTION_EMOJI = { wait: '🙋', review: '👀', running: '🏃', idle: '💤', shell: '💻' };
+    // One stroke-icon set for the dashboard chrome (states themselves are shown as coloured dots).
+    const ICON_PATHS = {
+      terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
+      archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v12h14V8M10 12h4"/>',
+      hourglass: '<path d="M5 22h14M5 2h14"/><path d="M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22"/><path d="M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"/>',
+      zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
+      ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+      alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+      plus: '<path d="M12 5v14M5 12h14"/>',
+    };
+    function iconSvg(name) {
+      return `<svg class="ico ico-${name}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
+    }
+    function sectionMark(key) {
+      return key === 'shell' ? iconSvg('terminal') : '<span class="state-dot" aria-hidden="true"></span>';
+    }
     // Reasons that only repeat what the emoji, badge and section title already say.
     const GENERIC_REASONS = new Set(['已完成，尚未查看', '已完成，已查看', '閒置，等待新任務', '正在工作']);
     let selectedKey = '';
@@ -7167,7 +7252,7 @@
         if (item.kind === 'exhausted') {
           const label = item.tags.join('·');
           return `<div class="usage-compact-exhausted">` +
-            `<span class="usage-exhausted-label">⛔ ${escapeHtml(label)} 已用盡</span>` +
+            `<span class="usage-exhausted-label">${iconSvg('ban')}${escapeHtml(label)} 已用盡</span>` +
             (item.reset ? `<span class="usage-exhausted-reset">${escapeHtml(item.reset)}</span>` : '') +
           `</div>`;
         }
@@ -7183,7 +7268,7 @@
           const eta = Number.isFinite(win.pace?.etaSeconds) && win.pace.etaSeconds > 0
             ? `預計 ${formatUsageDurationSec(win.pace.etaSeconds)} 後用盡`
             : (Number.isFinite(win.pace?.deltaPercent) && win.pace.deltaPercent > 0 ? `超前 ${win.pace.deltaPercent}%` : '消耗偏快');
-          paceLine = `<div class="usage-compact-pace">⚡ ${escapeHtml(eta)}</div>`;
+          paceLine = `<div class="usage-compact-pace">${iconSvg('zap')}${escapeHtml(eta)}</div>`;
         }
         return `<div class="usage-compact-row">` +
           `<span class="usage-compact-tag" title="${escapeHtml(win.label || tag)}">${escapeHtml(tag)}</span>` +
@@ -7192,7 +7277,7 @@
             expectedTick +
           `</span>` +
           `<span class="usage-compact-stat">` +
-            `<span class="usage-win-pct tone-${wTone}">${paceRisk && items.length > 1 ? '⚡' : ''}${remainPct}%</span>` +
+            `<span class="usage-win-pct tone-${wTone}">${paceRisk && items.length > 1 ? iconSvg('zap') : ''}${remainPct}%</span>` +
             (shortReset ? `<span class="usage-win-reset">${escapeHtml(shortReset)}</span>` : '') +
           `</span>` +
         `</div>` + paceLine;
@@ -7318,13 +7403,13 @@
             : '';
           let paceHtml = '';
           if (remainPct <= 0) {
-            paceHtml = `<div class="usage-pace tone-danger">⛔ 已用盡${resetInfo ? ` · ${escapeHtml(resetInfo)}` : ''}</div>`;
+            paceHtml = `<div class="usage-pace tone-danger">${iconSvg('ban')}已用盡${resetInfo ? ` · ${escapeHtml(resetInfo)}` : ''}</div>`;
           } else if (win.pace && win.pace.willLastToReset === false) {
             const delta = Number.isFinite(win.pace.deltaPercent) && win.pace.deltaPercent > 0 ? `超前 ${win.pace.deltaPercent}%` : '消耗偏快';
             const eta = Number.isFinite(win.pace.etaSeconds) && win.pace.etaSeconds > 0
               ? ` · 預計 ${formatUsageDurationSec(win.pace.etaSeconds)} 後用盡`
               : '';
-            paceHtml = `<div class="usage-pace">⚡ ${escapeHtml(delta + eta)}</div>`;
+            paceHtml = `<div class="usage-pace">${iconSvg('zap')}${escapeHtml(delta + eta)}</div>`;
           }
           return `<div class="usage-win">` +
             (acc.provider === 'antigravity' ? `<div class="usage-win-tag">${escapeHtml(win.label)}</div>` : '') +
@@ -8594,10 +8679,10 @@
     function attentionDisplay(a) {
       const cat = category(a);
       const reviewed = cat === 'idle' && (a.needs_review || a.reviewed) && !isUnread(a);
-      // ⏳ = running but parked on background work; it still counts and sorts as running.
-      const emoji = cat === 'running' && a.background_wait ? '⏳' : SECTION_EMOJI[cat];
+      // "background" = running but parked on background work; it still counts and sorts as running.
+      const mark = cat === 'running' && a.background_wait ? 'background' : cat;
       const reason = reviewed ? String(a.reason || '').replace('尚未查看', '已查看') : a.reason;
-      return { cat, reviewed, emoji, reason };
+      return { cat, reviewed, mark, reason };
     }
     function canKill(a) {
       return Boolean(a && a.pane && a.pid);
@@ -8676,9 +8761,9 @@
       const agentMeta = titleAgentHtml(a);
       const meta = envLineHtml(a);
       const showReason = Boolean(reason) && !GENERIC_REASONS.has(reason);
-      // Section headings + left rail already show wait/review/idle/running; only ⏳ adds new info.
+      // Section headings already show wait/review/idle/running; only the background-wait hourglass adds new info.
       const statusMark = cat === 'running' && a.background_wait
-        ? `<span class="emoji" aria-hidden="true">⏳</span>` : '';
+        ? `<span class="status-mark" title="背景工作進行中">${iconSvg('hourglass')}</span>` : '';
       return `<article class="card ${cat}${reviewClass}${newestClass}${errorClass}${selected}${killClass}${laterClass}${shellExpandable}" data-key="${escapeHtml(key)}"${tintStyle}>
         ${a.tracked ? `<button type="button" class="card-open" aria-label="${escapeHtml(openLabel)}"></button>` : ''}
         <div class="row1">
@@ -11239,9 +11324,11 @@
       return '<div class="preview-line agent"><span class="who">—</span><span class="text">尚無對話預覽</span></div>';
     }
     function fillSheetMeta(agent) {
-      const { emoji, reason } = attentionDisplay(agent);
+      const { mark, reason } = attentionDisplay(agent);
       const { name, context } = cardIdentity(agent);
-      document.getElementById('sheet-title').textContent = `${emoji} ${name}`.trim();
+      const sheetTitle = document.getElementById('sheet-title');
+      sheetTitle.textContent = name;
+      sheetTitle.dataset.state = mark;
       const hostEl = document.getElementById('sheet-host');
       const hostChip = hostChipHtml(agent);
       hostEl.innerHTML = hostChip;
@@ -11531,20 +11618,20 @@
     }
     function renderSummary(counts) {
       const stats = [
-        ['wait', '🙋', counts.wait || 0, '等待'],
-        ['review', '👀', counts.review || 0, '待看'],
-        ['idle', '💤', counts.idle || 0, '閒置'],
-        ['running', '🏃', counts.running || 0, '進行中'],
-      ].map(([key, e, n, l]) => {
+        ['wait', counts.wait || 0, '等待'],
+        ['review', counts.review || 0, '待看'],
+        ['idle', counts.idle || 0, '閒置'],
+        ['running', counts.running || 0, '進行中'],
+      ].map(([key, n, l]) => {
         const disabled = n === 0 ? ' disabled' : '';
         const active = activeGroup === key ? ' active' : '';
         const title = n === 0 ? '目前沒有此狀態' : `跳到${l}`;
         const ariaLabel = `${l} ${n}，${title}`;
-        return `<button type="button" class="stat${active}" data-group="${key}"${disabled} title="${title}" aria-label="${ariaLabel}"><div class="n">${e} ${n}</div><div class="l">${l}</div></button>`;
+        return `<button type="button" class="stat${active}" data-group="${key}"${disabled} title="${title}" aria-label="${ariaLabel}"><span class="stat-dot" aria-hidden="true"></span><span class="l">${l}</span><span class="n">${n}</span></button>`;
       }).join('');
       const later = counts.later || 0;
       document.getElementById('summary').innerHTML = stats + (later
-        ? `<button type="button" class="summary-later" data-later-jump aria-label="稍後 ${later}，展開並跳到稍後">🗃️<span class="later-word"> 稍後</span> <span class="count">${later}</span><span class="later-chev" aria-hidden="true">›</span></button>`
+        ? `<button type="button" class="summary-later" data-later-jump aria-label="稍後 ${later}，展開並跳到稍後">${iconSvg('archive')}<span class="later-word">稍後</span> <span class="count">${later}</span><span class="later-chev" aria-hidden="true">›</span></button>`
         : '');
     }
     function visibleSummaryCounts(agents) {
@@ -11654,7 +11741,7 @@
       const Api = notificationApi();
       if (!Api || notifyState() !== 'on') return null;
       const key = agentKey(a);
-      const prefix = cat === 'wait' ? '🙋 等待回覆' : '👀 待看';
+      const prefix = `${SECTION_EMOJI[cat === 'wait' ? 'wait' : 'review']} ${cat === 'wait' ? '等待回覆' : '待看'}`;
       const title = `${prefix} · ${identityLine(a)}`;
       const body = notificationSnippet(a, cat);
       try {
@@ -11850,10 +11937,10 @@
       list.innerHTML = SECTIONS.map(([key, title]) => {
         const rows = grouped[key];
         if (!rows.length) return '';
-        const heading = `<div class="section" id="group-${key}" data-group="${key}"><span>${SECTION_EMOJI[key]} ${title}</span><span class="count">${rows.length}</span></div>`;
+        const heading = `<div class="section" id="group-${key}" data-group="${key}"><span class="section-title">${sectionMark(key)}${title}</span><span class="count">${rows.length}</span></div>`;
         return heading + rows.map((a, i) => cardHtml(a, { newest: key === 'review' && i === 0 })).join('');
       }).join('') + (later.length ? `<details class="later-group" id="group-later"${laterExpanded ? ' open' : ''}>` +
-        `<summary>🗃️ 稍後 <span class="count">${later.length}</span></summary>` +
+        `<summary>${iconSvg('archive')}稍後 <span class="count">${later.length}</span></summary>` +
         `<div class="later-cards">${later.map(a => cardHtml(a)).join('')}</div></details>` : '');
       const resumed = typingKey && list.querySelector
         ? list.querySelector(`.card[data-key="${CSS.escape(typingKey)}"] [data-shell-field]`) : null;
@@ -11960,7 +12047,7 @@
       chipsBox.hidden = !chips.length;
       chipsBox.innerHTML = chips.join('');
       const alerts = !filtersExpanded ? badHosts.map(h =>
-        `<button type="button" class="filter-alert-pill" data-open-filters="1" title="${escapeHtml(h.error || h.url || h.source || '')}">⚠ ${escapeHtml(h.name)} ${h.stale ? 'stale' : 'offline'}</button>`
+        `<button type="button" class="filter-alert-pill" data-open-filters="1" title="${escapeHtml(h.error || h.url || h.source || '')}">${iconSvg('alert')}${escapeHtml(h.name)} ${h.stale ? 'stale' : 'offline'}</button>`
       ) : [];
       alertsBox.hidden = !alerts.length;
       alertsBox.innerHTML = alerts.join('');
