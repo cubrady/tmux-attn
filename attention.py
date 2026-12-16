@@ -44,6 +44,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from feed_snapshots import SnapshotCache
 from peer_transport import TOKEN_RE as PEER_TOKEN_RE, open_peer, validate_peer_url
 from web_security import AUTH_CLIENT_JS, RAW_UPLOAD_PATH, WebSecurity, login_html
@@ -5158,6 +5159,152 @@ def _short_account_label(account, provider):
     return local_part[:24]
 
 
+_RESET_MONTHS = {
+    'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3,
+    'apr': 4, 'april': 4, 'may': 5, 'jun': 6, 'june': 6,
+    'jul': 7, 'july': 7, 'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
+    'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
+}
+_RESET_OFFSET_RE = re.compile(r'^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$', re.I)
+_RESET_TZ_RE = re.compile(r'\s*\(([^()]+)\)\s*$')
+_RESET_REL_TOKEN_RE = re.compile(r'(\d+)\s*([dhms])', re.I)
+_RESET_DATE_RE = re.compile(
+    r'^([A-Za-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?'
+    r'(?:(?:\s+at\s+|\s*,\s*|\s+)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?$',
+    re.I,
+)
+_RESET_TIME_RE = re.compile(r'^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$', re.I)
+
+
+def _parse_reset_tz(tz_label):
+    label = str(tz_label or '').strip()
+    if not label:
+        return datetime.datetime.now().astimezone().tzinfo or datetime.timezone.utc
+    if label.upper() in ('UTC', 'GMT', 'Z'):
+        return datetime.timezone.utc
+    offset = _RESET_OFFSET_RE.match(label)
+    if offset:
+        sign = 1 if offset.group(1) == '+' else -1
+        hours, mins = int(offset.group(2)), int(offset.group(3) or 0)
+        if 0 <= hours <= 23 and 0 <= mins <= 59:
+            return datetime.timezone(datetime.timedelta(hours=sign * hours, minutes=sign * mins))
+        return None
+    try:
+        return ZoneInfo(label)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        return None
+
+
+def _parse_reset_clock(hour_s, minute_s, ampm_s):
+    hour = int(hour_s)
+    minute = int(minute_s) if minute_s is not None else 0
+    if not (0 <= minute <= 59):
+        return None
+    if ampm_s:
+        if not (1 <= hour <= 12):
+            return None
+        hour = 0 if hour == 12 else hour
+        if ampm_s.lower() == 'pm':
+            hour += 12
+        return hour, minute
+    if minute_s is None or not (0 <= hour <= 23):
+        return None
+    return hour, minute
+
+
+def _within_reset_window(delta_s, window_minutes):
+    if delta_s <= 0:
+        return False
+    if isinstance(window_minutes, int) and not isinstance(window_minutes, bool) and window_minutes > 0:
+        slack_mins = max(120, window_minutes // 10)
+        if delta_s > (window_minutes + slack_mins) * 60:
+            return False
+    return True
+
+
+def _parse_reset_description(reset_desc, now_s=None, window_minutes=None):
+    """Derive an ISO-8601 UTC resetsAt string from textual descriptions like Claude CLI's /usage."""
+    raw = str(reset_desc or '').replace('\u202f', ' ').replace('\u00a0', ' ').strip()
+    if not raw:
+        return ''
+    head = raw.split('·', 1)[0].strip()
+    body = re.sub(r'^resets?\s+', '', head, flags=re.I).strip()
+    if not body:
+        return ''
+    tz_match = _RESET_TZ_RE.search(body)
+    if tz_match:
+        tz = _parse_reset_tz(tz_match.group(1))
+        if tz is None:
+            return ''
+        body = body[:tz_match.start()].strip()
+    else:
+        tz = _parse_reset_tz('')
+    if not body:
+        return ''
+    ref_s = time.time() if now_s is None else float(now_s)
+    rel_match = re.match(r'^in\s+(.+)$', body, re.I)
+    if rel_match:
+        rel_text = rel_match.group(1).strip()
+        tokens = list(_RESET_REL_TOKEN_RE.finditer(rel_text))
+        if tokens and ''.join(m.group(0) for m in tokens).replace(' ', '') == rel_text.replace(' ', ''):
+            unit_sec = {'d': 86400, 'h': 3600, 'm': 60, 's': 1}
+            total_s = sum(int(m.group(1)) * unit_sec[m.group(2).lower()] for m in tokens)
+            if _within_reset_window(total_s, window_minutes):
+                return datetime.datetime.fromtimestamp(ref_s + total_s, tz=datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        return ''
+    ref_dt = datetime.datetime.fromtimestamp(ref_s, tz=tz)
+    cand = None
+    date_match = _RESET_DATE_RE.match(body)
+    if date_match:
+        month = _RESET_MONTHS.get(date_match.group(1).lower())
+        if month is None:
+            return ''
+        day = int(date_match.group(2))
+        if date_match.group(4) is not None:
+            clock = _parse_reset_clock(date_match.group(4), date_match.group(5), date_match.group(6))
+            if clock is None:
+                return ''
+            hour, minute = clock
+        else:
+            hour, minute = 0, 0
+        if date_match.group(3):
+            try:
+                cand = datetime.datetime(int(date_match.group(3)), month, day, hour, minute, tzinfo=tz)
+            except ValueError:
+                return ''
+        else:
+            try:
+                same_year = datetime.datetime(ref_dt.year, month, day, hour, minute, tzinfo=tz)
+            except ValueError:
+                same_year = None
+            if same_year is not None and same_year > ref_dt:
+                cand = same_year
+            elif same_year is not None and (ref_dt - same_year).total_seconds() <= 3600:
+                return ''
+            else:
+                try:
+                    cand = datetime.datetime(ref_dt.year + 1, month, day, hour, minute, tzinfo=tz)
+                except ValueError:
+                    return ''
+    else:
+        time_match = _RESET_TIME_RE.match(body)
+        if not time_match:
+            return ''
+        clock = _parse_reset_clock(time_match.group(1), time_match.group(2), time_match.group(3))
+        if clock is None:
+            return ''
+        hour, minute = clock
+        today_dt = datetime.datetime(ref_dt.year, ref_dt.month, ref_dt.day, hour, minute, tzinfo=tz)
+        if today_dt > ref_dt:
+            cand = today_dt
+        else:
+            next_date = ref_dt.date() + datetime.timedelta(days=1)
+            cand = datetime.datetime(next_date.year, next_date.month, next_date.day, hour, minute, tzinfo=tz)
+    if cand is None or not _within_reset_window(cand.timestamp() - ref_s, window_minutes):
+        return ''
+    return cand.astimezone(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
 def _pace_from_window(used_pct, resets_at, window_minutes, now_s=None):
     """Derive burn-rate pace when upstream only supplies percent + reset window."""
     end_s = usage_timestamp(resets_at)
@@ -5179,14 +5326,18 @@ def _normalize_usage_window(key, raw_win, raw_label, raw_pace, now_s=None):
     if not isinstance(win_mins, int) or isinstance(win_mins, bool) or win_mins <= 0:
         win_mins = None
     short_label, full_label = _short_usage_window_label(raw_label, win_mins, key)
+    resets_at = clean(str(raw_win.get('resetsAt') or ''))
+    reset_desc = clean(str(raw_win.get('resetDescription') or ''))
+    if not resets_at and reset_desc:
+        resets_at = _parse_reset_description(reset_desc, now_s=now_s, window_minutes=win_mins)
     window = {
         'key': key,
         'label': full_label,
         'shortLabel': short_label,
         'usedPercent': used_pct,
         'windowMinutes': win_mins,
-        'resetsAt': clean(str(raw_win.get('resetsAt') or '')),
-        'resetDescription': clean(str(raw_win.get('resetDescription') or '')),
+        'resetsAt': resets_at,
+        'resetDescription': reset_desc,
     }
     if isinstance(raw_pace, dict):
         will_last = raw_pace.get('willLastToReset')
@@ -5223,9 +5374,11 @@ def _normalize_usage_account(item, fallback_provider):
     plan = clean(str(usage.get('loginMethod') or identity.get('loginMethod') or ''))
     labels = item.get('rateWindowLabels') if isinstance(item.get('rateWindowLabels'), dict) else {}
     paces = item.get('pace') if isinstance(item.get('pace'), dict) else {}
+    updated_at = clean(str(usage.get('updatedAt') or ''))
+    ref_now = usage_timestamp(updated_at)
     windows = []
     for key in ('primary', 'secondary', 'tertiary'):
-        win = _normalize_usage_window(key, usage.get(key), labels.get(key), paces.get(key))
+        win = _normalize_usage_window(key, usage.get(key), labels.get(key), paces.get(key), now_s=ref_now)
         if win is not None:
             windows.append(win)
     if provider == 'antigravity':
@@ -5238,6 +5391,7 @@ def _normalize_usage_account(item, fallback_provider):
             win = _normalize_usage_window(
                 clean(str(extra.get('id') or f'extra-{index}')),
                 extra.get('window'), extra.get('title'), None,
+                now_s=ref_now,
             )
             if win is not None:
                 extra_windows.append(win)
@@ -5251,7 +5405,7 @@ def _normalize_usage_account(item, fallback_provider):
         'label': _short_account_label(account, provider),
         'plan': plan,
         'windows': windows,
-        'updatedAt': clean(str(usage.get('updatedAt') or '')),
+        'updatedAt': updated_at,
     }
     # Cache provenance (live/saved-cache) is separate from the provider selected
     # by CodexBar (app/cli/ide/oauth). Retain the latter for quota comparisons.
@@ -5764,6 +5918,21 @@ def _usage_cached_rows(rows, provider, observed, now, max_age):
         if not isinstance(windows, list) or not all(isinstance(w, dict) and isinstance(w.get('usedPercent'), (int, float))
                                                    and 0 <= w['usedPercent'] <= 100 for w in windows):
             continue
+        if any(not w.get('resetsAt') and w.get('resetDescription') for w in windows):
+            enriched = []
+            for w in windows:
+                if not w.get('resetsAt') and w.get('resetDescription'):
+                    win_mins = w.get('windowMinutes')
+                    parsed_reset = _parse_reset_description(w.get('resetDescription'), now_s=sampled, window_minutes=win_mins)
+                    if parsed_reset:
+                        w = {**w, 'resetsAt': parsed_reset}
+                        pace = w.get('pace')
+                        if not isinstance(pace, dict) or pace.get('willLastToReset') is None:
+                            synthesized = _pace_from_window(w['usedPercent'], parsed_reset, win_mins, now_s=sampled)
+                            if synthesized is not None:
+                                w['pace'] = synthesized
+                enriched.append(w)
+            row = {**row, 'windows': enriched}
         valid.append({**row, 'observed_at': sampled, 'stale': bool(row.get('stale')) or now - sampled > _USAGE_TTL})
     return valid
 

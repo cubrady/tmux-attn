@@ -52,6 +52,112 @@ class ClaudeUsageSourceTests(unittest.TestCase):
         self.assertIn('--all-accounts', commands[0])
         self.assertEqual(len(rows), 2)
 
+    def test_claude_cli_reset_description_populates_resets_at_and_pace(self):
+        item = {
+            'provider': 'claude',
+            'source': 'claude',
+            'rateWindowLabels': {'primary': 'Session', 'secondary': 'Weekly'},
+            'usage': {
+                'updatedAt': '2026-12-16T04:15:17Z',
+                'loginMethod': 'Team',
+                'identity': {'accountEmail': 'Brad.Chang@sonice-aioe.com', 'loginMethod': 'Team'},
+                'primary': {
+                    'usedPercent': 5,
+                    'windowMinutes': 300,
+                    'resetDescription': 'Resets 1pm (Asia/Singapore) · 4h 15m of 5h',
+                },
+                'secondary': {
+                    'usedPercent': 95,
+                    'windowMinutes': 10080,
+                    'resetDescription': 'Resets Dec 19 at 5am (Asia/Singapore) · day 5 of 7',
+                },
+            },
+        }
+        row = a._normalize_usage_account(item, 'claude')
+        self.assertIsNotNone(row)
+        primary, secondary = row['windows']
+        # 1pm Asia/Singapore (UTC+8) on 2026-12-16 is 05:00:00Z
+        self.assertEqual(primary['resetsAt'], '2026-12-16T05:00:00Z')
+        self.assertIn('pace', primary)
+        self.assertTrue(primary['pace']['willLastToReset'])
+        # Dec 19 at 5am Asia/Singapore is 2026-12-18T21:00:00Z; 95% used with ~2.7d left burns out early
+        self.assertEqual(secondary['resetsAt'], '2026-12-18T21:00:00Z')
+        self.assertIn('pace', secondary)
+        self.assertFalse(secondary['pace']['willLastToReset'])
+        self.assertGreater(secondary['pace']['etaSeconds'], 0)
+        self.assertGreater(secondary['pace']['deltaPercent'], 0)
+
+    def test_parse_reset_description_rollovers_formats_and_guards(self):
+        # Midnight rollover for 5h session window (22:30 SGT -> 1am next day SGT = 17:00Z)
+        late_night = a.usage_timestamp('2026-12-16T14:30:00Z')
+        self.assertEqual(
+            a._parse_reset_description('Resets 1am (Asia/Singapore)', now_s=late_night, window_minutes=300),
+            '2026-12-16T17:00:00Z',
+        )
+        # Just-passed clock on a 5h window must not roll over +24h into a bogus countdown
+        just_past = a.usage_timestamp('2026-12-16T05:01:00Z')  # 13:01 SGT
+        self.assertEqual(
+            a._parse_reset_description('Resets 1pm (Asia/Singapore)', now_s=just_past, window_minutes=300),
+            '',
+        )
+        # Year rollover (Dec 29 -> Jan 2 next year)
+        year_end = a.usage_timestamp('2026-12-29T04:00:00Z')
+        self.assertEqual(
+            a._parse_reset_description('Resets Jan 2 at 5am (Asia/Singapore)', now_s=year_end, window_minutes=10080),
+            '2027-01-01T21:00:00Z',
+        )
+        # Comma separator, 12h with minutes, narrow no-break space, 24h offset, and relative duration
+        oct_ref = a.usage_timestamp('2026-10-15T12:00:00Z')
+        self.assertEqual(
+            a._parse_reset_description('Resets Oct 17, 5:30\u202fpm (America/New_York)', now_s=oct_ref, window_minutes=10080),
+            '2026-10-17T21:30:00Z',
+        )
+        self.assertEqual(
+            a._parse_reset_description('Resets 13:45 (UTC+8)', now_s=a.usage_timestamp('2026-12-16T04:00:00Z'), window_minutes=300),
+            '2026-12-16T05:45:00Z',
+        )
+        self.assertEqual(
+            a._parse_reset_description('Resets in 2h 15m', now_s=a.usage_timestamp('2026-12-16T04:00:00Z'), window_minutes=300),
+            '2026-12-16T06:15:00Z',
+        )
+        # Unknown timezone fails closed instead of guessing local timezone
+        self.assertEqual(
+            a._parse_reset_description('Resets 1pm (Mars/Olympus_Mons)', now_s=a.usage_timestamp('2026-12-16T04:00:00Z'), window_minutes=300),
+            '',
+        )
+        # Upstream resetsAt is never overwritten by resetDescription
+        win = a._normalize_usage_window(
+            'primary',
+            {'usedPercent': 10, 'windowMinutes': 300,
+             'resetsAt': '2026-12-16T06:00:00Z',
+             'resetDescription': 'Resets 1pm (Asia/Singapore)'},
+            'Session', None, now_s=a.usage_timestamp('2026-12-16T04:15:00Z'),
+        )
+        self.assertEqual(win['resetsAt'], '2026-12-16T06:00:00Z')
+
+    def test_cached_claude_rows_backfill_resets_at_and_pace_on_load(self):
+        ref = a.usage_timestamp('2026-12-16T04:10:59Z')
+        saved = [{
+            'provider': 'claude',
+            'account': 'Brad.Chang@sonice-aioe.com',
+            'label': 'Brad.Chang',
+            'plan': 'Team',
+            'updatedAt': '2026-12-16T04:10:59Z',
+            'windows': [
+                {'key': 'primary', 'label': 'Session', 'shortLabel': '5h', 'usedPercent': 2,
+                 'windowMinutes': 300, 'resetsAt': '',
+                 'resetDescription': 'Resets 1pm (Asia/Singapore) · 4h 10m of 5h'},
+                {'key': 'secondary', 'label': 'Weekly', 'shortLabel': '週', 'usedPercent': 65,
+                 'windowMinutes': 10080, 'resetsAt': '',
+                 'resetDescription': 'Resets Dec 17 at 5am (Asia/Singapore) · day 7 of 7'},
+            ],
+        }]
+        rows = a._usage_cached_rows(saved, 'claude', ref, ref + 10, 86400)
+        self.assertEqual(rows[0]['windows'][0]['resetsAt'], '2026-12-16T05:00:00Z')
+        self.assertEqual(rows[0]['windows'][1]['resetsAt'], '2026-12-16T21:00:00Z')
+        self.assertIn('pace', rows[0]['windows'][0])
+        self.assertIn('pace', rows[0]['windows'][1])
+
 
 class UsageSnapshotTests(unittest.TestCase):
     def setUp(self):
