@@ -1463,7 +1463,8 @@
     .card[style*="--project-tint"] .title-line::before {
       content: "";
       flex: 0 0 8px;
-      align-self: center;
+      align-self: baseline;
+      transform: translateY(-1px);
       width: 8px;
       height: 8px;
       border-radius: 2px;
@@ -1554,41 +1555,51 @@
     .status-mark {
       display: inline-flex;
       flex: 0 0 auto;
-      margin-top: 6px;
-      color: var(--muted);
+      color: var(--running);
     }
-    .status-mark .ico { width: 15px; height: 15px; }
+    .status-mark .ico { width: 14px; height: 14px; }
     .project { min-width: 0; overflow-wrap: anywhere; }
     .session-heading {
       flex: 1;
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 3px;
+      gap: 5px;
       padding-top: 3px;
     }
     .title-line {
       display: flex;
       flex-wrap: wrap;
       align-items: baseline;
-      column-gap: 7px;
+      column-gap: 8px;
       row-gap: 2px;
       min-width: 0;
     }
-    .title-agent {
+    /* tmux window number: a quiet mono tag right after the name. */
+    .title-line > .loc {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
       flex: 0 0 auto;
-      font-size: 0.78rem;
-      font-weight: 400;
-      color: var(--muted);
-      line-height: 1.2;
+      padding: 0 5px;
+      border-radius: 5px;
+      border: 1px solid var(--hairline);
+      background: var(--surface-2);
+      color: color-mix(in srgb, var(--fg) 72%, var(--muted));
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.45;
       white-space: nowrap;
     }
-    .title-agent .cli.sm { transform: translateY(1.5px); }
-    .title-agent .model { flex: 0 0 auto; color: var(--muted); white-space: nowrap; }
-    .project-icon { width: 19px; height: 19px; flex: 0 0 19px; align-self: center; object-fit: contain; }
+    .title-line > .loc::before {
+      content: "#";
+      margin-right: 1px;
+      opacity: 0.55;
+      font-weight: 600;
+    }
+    /* Icon and project square sit on the name's baseline, so a wrapped session label never pulls them off the first line. */
+    .project-icon { width: 15px; height: 15px; flex: 0 0 15px; align-self: baseline; transform: translateY(2px); object-fit: contain; }
     .project-icon[data-project-type="rust"] { background: #fff; border-radius: 50%; padding: 1px; }
     .card-title {
       display: -webkit-box;
@@ -1619,6 +1630,7 @@
       font-size: 0.8125rem;
       line-height: 1.4;
     }
+    .title-line > .session-context { flex: 1 1 10rem; min-width: 0; }
     .cli {
       display: inline-flex;
       align-items: center;
@@ -1687,6 +1699,27 @@
       white-space: nowrap;
     }
     .card-meta .env { margin-top: 0; }
+    .env > .agent-id {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+      overflow: visible;
+    }
+    /* On cards the agent is a brand-colored dot; the icon stays in the markup for the reply sheet's style. */
+    .env .cli.sm {
+      width: 7px;
+      height: 7px;
+      flex: 0 0 7px;
+      border-radius: 50%;
+      background: var(--cli-color, var(--muted));
+    }
+    .env .cli.sm img { display: none; }
+    .env .cli.sm.broken::after { content: none; }
+    .cli.claude { --cli-color: #d97757; }
+    .cli.codex { --cli-color: #10a37f; }
+    .cli.agy { --cli-color: #4285f4; }
+    .env .cli-name { color: var(--muted); }
     .env > span { display: inline; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
     .env > span + span::before {
       content: "·";
@@ -1699,12 +1732,6 @@
       font-weight: 400;
     }
     .env .project { color: color-mix(in srgb, var(--fg) 84%, var(--muted)); font-weight: 500; }
-    .env > .loc + .project::before {
-      content: ":";
-      margin: 0 1.5px;
-      opacity: 0.45;
-      font-weight: 400;
-    }
     /* The agent icon leads the row like a bullet; a "·" pseudo inside its 14px flex box would squeeze the img. */
     .env > .cli { margin-right: 0.5em; }
     .env > .cli::before, .env > .cli + span::before { content: none; }
@@ -1725,52 +1752,37 @@
       line-height: 1.45;
       white-space: nowrap;
     }
+    /* On cards the host is a colored dot and a plain name; the reply sheet keeps the full chip. */
     .env > .host-chip {
       display: inline-flex;
+      align-items: center;
       flex: 0 0 auto;
       max-width: none;
       overflow: visible;
       text-overflow: clip;
-      font-size: 0.68rem;
-      font-weight: 500;
-      line-height: 1.35;
-      padding: 0 5px;
-      border-radius: 6px;
-      color: color-mix(in srgb, var(--host-fg, var(--muted)) 72%, var(--muted));
-      background: color-mix(in srgb, var(--host-bg, var(--bg-elevated)) 40%, transparent);
-      border-color: color-mix(in srgb, var(--host-bd, var(--line)) 20%, transparent);
+      font-size: inherit;
+      font-weight: 400;
+      line-height: inherit;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      color: var(--muted);
+      background: none;
     }
-    .env > .host-chip::before { content: none; }
-    .env > span + .host-chip { margin-left: 0.45em; }
+    .env > .host-chip::before { order: -2; }
+    .env > .host-chip::after {
+      content: "";
+      order: -1;
+      flex: 0 0 6px;
+      width: 6px;
+      height: 6px;
+      margin-right: 5px;
+      border-radius: 50%;
+      background: var(--host-fg, var(--muted));
+    }
     .sheet-host { margin-bottom: 0; flex: 0 0 auto; display: inline-flex; align-items: center; }
     .sheet-host[hidden] { display: none; }
     .env .model { flex: 0 0 auto; color: var(--muted); white-space: nowrap; }
-    .env > .loc {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex: 0 0 auto;
-      min-width: 1.75em;
-      padding: 1px 6px;
-      border-radius: 5px;
-      border: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
-      background: color-mix(in srgb, var(--fg) 10%, var(--card));
-      color: var(--fg);
-      font-family: var(--mono);
-      font-size: 0.74rem;
-      font-weight: 700;
-      line-height: 1.3;
-      letter-spacing: -0.01em;
-      white-space: nowrap;
-    }
-    .env > .loc::before {
-      content: "#";
-      margin-right: 1px;
-      opacity: 0.62;
-      font-weight: 600;
-    }
-    .env > .loc + span:not(.project):not(.host-chip)::before { content: none; }
-    .env > .loc + span:not(.project):not(.host-chip) { margin-left: 0.45em; }
     .env .branch { color: var(--muted); }
     .env .dirty {
       color: var(--wait);
@@ -1911,6 +1923,31 @@
       overflow-wrap: anywhere;
     }
     .card.error .reason { color: var(--danger); font-weight: 500; }
+    .card.wait { --state-color: var(--wait); }
+    .card.review { --state-color: var(--review); }
+    .card.running { --state-color: var(--running); }
+    .card.error { --state-color: var(--danger); }
+    /* Baseline alignment lines the dot, the hourglass and the send tag up with the first line of text. */
+    .card-status {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      margin-top: 10px;
+      min-width: 0;
+      font-size: 0.875rem;
+      line-height: 1.45;
+    }
+    .card-status > .reason { flex: 1 1 auto; min-width: 0; margin-top: 0; }
+    .card-status:has(.reason):not(:has(.status-mark, .sent-tag))::before {
+      content: "";
+      flex: 0 0 6px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--state-color, var(--idle));
+    }
+    .card-status > .status-mark { align-self: flex-start; margin-top: calc(0.725em - 7px); }
+    .card-status > .status-text { color: var(--muted); font-size: 0.8125rem; }
     .quick-replies {
       display: flex;
       flex-wrap: wrap;
@@ -2305,7 +2342,7 @@
       color: var(--muted);
       font-weight: 400;
     }
-    .card .reason ~ .preview .preview-line.agent .text.md {
+    .card .card-status:has(.reason) ~ .preview .preview-line.agent .text.md {
       max-height: calc(1.45em * 1);
     }
     .sheet-preview .preview-line .text {
@@ -3882,10 +3919,33 @@
       flex: 0 0 auto;
       padding-top: 2px;
     }
-    .row1-side .session-flags {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
+    .card-actions { display: flex; align-items: center; gap: 2px; }
+    @media (hover: hover) and (pointer: fine) {
+      .row1-side:has(.card-actions) { position: relative; min-width: 32px; justify-content: flex-end; }
+      .row1-side:has(.card-later):has(.card-kill) { min-width: 60px; }
+      .row1-side .age { transition: opacity 120ms var(--ease); }
+      .card-actions {
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 120ms var(--ease), visibility 0s linear 120ms;
+      }
+      .card:is(:hover, :focus-within) .card-actions {
+        opacity: 1;
+        visibility: visible;
+        transition-delay: 0s;
+      }
+      .card:is(:hover, :focus-within) .row1-side:has(.card-actions) .age { opacity: 0; }
+      /* A two-tap close or a pending move keeps its button in view and in the flow. */
+      .card:is(.kill-armed, .later-armed) .card-actions,
+      .card-actions:has(.busy) {
+        position: static;
+        opacity: 1;
+        visibility: visible;
+      }
     }
     .card-kill {
       position: relative;
@@ -3928,6 +3988,7 @@
     .card.later-armed .age { display: none; }
     .sent-tag {
       display: inline-flex;
+      flex: 0 0 auto;
       align-items: center;
       gap: 4px;
       padding: 1px 7px;
@@ -8328,19 +8389,32 @@
       const label = labels[tech];
       return `<img class="project-icon" data-project-type="${tech}" src="/icons/project-${tech}.svg" alt="${label}" title="${label}" width="19" height="19" onerror="this.remove()">`;
     }
-    function titleAgentHtml(a) {
-      const parts = [];
-      if (a.cli || a.agent) parts.push(cliBadge(a.cli || a.agent, true));
-      if (a.model_label) parts.push(`<span class="model">${escapeHtml(a.model_label)}</span>`);
-      return parts.length ? `<span class="title-agent">${parts.join('')}</span>` : '';
+    // The card's meta line reads agent · model · repo · host in one quiet row. The agent shows as a
+    // brand-colored dot; its name appears only when there is no model label to say it already.
+    const CLI_LABELS = {
+      claude: 'Claude', codex: 'Codex', agent: 'Cursor', cursor: 'Cursor', pi: 'Pi', opencode: 'OpenCode',
+      grok: 'Grok', agy: 'Antigravity', antigravity: 'Antigravity',
+    };
+    function cardAgentHtml(a) {
+      const cli = String(a.cli || a.agent || '').toLowerCase();
+      const badge = cli ? cliBadge(cli, true) : '';
+      const text = a.model_label
+        ? `<span class="model">${escapeHtml(a.model_label)}</span>`
+        : (Object.hasOwn(CLI_LABELS, cli) ? `<span class="cli-name">${CLI_LABELS[cli]}</span>` : '');
+      return badge || text ? `<span class="agent-id">${badge}${text}</span>` : '';
+    }
+    // The window number sits on the title line, next to the name it belongs to.
+    function cardLocHtml(a) {
+      const loc = paneLocation(a);
+      return loc ? `<span class="loc" title="${escapeHtml(loc.title)}">${escapeHtml(loc.text)}</span>` : '';
     }
     function envLineHtml(a) {
       const project = projectName(a);
       const repo = a.repo || '';
       const showRepo = repo && repo !== project && !repo.startsWith(project);
       const parts = [];
-      const loc = paneLocation(a);
-      if (loc) parts.push(`<span class="loc" title="${escapeHtml(loc.title)}">${escapeHtml(loc.text)}</span>`);
+      const agent = cardAgentHtml(a);
+      if (agent) parts.push(agent);
       if (showRepo) parts.push(`<span class="repo" title="${escapeHtml(repo)}">${escapeHtml(repo)}</span>`);
       const hostChip = hostChipHtml(a);
       if (hostChip) parts.push(hostChip);
@@ -8758,29 +8832,35 @@
       const shellExpandable = cat === 'shell' && shellLines(a).length > SHELL_PREVIEW_COLLAPSED ? ' expandable' : '';
       const killNote = killState.key === key && killState.note
         ? `<div class="kill-note">${escapeHtml(killState.note)}</div>` : '';
-      const agentMeta = titleAgentHtml(a);
       const meta = envLineHtml(a);
       const showReason = Boolean(reason) && !GENERIC_REASONS.has(reason);
       // Section headings already show wait/review/idle/running; only the background-wait hourglass adds new info.
       const statusMark = cat === 'running' && a.background_wait
         ? `<span class="status-mark" title="背景工作進行中">${iconSvg('hourglass')}</span>` : '';
+      // Everything that says what is happening now shares one status row: background work, the send
+      // acknowledgement, and the reason or retry text.
+      const reasonHtml = retryText
+        ? `<div class="reason" data-retry-key="${escapeHtml(key)}">${escapeHtml(retryText)}</div>`
+        : (showReason ? `<div class="reason">${escapeHtml(reason)}</div>` : '');
+      // The hourglass alone would be a bare icon on its own row; without a reason it says what it means.
+      const statusText = statusMark && !reasonHtml ? '<span class="status-text">背景工作進行中</span>' : '';
+      const statusHtml = statusMark || sentTag || reasonHtml
+        ? `<div class="card-status">${statusMark}${sentTag}${reasonHtml}${statusText}</div>` : '';
+      const actions = (a.later || canMoveLater(a) ? laterButtonHtml(a) : '') + (canKill(a) ? killButtonHtml(key, identity) : '');
+      const context = label && label !== name ? `<div class="session-context">${escapeHtml(label)}</div>` : '';
       return `<article class="card ${cat}${reviewClass}${newestClass}${errorClass}${selected}${killClass}${laterClass}${shellExpandable}" data-key="${escapeHtml(key)}"${tintStyle}>
         ${a.tracked ? `<button type="button" class="card-open" aria-label="${escapeHtml(openLabel)}"></button>` : ''}
         <div class="row1">
           <div class="title">
-            ${statusMark}
-            <div class="session-heading"><div class="title-line">${projectIconHtml(a)}<span class="card-title">${escapeHtml(name)}</span>${agentMeta}</div>${label && label !== name ? `<div class="session-context">${escapeHtml(label)}</div>` : ''}${meta ? `<div class="card-meta">${meta}</div>` : ''}</div>
+            <div class="session-heading"><div class="title-line">${projectIconHtml(a)}<span class="card-title">${escapeHtml(name)}</span>${cardLocHtml(a)}${context}</div>${meta ? `<div class="card-meta">${meta}</div>` : ''}</div>
           </div>
           <div class="row1-side">
-            ${sentTag ? `<div class="session-flags">${sentTag}</div>` : ''}
             <div class="age">${escapeHtml(a.age)}</div>
-            ${a.later || canMoveLater(a) ? laterButtonHtml(a) : ''}
-            ${canKill(a) ? killButtonHtml(key, identity) : ''}
+            ${actions ? `<div class="card-actions">${actions}</div>` : ''}
           </div>
         </div>
+        ${statusHtml}
         ${killNote}
-        ${retryText ? `<div class="reason" data-retry-key="${escapeHtml(key)}">${escapeHtml(retryText)}</div>`
-          : (showReason ? `<div class="reason">${escapeHtml(reason)}</div>` : '')}
         ${wantsContinueQuickReply(retry) ? `<div class="quick-replies">${continueQuickReplyHtml(a, retry)}</div>` : ''}
         ${cardTasksHtml(a.tasks)}
         ${cardActivityHtml(a)}

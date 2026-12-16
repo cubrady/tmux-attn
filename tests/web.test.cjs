@@ -2710,7 +2710,7 @@ test('compact card previews cut on whole lines and keep full text available in t
   assert.doesNotMatch(html, /max-height: 4\.9em|max-height: 6\.6em/);
   assert.match(html, /\.card \.preview-line \.text\.md \{[^}]*max-height: calc\(1\.45em \* 3\)/);
   assert.match(html, /\.card \.preview-line\.user \.text\.md \{[^}]*max-height: calc\(1\.45em \* 1\)/);
-  assert.match(html, /\.card \.reason ~ \.preview \.preview-line\.agent \.text\.md \{[^}]*max-height: calc\(1\.45em \* 1\)/);
+  assert.match(html, /\.card \.card-status:has\(\.reason\) ~ \.preview \.preview-line\.agent \.text\.md \{[^}]*max-height: calc\(1\.45em \* 1\)/);
   assert.match(html, /\.card \.preview-line \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
   assert.match(html, /\.card \.preview-line \.who \{[^}]*clip:/);
   assert.match(html, /\.text\.md\.clipped \{[^}]*mask-image/);
@@ -2795,7 +2795,7 @@ test('cards including untracked shells carry a trash button beside the age; the 
     { ...agent('lab', 'SHELL', false), pane: '%9', pid: '9', project: 'plain-shell' }] });
   const list = ui.elements.get('list').innerHTML;
   assert.equal((list.match(/class="card-kill"/g) || []).length, 2);
-  assert.match(list, /class="row1-side">\s*<div class="age">[^<]*<\/div>\s*<button type="button" class="card-kill" data-kill aria-label="關閉 demo"/);
+  assert.match(list, /class="row1-side">\s*<div class="age">[^<]*<\/div>\s*<div class="card-actions"><button type="button" class="card-kill" data-kill aria-label="關閉 demo"/);
   assert.match(list, /data-key="lab\|%9\|9"[\s\S]*?<button type="button" class="card-kill" data-kill aria-label="關閉 plain-shell"/);
   assert.doesNotMatch(list, /card-kill-label/);
   // Nested interactive controls hide the trash from screen readers, so the open action is its own button.
@@ -4289,8 +4289,8 @@ test('two or more hosts label each card and the reply sheet, including while fil
   ui.render({ hosts, agents: [workstation, cicd, weird, wide] });
   const list = ui.elements.get('list').innerHTML;
   const tone = ui.context.hostTone('workstation');
-  assert.match(list, new RegExp(`<div class="title-line"><span class="card-title">project-alpha</span><span class="title-agent"><span class="cli sm codex"`));
-  assert.match(list, new RegExp(`<div class="env"><span class="host-chip tone-${tone}" title="workstation">workstation</span></div>`));
+  assert.match(list, new RegExp(`<div class="title-line"><span class="card-title">project-alpha</span>`));
+  assert.match(list, new RegExp(`<div class="env"><span class="agent-id"><span class="cli sm codex"[^]*?</span></span><span class="host-chip tone-${tone}" title="workstation">workstation</span></div>`));
   assert.match(ui.elements.get('hosts').innerHTML, new RegExp(`host-pill tone-${tone}`));
   assert.match(list, /title="client-2">client-2<\/span>/);
   assert.match(list, /aria-label="開啟 project-alpha · Fix login，workstation"/);
@@ -4309,9 +4309,9 @@ test('two or more hosts label each card and the reply sheet, including while fil
   assert.match(filtered, /title="workstation">workstation/);
   assert.doesNotMatch(filtered, /client-2/);
   const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
-  assert.match(html, /\.env > \.host-chip \{[^}]*display: inline-flex;[^}]*var\(--host-fg[\s\S]*?var\(--host-bg[\s\S]*?var\(--host-bd/,
-    'card host chip keeps toned pill styling correlated with header host-pill');
-  assert.match(html, /\.env > \.host-chip::before \{ content: none; \}/);
+  assert.match(html, /\.env > \.host-chip::after \{[^}]*border-radius: 50%;[^}]*background: var\(--host-fg/,
+    'card host shows a dot in the same tone as the header host-pill');
+  assert.match(html, /\.sheet-host \{/, 'the reply sheet keeps the full host chip');
 });
 
 test('a single host leaves cards and the reply sheet unlabeled', () => {
@@ -4326,9 +4326,9 @@ test('a single host leaves cards and the reply sheet unlabeled', () => {
   assert.equal(sheetHost.innerHTML, '');
 });
 
-test('card meta shows the tmux window index', () => {
+test('card title line shows the tmux window index', () => {
   const at = cardHtmlFor({ project: 'Atlas', title: 'Deploy API', session: 'work', window_index: 3, pane_index: 1 });
-  assert.match(at, /<div class="env"><span class="loc" title="tmux work:3\.1">3\.1<\/span><\/div>/, 'a split pane keeps its pane index without repeating the project');
+  assert.match(at, /<div class="title-line"><span class="card-title">Atlas<\/span><span class="loc" title="tmux work:3\.1">3\.1<\/span>/, 'the window number follows the name; a split pane keeps its pane index');
   const zero = cardHtmlFor({ project: 'Atlas', session: 'work', window_index: 0, pane_index: 0 });
   assert.match(zero, /<span class="loc" title="tmux work:0\.0">0<\/span>/, 'index 0 is a real position and the first pane stays a window number');
   const long = cardHtmlFor({ project: 'Atlas', session: 'a-very-long-session-name', window_index: 12, pane_index: 2 });
@@ -4381,10 +4381,10 @@ test('card title and meta fit long English and CJK text', () => {
   assert.match(html, /\.card-title \{[^}]*-webkit-line-clamp: 2;[^}]*overflow-wrap: anywhere;/);
   assert.match(html, /\.card\.review\.unread \.card-title,[\s\S]*?\.card\.running \.card-title \{[^}]*color: var\(--fg\);[^}]*font-weight: 600;/);
   assert.match(html, /\.card-title \{[^}]*font-weight: 500;/);
-  assert.match(html, /\.row1-side \.session-flags \{/);
+  assert.match(html, /\.card-status \{/);
   assert.match(html, /\.env > span \+ span::before/);
-  assert.match(html, /\.env > \.loc \+ \.project::before \{[^}]*content: ":";/);
-  assert.match(html, /\.title-agent \.model \{[^}]*flex: 0 0 auto;/, 'model must not be truncated before title');
+  assert.match(html, /\.title-line > \.session-context \{[^}]*min-width: 0;/);
+  assert.match(html, /\.env > \.agent-id \{[^}]*flex: 0 0 auto;/, 'model must not be truncated before the repo');
   assert.doesNotMatch(html, /decision-inbox|行動收件匣|workstream-form|工作流標籤|\.inbox\b/);
 });
 
@@ -8020,8 +8020,8 @@ test('markdown fenced code blocks wrap with language label, trim trailing newlin
 
 test('window index badge is visually prominent on cards and message detail shows agent, model, effort, and target', () => {
   const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
-  assert.match(html, /\.env > \.loc \{[^}]*border: 1px solid[\s\S]*?background:[\s\S]*?font-weight: 700;/);
-  assert.match(html, /\.env > \.loc::before \{[^}]*content: "#";/);
+  assert.match(html, /\.title-line > \.loc \{[^}]*border: 1px solid[\s\S]*?background:[\s\S]*?font-weight: 700;/);
+  assert.match(html, /\.title-line > \.loc::before \{[^}]*content: "#";/);
   assert.match(html, /\.sheet-env \.loc \{[^}]*border: 1px solid[\s\S]*?font-weight: 700;/);
   assert.match(html, /\.reader-meta \.loc \{[^}]*border: 1px solid[\s\S]*?font-weight: 700;/);
   assert.match(html, /\.reader-meta \.effort \{[^}]*border: 1px solid/);
