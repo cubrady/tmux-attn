@@ -18,7 +18,7 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@450;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.5/dist/purify.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js"></script>
@@ -33,7 +33,9 @@
       --muted: #63636b;
       --line: #e4e4e7;
       --card: #ffffff;
-      --project-tint-strength: 7%;
+      /* Inner wells (task rows, tool lines) sit one step off the card; hairlines replace most borders. */
+      --surface-2: #f4f4f6;
+      --hairline: rgb(15 23 42 / 0.07);
       --accent: #0f766e;
       --accent-fg: #f8fafc;
       --wait: #c2410c;
@@ -59,8 +61,8 @@
       --shadow-rest: 0 1px 0 rgb(15 23 42 / 0.04), 0 1px 3px rgb(15 23 42 / 0.06);
       --shadow-lift: 0 1px 0 rgb(15 23 42 / 0.04), 0 10px 24px -8px rgb(15 23 42 / 0.2);
       --dur-fast: 140ms;
-      --font: "Outfit", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
-      --mono: "JetBrains Mono", ui-monospace, monospace;
+      --font: "Geist", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
+      --mono: "Geist Mono", ui-monospace, monospace;
       --max: 42rem;
       --sheet-max: 44rem;
       --ease: cubic-bezier(0.16, 1, 0.3, 1);
@@ -70,13 +72,14 @@
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0c0c0e;
-        --bg-elevated: #141417;
-        --fg: #f4f4f5;
-        --muted: #a1a1aa;
-        --line: #27272a;
-        --card: #18181b;
-        --project-tint-strength: 10%;
+        --bg: #0b0b0d;
+        --bg-elevated: #131316;
+        --fg: #ededef;
+        --muted: #9a9aa3;
+        --line: #26262b;
+        --card: #131316;
+        --surface-2: #1a1a1f;
+        --hairline: rgb(255 255 255 / 0.06);
         --accent: #2dd4bf;
         --accent-fg: #042f2e;
         --wait: #fb923c;
@@ -87,9 +90,9 @@
         --danger-bg: #450a0a;
         --danger-fg: #2a0707;
         --header-bg: color-mix(in srgb, var(--bg) 88%, transparent);
-        --sheet-bg: #18181b;
+        --sheet-bg: #131316;
         --scrim: rgb(0 0 0 / 0.55);
-        --shadow-rest: inset 0 1px 0 rgb(255 255 255 / 0.035), 0 1px 3px rgb(0 0 0 / 0.45);
+        --shadow-rest: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.4);
         --shadow-lift: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 12px 28px -10px rgb(0 0 0 / 0.75);
       }
     }
@@ -124,7 +127,7 @@
       background: var(--header-bg);
       backdrop-filter: blur(16px) saturate(1.2);
       -webkit-backdrop-filter: blur(16px) saturate(1.2);
-      border-bottom: 1px solid var(--line);
+      border-bottom: 1px solid var(--hairline);
     }
     .refresh-bar {
       position: absolute;
@@ -198,12 +201,12 @@
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
-      width: 30px;
-      height: 30px;
+      width: 32px;
+      height: 32px;
       padding: 0;
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      background: color-mix(in srgb, var(--line) 35%, var(--card));
+      border: 0;
+      border-radius: var(--r-md);
+      background: transparent;
       color: var(--muted);
       cursor: pointer;
       transition: color 140ms var(--ease), background 140ms var(--ease), border-color 140ms var(--ease);
@@ -390,51 +393,38 @@
       align-items: center;
       gap: 6px;
       flex: 0 0 auto;
-      font-family: var(--mono);
-      font-size: 0.68rem;
-      font-weight: 600;
-      letter-spacing: 0.04em;
-      text-transform: none;
+      --live-dot: var(--running);
+      font-size: 0.75rem;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
       line-height: 1;
-      padding: 5px 9px 5px 8px;
+      padding: 5px 4px;
       max-width: 9.5rem;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      border-radius: 999px;
-      border: 1px solid color-mix(in srgb, var(--running) 35%, var(--line));
-      color: var(--running);
-      background: color-mix(in srgb, var(--running) 14%, var(--card));
+      color: var(--muted);
     }
     .live::before {
       content: "";
+      flex: 0 0 auto;
       width: 6px;
       height: 6px;
       border-radius: 50%;
-      background: currentColor;
-      box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent);
+      background: var(--live-dot);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--live-dot) 18%, transparent);
     }
-    .live[data-state="loading"] {
-      color: var(--muted);
-      border-color: var(--line);
-      background: color-mix(in srgb, var(--line) 35%, var(--card));
-    }
-    .live[data-state="updating"] {
-      color: color-mix(in srgb, var(--running) 72%, var(--muted));
-      border-color: color-mix(in srgb, var(--running) 28%, var(--line));
-      background: color-mix(in srgb, var(--running) 10%, var(--card));
-    }
+    .live[data-state="loading"] { --live-dot: var(--muted); }
     .live[data-state="updating"]::before {
       animation: live-pulse 1.1s ease-in-out infinite;
     }
     @keyframes live-pulse {
-      0%, 100% { opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent); }
-      50% { opacity: 0.45; box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 10%, transparent); }
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--live-dot) 18%, transparent); }
+      50% { opacity: 0.45; box-shadow: 0 0 0 5px color-mix(in srgb, var(--live-dot) 10%, transparent); }
     }
     .live[data-state="offline"], .live[data-state="stale"] {
+      --live-dot: var(--danger);
       color: var(--danger);
-      border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
-      background: color-mix(in srgb, var(--danger) 12%, var(--card));
     }
     .topbar-live {
       display: flex;
@@ -456,10 +446,11 @@
       display: inline-flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 5px;
-      background: transparent;
+      gap: 2px;
+      padding: 3px;
+      background: var(--bg-elevated);
       border: 0;
-      border-radius: 0;
+      border-radius: 10px;
       overflow: visible;
     }
     .stat {
@@ -469,9 +460,9 @@
       gap: 5px;
       width: auto;
       margin: 0;
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      background: var(--card);
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
       padding: 3px 10px;
       text-align: left;
       color: inherit;
@@ -481,24 +472,19 @@
       transition: background 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease), opacity 140ms var(--ease);
     }
     .stat:disabled {
-      opacity: 0.42;
+      opacity: 0.5;
       background: transparent;
-      border-color: color-mix(in srgb, var(--line) 70%, transparent);
       cursor: default;
     }
     .stat[data-group="wait"]:not(:disabled) {
-      border-color: color-mix(in srgb, var(--wait) 45%, var(--line));
-      background: color-mix(in srgb, var(--wait) 12%, var(--card));
+      background: color-mix(in srgb, var(--wait) 12%, transparent);
       color: var(--wait);
     }
     .stat[data-group="review"]:not(:disabled) {
-      border-color: color-mix(in srgb, var(--review) 40%, var(--line));
-      background: color-mix(in srgb, var(--review) 10%, var(--card));
+      background: color-mix(in srgb, var(--review) 11%, transparent);
       color: var(--review);
     }
     .stat[data-group="running"]:not(:disabled) {
-      border-color: color-mix(in srgb, var(--running) 40%, var(--line));
-      background: color-mix(in srgb, var(--running) 10%, var(--card));
       color: var(--running);
     }
     .stat:focus-visible {
@@ -508,14 +494,12 @@
       position: relative;
     }
     .stat.active {
-      background: color-mix(in srgb, var(--accent) 16%, var(--card));
-      border-color: var(--accent);
+      background: color-mix(in srgb, var(--fg) 11%, var(--card));
       color: var(--fg);
     }
     .stat .n {
-      font-family: var(--mono);
-      font-size: 0.8rem;
-      font-weight: 650;
+      font-size: 0.8125rem;
+      font-weight: 600;
       font-variant-numeric: tabular-nums;
       letter-spacing: -0.02em;
       line-height: 1.1;
@@ -539,17 +523,17 @@
       gap: 4px;
       min-height: 28px;
       padding: 3px 9px;
-      border: 1px dashed var(--line);
-      border-radius: 999px;
+      border: 0;
+      border-radius: 7px;
       background: transparent;
       color: var(--muted);
-      font: 600 0.72rem var(--font);
+      font: 500 0.75rem var(--font);
       cursor: pointer;
       transition: color 140ms var(--ease), border-color 140ms var(--ease), background 140ms var(--ease);
     }
-    .summary-later:hover { color: var(--fg); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
+    .summary-later:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
     .summary-later:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .summary-later .count { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .summary-later .count { font-variant-numeric: tabular-nums; }
     .overview-band {
       display: flex;
       flex-direction: column;
@@ -862,28 +846,26 @@
       text-align: left;
       font: inherit;
       color: inherit;
-      padding: 8px 10px;
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
+      padding: 10px 12px;
+      border: 0;
+      border-radius: var(--r-lg);
       background: var(--card);
       box-shadow: var(--shadow-rest);
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 6px;
       cursor: pointer;
       min-width: 0;
       transition: border-color 140ms var(--ease), background 140ms var(--ease), transform 140ms var(--ease);
     }
     .usage-compact-card.tone-warn {
-      border-color: color-mix(in srgb, var(--wait) 42%, var(--line));
-      background: color-mix(in srgb, var(--wait) 5%, var(--card));
+      box-shadow: var(--shadow-rest), inset 0 0 0 1px color-mix(in srgb, var(--wait) 28%, transparent);
     }
     .usage-compact-card.tone-danger {
-      border-color: color-mix(in srgb, var(--danger) 42%, var(--line));
-      background: color-mix(in srgb, var(--danger) 5%, var(--card));
+      box-shadow: var(--shadow-rest), inset 0 0 0 1px color-mix(in srgb, var(--danger) 32%, transparent);
     }
     .usage-compact-card:hover {
-      border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+      background: color-mix(in srgb, var(--fg) 3%, var(--card));
     }
     .usage-compact-card:focus-visible {
       outline: 2px solid var(--accent);
@@ -901,9 +883,8 @@
       align-items: center;
       gap: 6px;
       min-width: 0;
-      font-family: var(--mono);
-      font-size: 0.75rem;
-      font-weight: 600;
+      font-size: 0.8125rem;
+      font-weight: 500;
     }
     .usage-compact-name {
       overflow: hidden;
@@ -916,7 +897,7 @@
       font-weight: 600;
       padding: 1px 5px;
       border-radius: 4px;
-      border: 1px solid var(--line);
+      background: var(--surface-2);
       color: var(--muted);
       flex: 0 0 auto;
     }
@@ -958,7 +939,7 @@
       font-size: 0.66rem;
     }
     .usage-bar.compact {
-      height: 5px;
+      height: 3px;
     }
     .usage-compact-pace {
       font-size: 0.68rem;
@@ -1320,17 +1301,17 @@
       align-items: baseline;
       gap: 8px;
       margin: 12px 0 2px;
-      font-size: 0.75rem;
+      font-size: 0.8125rem;
       font-weight: 600;
-      color: var(--muted);
+      color: var(--fg);
       scroll-margin-top: 7.5rem;
     }
     .section:first-child { margin-top: 4px; }
     .section .count {
-      font-family: var(--mono);
       font-weight: 500;
-      font-size: 0.75rem;
-      opacity: 0.9;
+      font-size: 0.8125rem;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
     }
     .section[data-group="review"] {
       color: var(--review);
@@ -1395,16 +1376,14 @@
       white-space: nowrap;
     }
     .card {
-      --project-card-bg: color-mix(in srgb, var(--card), var(--project-tint) var(--project-tint-strength));
       position: relative;
       display: flex;
       flex-direction: column;
-      background: var(--project-card-bg, var(--card));
-      border-radius: var(--radius);
-      padding: 12px 12px 12px 14px;
-      border: 1px solid var(--line);
-      border-left: 3px solid var(--idle);
-      transition: border-color 160ms var(--ease), background 160ms var(--ease);
+      background: var(--card);
+      border-radius: var(--r-lg);
+      padding: 14px 16px;
+      border: 0;
+      transition: background 160ms var(--ease);
       cursor: pointer;
       min-width: 0;
     }
@@ -1435,23 +1414,26 @@
       .card:not(.shell):active, .card.shell.expandable:active { transform: scale(0.985); }
     }
     .card.selected {
-      border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-      background: var(--project-card-bg, color-mix(in srgb, var(--accent) 6%, var(--card)));
+      background: color-mix(in srgb, var(--accent) 6%, var(--card));
     }
-    .card.wait { border-left-color: var(--wait); }
     .card.review.unread {
-      border-left-color: var(--review);
-      background: var(--project-card-bg, color-mix(in srgb, var(--review) 7%, var(--card)));
+      background: color-mix(in srgb, var(--review) 5%, var(--card));
     }
     .card.review.unread.newest {
-      box-shadow: 0 0 0 1px color-mix(in srgb, var(--review) 40%, transparent);
-      background: var(--project-card-bg, color-mix(in srgb, var(--review) 11%, var(--card)));
+      background: color-mix(in srgb, var(--review) 8%, var(--card));
     }
-    .card.running { border-left-color: var(--running); }
-    .card.idle { border-left-color: var(--idle); }
     .card.shell {
-      border-left-color: color-mix(in srgb, var(--muted) 40%, var(--line));
       background: color-mix(in srgb, var(--card) 70%, var(--bg));
+    }
+    /* Shared project colour: a small square before the name instead of tinting the whole card. */
+    .card[style*="--project-tint"] .title-line::before {
+      content: "";
+      flex: 0 0 8px;
+      align-self: center;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      background: var(--project-tint);
     }
     .shell-preview {
       margin-top: 8px;
@@ -1520,9 +1502,7 @@
     .shell-send:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .shell-input-error { flex: 1 0 100%; color: var(--danger); font-size: 0.75rem; }
     .card.error {
-      border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
-      border-left-color: var(--danger);
-      background: var(--danger-bg);
+      background: color-mix(in srgb, var(--danger-bg) 70%, var(--card));
     }
     .row1 {
       display: flex;
@@ -1563,12 +1543,10 @@
     .title-agent {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 5px;
       flex: 0 0 auto;
-      font-family: var(--mono);
-      font-size: 0.68rem;
-      font-weight: 500;
-      font-variant-numeric: tabular-nums;
+      font-size: 0.78rem;
+      font-weight: 400;
       color: var(--muted);
       line-height: 1.2;
       white-space: nowrap;
@@ -1584,9 +1562,9 @@
       -webkit-line-clamp: 2;
       overflow-wrap: anywhere;
       color: color-mix(in srgb, var(--fg) 86%, var(--muted));
-      font-size: 1rem;
+      font-size: 0.96rem;
       font-weight: 500;
-      letter-spacing: -0.02em;
+      letter-spacing: -0.01em;
       line-height: 1.3;
       text-wrap: pretty;
     }
@@ -1664,11 +1642,10 @@
       align-items: center;
       column-gap: 0;
       row-gap: 4px;
-      font-family: var(--mono);
-      font-size: 0.68rem;
+      font-size: 0.78rem;
       font-weight: 400;
       font-variant-numeric: tabular-nums;
-      color: color-mix(in srgb, var(--muted) 88%, var(--fg));
+      color: var(--muted);
       min-width: 0;
       line-height: 1.4;
       overflow: hidden;
@@ -1683,8 +1660,8 @@
       font-weight: 400;
     }
     .env .repo {
-      color: color-mix(in srgb, var(--fg) 70%, var(--muted));
-      font-weight: 500;
+      color: color-mix(in srgb, var(--fg) 62%, var(--muted));
+      font-weight: 400;
     }
     .env .project { color: color-mix(in srgb, var(--fg) 84%, var(--muted)); font-weight: 500; }
     .env > .loc + .project::before {
@@ -1724,9 +1701,9 @@
       line-height: 1.35;
       padding: 0 5px;
       border-radius: 6px;
-      color: color-mix(in srgb, var(--host-fg, var(--muted)) 82%, var(--muted));
-      background: color-mix(in srgb, var(--host-bg, var(--bg-elevated)) 55%, transparent);
-      border-color: color-mix(in srgb, var(--host-bd, var(--line)) 48%, transparent);
+      color: color-mix(in srgb, var(--host-fg, var(--muted)) 72%, var(--muted));
+      background: color-mix(in srgb, var(--host-bg, var(--bg-elevated)) 40%, transparent);
+      border-color: color-mix(in srgb, var(--host-bd, var(--line)) 20%, transparent);
     }
     .env > .host-chip::before { content: none; }
     .env > span + .host-chip { margin-left: 0.45em; }
@@ -1741,14 +1718,14 @@
       min-width: 1.75em;
       padding: 1px 6px;
       border-radius: 5px;
-      border: 1px solid color-mix(in srgb, var(--accent) 44%, var(--line));
-      background: color-mix(in srgb, var(--accent) 13%, var(--bg-elevated));
-      color: color-mix(in srgb, var(--accent) 74%, var(--fg));
-      font-size: 0.78rem;
+      border: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+      background: color-mix(in srgb, var(--fg) 10%, var(--card));
+      color: var(--fg);
+      font-family: var(--mono);
+      font-size: 0.74rem;
       font-weight: 700;
-      line-height: 1.25;
+      line-height: 1.3;
       letter-spacing: -0.01em;
-      box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--accent) 20%, transparent);
       white-space: nowrap;
     }
     .env > .loc::before {
@@ -1920,11 +1897,11 @@
     .quick-reply:disabled { opacity: 0.55; cursor: default; }
     .quick-reply:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .card-tasks {
-      margin-top: 8px;
-      padding: 6px 9px;
-      border-radius: 6px;
-      border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
-      background: color-mix(in srgb, var(--bg) 55%, var(--card));
+      margin-top: 10px;
+      padding: 8px 12px;
+      border-radius: var(--r-md);
+      border: 0;
+      background: var(--surface-2);
       display: flex;
       flex-direction: column;
     }
@@ -2109,14 +2086,13 @@
       color: var(--muted);
     }
     .card-activity {
-      margin-top: 8px;
-      padding: 6px 9px;
-      border-radius: 6px;
-      border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
-      background: color-mix(in srgb, var(--accent) 5%, var(--card));
+      margin-top: 10px;
+      padding: 0;
+      border: 0;
+      background: transparent;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 8px;
     }
     .card-activity-head,
     .sheet-activity-bar {
@@ -2129,31 +2105,30 @@
     .activity-label {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      font-family: var(--mono);
-      font-size: 0.68rem;
-      font-weight: 600;
-      color: var(--accent);
-      letter-spacing: 0.03em;
+      gap: 7px;
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--running);
       white-space: nowrap;
     }
     .activity-dot {
       width: 6px;
       height: 6px;
       border-radius: 999px;
-      background: var(--accent);
+      background: var(--running);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--running) 16%, transparent);
       flex-shrink: 0;
     }
     .activity-tools {
-      font-family: var(--mono);
-      font-size: 0.68rem;
+      font-size: 0.75rem;
+      font-variant-numeric: tabular-nums;
       color: var(--muted);
       white-space: nowrap;
     }
     .card-activity-summary {
-      font-size: 0.8125rem;
-      line-height: 1.4;
-      color: var(--fg);
+      font-size: 0.875rem;
+      line-height: 1.55;
+      color: color-mix(in srgb, var(--fg) 82%, var(--muted));
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
@@ -2163,6 +2138,9 @@
       font-family: var(--mono);
       font-size: 0.72rem;
       line-height: 1.35;
+      padding: 7px 10px;
+      border-radius: var(--r-sm);
+      background: color-mix(in srgb, var(--bg) 70%, var(--card));
       color: var(--muted);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -2200,7 +2178,7 @@
     .preview {
       margin-top: 10px;
       padding-top: 9px;
-      border-top: 1px solid var(--line);
+      border-top: 1px solid var(--hairline);
       display: flex;
       flex-direction: column;
       gap: 4px;
@@ -2246,27 +2224,44 @@
       white-space: nowrap;
     }
     .card .preview-line.agent { margin-top: 0; padding-top: 0; border-top: 0; }
-    .card .preview { margin-top: auto; padding-top: 19px; }
+    /* The reply follows the heading directly; the latest prompt sits at the foot, so equal-height
+       grid rows leave their spare space above the prompt instead of between heading and reply. */
+    .card .preview { flex: 1 1 auto; margin-top: 12px; padding-top: 0; border-top: 0; }
+    .card .preview-line { line-height: 1.45; }
+    .card .preview-line.agent { font-size: 0.875rem; }
     .card .preview-line .text.md {
       max-height: calc(1.45em * 3);
       overflow: hidden;
     }
     .card .preview-line .text.md > * { margin: 0; }
+    /* Headings and lists inside a card preview keep the line box, so the cut lands on a whole line. */
+    .card .preview-line .text.md :is(h1, h2, h3, h4, h5, h6, p, li, blockquote) { font-size: inherit; line-height: inherit; }
+    /* Only the end of the last visible line fades, like an ellipsis, instead of greying the whole line. */
     .card .preview-line .text.md.clipped {
-      -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.45em), transparent);
-      mask-image: linear-gradient(to bottom, #000 calc(100% - 1.45em), transparent);
+      -webkit-mask-image: linear-gradient(#000, #000), linear-gradient(to right, #000 55%, transparent);
+      -webkit-mask-size: 100% calc(100% - 1.45em), 100% 1.45em;
+      -webkit-mask-position: top, bottom;
+      -webkit-mask-repeat: no-repeat;
+      mask-image: linear-gradient(#000, #000), linear-gradient(to right, #000 55%, transparent);
+      mask-size: 100% calc(100% - 1.45em), 100% 1.45em;
+      mask-position: top, bottom;
+      mask-repeat: no-repeat;
     }
+    .card .preview-line.agent .text { color: color-mix(in srgb, var(--fg) 80%, var(--muted)); }
     .card.review.unread .preview-line.agent .text,
     .card.wait .preview-line.agent .text { color: var(--fg); }
     .card .preview-line.user {
       position: relative;
-      padding-left: 0.95rem;
+      margin-top: auto;
+      padding: 10px 0 0 1.1rem;
+      border-top: 1px solid var(--hairline);
       font-size: 0.8125rem;
     }
     .card .preview-line.user::before {
       content: '›';
       position: absolute;
-      left: 0.1rem;
+      top: 10px;
+      left: 0.15rem;
       color: var(--muted);
       font-weight: 600;
     }
@@ -4743,8 +4738,9 @@
       .usage-bar-head > .usage-panel-title { color: var(--muted); font-size: 0.75rem; font-weight: 500; }
       .section { scroll-margin-top: 4.75rem; }
       /* Cards: show more of them per screen. */
-      .card { padding: 10px 10px 10px 12px; }
-      .card .preview { padding-top: 10px; }
+      .card { padding: 12px 14px; }
+      .card .preview { margin-top: 10px; }
+      .card .preview-line.agent { font-size: 0.84rem; }
       .card .preview-line .text.md { max-height: calc(1.45em * 2); }
       .card .preview-line.agent ~ .preview-line.user { display: none; }
     }
@@ -4754,11 +4750,20 @@
        on touch screens, and cards that need a person stand out from the ones that do not. */
     .card { box-shadow: var(--shadow-rest); }
     .card.wait {
-      background: var(--project-card-bg, color-mix(in srgb, var(--wait) 7%, var(--card)));
-      box-shadow: var(--shadow-rest), 0 0 0 1px color-mix(in srgb, var(--wait) 30%, transparent);
+      background: color-mix(in srgb, var(--wait) 6%, var(--card));
+      box-shadow: var(--shadow-rest), 0 0 0 1px color-mix(in srgb, var(--wait) 32%, transparent);
+    }
+    .card.review.unread {
+      box-shadow: var(--shadow-rest), 0 0 0 1px color-mix(in srgb, var(--review) 26%, transparent);
     }
     .card.review.unread.newest {
-      box-shadow: var(--shadow-rest), 0 0 0 1px color-mix(in srgb, var(--review) 40%, transparent);
+      box-shadow: var(--shadow-rest), 0 0 0 1px color-mix(in srgb, var(--review) 42%, transparent);
+    }
+    .card.selected {
+      box-shadow: var(--shadow-rest), 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
+    }
+    .card.error {
+      box-shadow: var(--shadow-rest), 0 0 0 1px color-mix(in srgb, var(--danger) 40%, transparent);
     }
     @media (hover: hover) and (prefers-reduced-motion: no-preference) {
       .card {
@@ -4769,8 +4774,11 @@
       .card.wait:not(.shell):hover {
         box-shadow: var(--shadow-lift), 0 0 0 1px color-mix(in srgb, var(--wait) 30%, transparent);
       }
+      .card.review.unread:not(.shell):hover {
+        box-shadow: var(--shadow-lift), 0 0 0 1px color-mix(in srgb, var(--review) 26%, transparent);
+      }
       .card.review.unread.newest:hover {
-        box-shadow: var(--shadow-lift), 0 0 0 1px color-mix(in srgb, var(--review) 40%, transparent);
+        box-shadow: var(--shadow-lift), 0 0 0 1px color-mix(in srgb, var(--review) 42%, transparent);
       }
     }
     @media (hover: hover) {
