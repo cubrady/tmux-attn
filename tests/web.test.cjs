@@ -5601,6 +5601,127 @@ test('editing project path preserves an explicitly selected launch profile and s
   assert.equal(ui.elements.get('work-launch').value,'');
 });
 
+test('submitting a keyword path prompts to confirm the first matching project before launching', async () => {
+  const calls = [];
+  const ui = dashboard(async (url, options) => {
+    calls.push([url, JSON.parse(options.body)]);
+    return { ok: true, status: 200, json: async () => ({ ok: true, host: 'Brian-MBP', session: '0', pane: '%10', pid: '101' }) };
+  });
+  vm.runInContext(`
+    workOpen = true;
+    workAgent = 'agy';
+    workEffort = 'high';
+    workOptions = {
+      sessions: [{ id: '$0', name: '0' }],
+      projects: [
+        { path: '/Users/dev/proj/gpt-bot', agent: 'codex', last_used: 20, pinned: false },
+        { path: '/Users/dev/proj/chatgpt-ui', agent: 'claude', last_used: 10, pinned: false },
+      ],
+      agents: [{ id: 'agy', available: true }, { id: 'codex', available: true }],
+    };
+    document.getElementById('work-host').value = 'Brian-MBP';
+    document.getElementById('work-session').value = '$0';
+    document.getElementById('work-model').value = 'gemini-4-neon';
+    document.getElementById('work-path').value = 'gpt';
+    renderWorkProjects();
+    renderWorkAgents();
+  `, ui.context);
+
+  await ui.context.startWork({ preventDefault() {} });
+  assert.equal(calls.length, 0);
+  assert.equal(vm.runInContext('workStage', ui.context), 'confirm');
+  assert.equal(ui.elements.get('work-form').hidden, true);
+  assert.equal(ui.elements.get('work-confirm').hidden, false);
+  assert.equal(ui.elements.get('work-progress').hidden, true);
+  assert.equal(ui.elements.get('work-confirm-name').textContent, 'gpt-bot');
+  assert.equal(ui.elements.get('work-confirm-path').textContent, '/Users/dev/proj/gpt-bot');
+  assert.match(ui.elements.get('work-confirm-note').textContent, /gpt/);
+  assert.match(ui.elements.get('work-confirm-context').textContent, /Antigravity \(gemini-4-neon · high\) · Brian-MBP · 0/);
+
+  // Cancelling via button or Escape returns to the form without losing the keyword.
+  ui.elements.get('work-confirm-cancel').listeners.click();
+  assert.equal(vm.runInContext('workStage', ui.context), '');
+  assert.equal(ui.elements.get('work-form').hidden, false);
+  assert.equal(ui.elements.get('work-confirm').hidden, true);
+  assert.equal(ui.elements.get('work-path').value, 'gpt');
+
+  await ui.context.startWork({ preventDefault() {} });
+  assert.equal(vm.runInContext('workStage', ui.context), 'confirm');
+  ui.document.listeners.keydown({ key: 'Escape', preventDefault() {} });
+  assert.equal(vm.runInContext('workOpen', ui.context), true);
+  assert.equal(vm.runInContext('workStage', ui.context), '');
+  assert.equal(calls.length, 0);
+
+  // Confirming fills the recommended full path and launches with the user's selected config.
+  await ui.context.startWork({ preventDefault() {} });
+  await ui.elements.get('work-confirm-accept').listeners.click({ preventDefault() {} });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], '/api/work/start');
+  assert.equal(calls[0][1].path, '/Users/dev/proj/gpt-bot');
+  assert.equal(calls[0][1].agent, 'agy');
+  assert.equal(calls[0][1].model, 'gemini-4-neon');
+  assert.equal(calls[0][1].effort, 'high');
+  assert.equal(ui.elements.get('work-path').value, '/Users/dev/proj/gpt-bot');
+});
+
+test('submitting an unmatched keyword explains why and never calls /api/work/start; tilde paths submit directly', async () => {
+  const calls = [];
+  const ui = dashboard(async (url, options) => {
+    calls.push([url, JSON.parse(options.body)]);
+    return { ok: true, status: 200, json: async () => ({ ok: true, host: 'local', session: '0', pane: '%11', pid: '102' }) };
+  });
+  vm.runInContext(`
+    workOpen = true;
+    workAgent = 'codex';
+    workOptions = {
+      sessions: [{ id: '$0', name: '0' }],
+      projects: [{ path: '/Users/dev/proj/alpha', agent: 'codex', last_used: 10, pinned: false }],
+      agents: [{ id: 'codex', available: true }],
+    };
+    document.getElementById('work-session').value = '$0';
+    document.getElementById('work-path').value = 'nomatch';
+    renderWorkAgents();
+  `, ui.context);
+
+  await ui.context.startWork({ preventDefault() {} });
+  assert.equal(calls.length, 0);
+  assert.equal(vm.runInContext('workStage', ui.context), '');
+  assert.equal(ui.elements.get('work-form').hidden, false);
+  assert.match(ui.elements.get('work-status').textContent, /找不到符合「nomatch」/);
+
+  ui.elements.get('work-path').value = '~/proj/demo';
+  ui.elements.get('work-path').listeners.input();
+  assert.equal(ui.elements.get('work-status').textContent, '');
+  await ui.context.startWork({ preventDefault() {} });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].path, '~/proj/demo');
+});
+
+test('HTTP 400 validation error from /api/work/start hides retry and prompts returning to settings', async () => {
+  const ui = dashboard(async () => ({
+    ok: false,
+    status: 400,
+    json: async () => ({ ok: false, error: 'Project directory does not exist or cannot be opened' }),
+  }));
+  vm.runInContext(`
+    workOpen = true;
+    workAgent = 'codex';
+    workOptions = { sessions: [{ id: '$0', name: '0' }], projects: [], agents: [{ id: 'codex', available: true }] };
+    document.getElementById('work-session').value = '$0';
+    document.getElementById('work-path').value = '/missing/dir';
+    renderWorkAgents();
+  `, ui.context);
+
+  await ui.context.startWork({ preventDefault() {} });
+  assert.equal(ui.elements.get('work-progress').dataset.stage, 'error');
+  assert.equal(ui.elements.get('work-retry').hidden, true);
+  assert.equal(ui.elements.get('work-edit').hidden, false);
+  assert.match(ui.elements.get('work-progress-message').textContent, /請返回設定檢查後再試/);
+  assert.doesNotMatch(ui.elements.get('work-progress-message').textContent, /不會重複建立/);
+  ui.elements.get('work-edit').listeners.click();
+  assert.equal(ui.elements.get('work-status').textContent, '');
+});
+
 test('a partial picker usage response retains missing provider snapshots in both views', async () => {
   const ui=dashboard(async()=>({json:async()=>({ok:true,host:'local',providers:['codex','claude','cursor','antigravity'],accounts:[{provider:'cursor',observed_at:200,windows:[{label:'Month',usedPercent:72}]}]})}));
   ui.renderUsage({host:'local',providers:['codex'],accounts:[{provider:'codex',observed_at:100,windows:[{label:'Weekly',usedPercent:20}]}]});

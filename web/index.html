@@ -4681,6 +4681,14 @@
     }
     .work-effort-pill:disabled { opacity: 0.45; cursor: default; }
     .work-note { color: var(--muted); font-size: 0.8125rem; line-height: 1.5; margin: 12px 0; }
+    .work-confirm[hidden] { display: none; }
+    .work-confirm { padding: 12px 0 4px; }
+    .work-confirm h3 { margin: 0 0 10px; font-size: 1.05rem; }
+    .work-confirm-note { margin: 0 0 14px; font-size: 0.875rem; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
+    .work-confirm-card { border: 1px solid var(--accent); border-radius: var(--r-md); background: var(--bg); padding: 12px 14px; display: grid; gap: 4px; }
+    .work-confirm-card strong, .work-confirm-card small { overflow-wrap: anywhere; }
+    .work-confirm-card small { color: var(--muted); font-size: 0.78rem; }
+    .work-confirm-context { margin: 12px 0 0; font-size: 0.8125rem; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
     .work-progress[hidden] { display: none; }
     .work-progress { padding: 24px 0 4px; }
     .work-progress-icon { width: 44px; height: 44px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; margin: 0 auto 24px; animation: work-spin 1s linear infinite; }
@@ -5688,6 +5696,19 @@
         <div class="work-status" id="work-status" role="status" aria-live="polite"></div>
         <button type="submit" class="work-submit" id="work-submit" disabled>開新工作</button>
       </form>
+      <div class="work-confirm" id="work-confirm" hidden>
+        <h3 id="work-confirm-title" tabindex="-1">確認使用推薦專案？</h3>
+        <p class="work-confirm-note" id="work-confirm-note"></p>
+        <div class="work-confirm-card">
+          <strong id="work-confirm-name"></strong>
+          <small id="work-confirm-path"></small>
+        </div>
+        <p class="work-confirm-context" id="work-confirm-context"></p>
+        <div class="work-progress-actions">
+          <button type="button" class="work-submit" id="work-confirm-accept">使用此路徑並啟動</button>
+          <button type="button" class="work-open" id="work-confirm-cancel">返回重新選擇</button>
+        </div>
+      </div>
       <div class="work-progress" id="work-progress" hidden>
         <div class="work-progress-icon" aria-hidden="true"></div>
         <h3 id="work-progress-title" tabindex="-1">正在開啟工作</h3>
@@ -5875,6 +5896,7 @@
     let workUsageLoading = false;
     let workRequest = null;
     let workLaunchTarget = null;
+    let workPendingProject = null;
     let workSucceeded = false;
     let workStage = '';
     let workWaitTimer = null;
@@ -6191,10 +6213,16 @@
       if (focused) document.querySelector(`[data-work-agent="${CSS.escape(focused)}"]`)?.focus();
       document.getElementById('work-submit').disabled = workBusy || workOptionsLoading || workSucceeded || !workOptions.sessions?.some(s => s.id === document.getElementById('work-session').value) || !workOptions.agents?.some(a => a.id === workAgent && a.available) || !document.getElementById('work-path').value.trim();
     }
+    function isWorkAbsolutePath(raw) {
+      return /^(?:\/|~(?:\/|$))/.test(String(raw || '').trim());
+    }
+    function filteredWorkProjects(raw = document.getElementById('work-path').value) {
+      const query = String(raw || '').trim().toLowerCase();
+      return (workOptions.projects || []).filter(p => !query || p.path.toLowerCase().includes(query));
+    }
     function renderWorkProjects() {
       const focused = document.activeElement?.closest?.('[data-work-pin]')?.dataset.workPin;
-      const query = document.getElementById('work-path').value.trim().toLowerCase();
-      const projects = (workOptions.projects || []).filter(p => !query || p.path.toLowerCase().includes(query));
+      const projects = filteredWorkProjects();
       document.getElementById('work-projects').innerHTML = projects.slice(0, 12).map(p =>
         `<div class="work-project"><button type="button" class="work-project-pick" data-work-path="${escapeHtml(p.path)}"${workBusy ? ' disabled' : ''}><strong>${escapeHtml(p.path.split('/').filter(Boolean).pop() || p.path)}</strong><small>${escapeHtml(p.path)} · ${escapeHtml(AGENT_LABELS[p.agent] || p.agent || '')}</small></button><button type="button" data-work-pin="${escapeHtml(p.path)}" aria-label="${p.pinned ? '取消釘選' : '釘選'} ${escapeHtml(p.path)}" aria-pressed="${!!p.pinned}"${workBusy ? ' disabled' : ''}>${p.pinned ? '★' : '☆'}</button></div>`).join('');
       if (focused) document.querySelector(`[data-work-pin="${CSS.escape(focused)}"]`)?.focus();
@@ -6209,7 +6237,7 @@
       document.getElementById('work-session').innerHTML = '<option value="">讀取中…</option>';
       document.getElementById('work-session').value = '';
       document.getElementById('work-session').disabled = true;
-      workAgent = ''; workAccounts = sharedWorkAccounts(); workRequest = null; workSucceeded = false;
+      workAgent = ''; workAccounts = sharedWorkAccounts(); workRequest = null; workPendingProject = null; workSucceeded = false;
       workUsageLoading = true;
       document.getElementById('work-status').textContent = '正在讀取這台主機的專案與 agent…';
       const cached = workOptionsCache.get(host);
@@ -6234,30 +6262,57 @@
       }
       await quota;
     }
-    function setWorkStage(stage, message = '') {
+    function setWorkStage(stage, message = '', { retryable = true } = {}) {
       workStage = stage;
-      const active = !!stage;
-      document.getElementById('work-form').hidden = active;
-      document.getElementById('work-progress').hidden = !active;
-      document.getElementById('work-progress').dataset.stage = stage;
+      const isConfirm = stage === 'confirm';
+      const isProgress = !!stage && !isConfirm;
+      document.getElementById('work-form').hidden = !!stage;
+      document.getElementById('work-confirm').hidden = !isConfirm;
+      document.getElementById('work-progress').hidden = !isProgress;
+      document.getElementById('work-progress').dataset.stage = isProgress ? stage : '';
       document.getElementById('work-form').setAttribute('aria-busy', String(stage === 'creating' || stage === 'waiting'));
       document.getElementById('work-close').disabled = workBusy;
-      document.getElementById('work-title').textContent = active ? '啟動工作' : '開新工作';
+      document.getElementById('work-title').textContent = isConfirm ? '確認專案路徑' : isProgress ? '啟動工作' : '開新工作';
       const titles = {creating: '正在新增工作分頁', waiting: '正在等候 Agent 就緒', slow: 'Agent 啟動時間較長', error: '尚未確認啟動成功'};
       document.getElementById('work-progress-title').textContent = titles[stage] || '';
       document.getElementById('work-step-session').dataset.state = stage === 'creating' ? 'active' : stage === 'error' ? '' : 'done';
       document.getElementById('work-step-agent').dataset.state = stage === 'waiting' || stage === 'slow' ? 'active' : '';
       document.getElementById('work-progress-message').textContent = message || ({creating: '正在連線至主機，並在所選 Session 新增分頁，請稍候…', waiting: '分頁已建立。Agent 連線後會自動開啟，通常需要幾秒鐘。', slow: '分頁已建立，但尚未收到 Agent 的連線訊號。你可以繼續等候，或返回列表查看啟動狀況。'})[stage] || '';
-      document.getElementById('work-retry').hidden = stage !== 'error';
+      document.getElementById('work-retry').hidden = stage !== 'error' || !retryable;
       document.getElementById('work-edit').hidden = stage !== 'error';
       document.getElementById('work-background').hidden = stage !== 'waiting' && stage !== 'slow';
     }
     function resetWorkProgress() {
       clearTimeout(workWaitTimer); workWaitTimer = null;
       clearTimeout(workUsagePollTimer);
-      workLaunchTarget = null; workBusy = false;
+      workLaunchTarget = null; workPendingProject = null; workBusy = false;
       for (const id of ['work-host', 'work-session', 'work-path', 'work-model', 'work-model-refresh', 'work-launch', 'work-close']) document.getElementById(id).disabled = false;
       setWorkStage('');
+    }
+    function promptWorkPathConfirm(query, project, contextLine) {
+      workPendingProject = project;
+      const name = project.path.split('/').filter(Boolean).pop() || project.path;
+      document.getElementById('work-confirm-note').textContent = `你輸入的「${query}」不是完整路徑，是否改用推薦的第一個專案路徑？`;
+      document.getElementById('work-confirm-name').textContent = name;
+      document.getElementById('work-confirm-path').textContent = project.path;
+      document.getElementById('work-confirm-context').textContent = contextLine;
+      setWorkStage('confirm');
+      document.getElementById('work-confirm-accept').focus();
+    }
+    function cancelWorkPathConfirm() {
+      workPendingProject = null;
+      setWorkStage('');
+      document.getElementById('work-path').focus();
+    }
+    function acceptWorkPathConfirm(event) {
+      const project = workPendingProject;
+      if (!project || workBusy) return;
+      workPendingProject = null;
+      document.getElementById('work-path').value = project.path;
+      document.getElementById('work-status').textContent = '';
+      workRequest = null; workSucceeded = false;
+      renderWorkProjects(); renderWorkAgents();
+      return startWork(event);
     }
     function openWork(seed = null) {
       if (workBusy) return;
@@ -6289,22 +6344,34 @@
       resetWorkProgress(); closeWork(); openSheet(a); return true;
     }
     async function startWork(event) {
-      event.preventDefault();
+      event?.preventDefault?.();
       if (workBusy || document.getElementById('work-submit').disabled) return;
       const path = document.getElementById('work-path').value.trim();
       const host = document.getElementById('work-host').value;
       const session = document.getElementById('work-session').value;
-      workSessionByHost.set(host, session);
-      const launchPreset = document.getElementById('work-launch').value;
       const model = document.getElementById('work-model').value.trim();
       const effort = workEffort;
+      const modelNote = [model, effort].filter(Boolean).join(' · ');
+      const contextHeader = `${AGENT_LABELS[workAgent] || workAgent}${modelNote ? ' (' + modelNote + ')' : ''} · ${host || '本機'} · ${workOptions.sessions?.find(s => s.id === session)?.name || session}`;
+      if (!isWorkAbsolutePath(path)) {
+        const matches = filteredWorkProjects(path);
+        if (matches.length) {
+          promptWorkPathConfirm(path, matches[0], contextHeader);
+          return;
+        }
+        document.getElementById('work-status').textContent = `找不到符合「${path}」的最近專案；請從清單選擇專案，或輸入以 / 或 ~/ 開頭的完整路徑。`;
+        document.getElementById('work-path').focus();
+        return;
+      }
+      workPendingProject = null;
+      workSessionByHost.set(host, session);
+      const launchPreset = document.getElementById('work-launch').value;
       const key = JSON.stringify([host, session, path, workAgent, launchPreset, ...(model || effort ? [model, effort] : [])]);
       if (workRequest?.key !== key) workRequest = { key, id: globalThis.crypto?.randomUUID?.() || 'work-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
       workBusy = true;
       for (const id of ['work-host', 'work-session', 'work-path', 'work-model', 'work-model-refresh', 'work-launch', 'work-close']) document.getElementById(id).disabled = true;
       renderWorkAgents(); renderWorkModelPicker(); renderWorkProjects();
-      const modelNote = [model, effort].filter(Boolean).join(' · ');
-      document.getElementById('work-progress-context').textContent = `${AGENT_LABELS[workAgent] || workAgent}${modelNote ? ' (' + modelNote + ')' : ''} · ${host || '本機'} · ${workOptions.sessions?.find(s => s.id === session)?.name || session}\n${path}`;
+      document.getElementById('work-progress-context').textContent = `${contextHeader}\n${path}`;
       setWorkStage('creating');
       document.getElementById('work-progress-title').focus();
       try {
@@ -6316,7 +6383,11 @@
         };
         const response = await fetch('/api/work/start', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(25000) });
         const data = await response.json();
-        if (!response.ok || !data.ok) throw new Error(data.error || '啟動失敗');
+        if (!response.ok || !data.ok) {
+          const err = new Error(data.error || '啟動失敗');
+          err.status = response.status;
+          throw err;
+        }
         if (workModelTouched || model || effort) {
           workOptions.project_prefs = workOptions.project_prefs || {};
           workOptions.project_prefs[path] = { ...(workOptions.project_prefs[path] || {}), [workAgent]: { model, effort } };
@@ -6330,8 +6401,9 @@
       } catch (error) {
         workBusy = false;
         const detail = error.name === 'TimeoutError' || error.name === 'AbortError' ? '主機回應逾時' : error.message;
-        setWorkStage('error', `${detail}。重試會確認同一個分頁，不會重複建立。`);
-        document.getElementById('work-retry').focus();
+        const retryable = error.status !== 400;
+        setWorkStage('error', `${detail}。${retryable ? '重試會確認同一個分頁，不會重複建立。' : '請返回設定檢查後再試。'}`, { retryable });
+        document.getElementById(retryable ? 'work-retry' : 'work-edit').focus();
       } finally {
         if (!workLaunchTarget) workBusy = false;
         for (const id of ['work-host', 'work-session', 'work-path', 'work-model', 'work-model-refresh', 'work-launch']) document.getElementById(id).disabled = workBusy;
@@ -6344,9 +6416,12 @@
     document.getElementById('work-background').addEventListener('click', () => {
       resetWorkProgress(); closeWork();
     });
+    document.getElementById('work-confirm-accept').addEventListener('click', acceptWorkPathConfirm);
+    document.getElementById('work-confirm-cancel').addEventListener('click', cancelWorkPathConfirm);
     document.getElementById('work-edit').addEventListener('click', () => {
+      const wasRetryable = !document.getElementById('work-retry').hidden;
       resetWorkProgress();
-      document.getElementById('work-status').textContent = '原請求可能已建立分頁；重試相同設定會確認同一分頁。';
+      document.getElementById('work-status').textContent = wasRetryable ? '原請求可能已建立分頁；重試相同設定會確認同一分頁。' : '';
       document.getElementById('work-path').focus();
     });
     document.getElementById('work-retry').addEventListener('click', event => {
@@ -6355,10 +6430,15 @@
     document.getElementById('work-overlay').addEventListener('click', event => { if (event.target === document.getElementById('work-overlay')) closeWork(); });
     document.getElementById('work-panel').addEventListener('keydown', event => {
       if (event.key !== 'Tab') return;
-      const nodes = [...document.getElementById('work-panel').querySelectorAll(workStage ? '#work-progress button:not([hidden]):not(:disabled)' : 'button:not([hidden]):not(:disabled),input:not(:disabled),select:not(:disabled)')];
-      if (!nodes.length) { event.preventDefault(); document.getElementById('work-progress-title').focus(); return; }
+      const scope = workStage === 'confirm'
+        ? '#work-close:not(:disabled),#work-confirm button:not([hidden]):not(:disabled)'
+        : workStage
+          ? '#work-progress button:not([hidden]):not(:disabled)'
+          : 'button:not([hidden]):not(:disabled),input:not(:disabled),select:not(:disabled)';
+      const nodes = [...document.getElementById('work-panel').querySelectorAll(scope)];
+      if (!nodes.length) { event.preventDefault(); document.getElementById(workStage === 'confirm' ? 'work-confirm-title' : 'work-progress-title').focus(); return; }
       const first = nodes[0], last = nodes[nodes.length - 1];
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === document.getElementById('work-panel') || document.activeElement === document.getElementById('work-progress-title'))) { event.preventDefault(); last?.focus(); }
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === document.getElementById('work-panel') || document.activeElement === document.getElementById('work-progress-title') || document.activeElement === document.getElementById('work-confirm-title'))) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     });
     document.getElementById('work-quota-refresh').addEventListener('click', async () => {
@@ -6404,7 +6484,8 @@
     document.getElementById('work-session').addEventListener('change', () => { workRequest = null; workSucceeded = false; renderWorkAgents(); });
     document.getElementById('work-host').addEventListener('change', () => { document.getElementById('work-path').value = ''; loadWorkOptions(); });
     document.getElementById('work-path').addEventListener('input', () => {
-      workRequest = null; workSucceeded = false;
+      workRequest = null; workSucceeded = false; workPendingProject = null;
+      if (!workOptionsLoading && workOptions.sessions?.length && workAgent) document.getElementById('work-status').textContent = '';
       const p = workOptions.projects?.find(p => p.path === document.getElementById('work-path').value.trim());
       if (!workLaunchTouched && p && workOptions.agents?.some(a => a.id === p.agent && a.available)) workAgent = p.agent;
       applyProjectModelPref();
@@ -6422,6 +6503,7 @@
       const pick = event.target.closest('[data-work-path]');
       if (pick) {
         document.getElementById('work-path').value = pick.dataset.workPath;
+        if (!workOptionsLoading && workOptions.sessions?.length && workAgent) document.getElementById('work-status').textContent = '';
         const project = workOptions.projects.find(p => p.path === pick.dataset.workPath);
         if (workOptions.agents.some(a => a.id === project.agent && a.available)) workAgent = project.agent;
         workRequest = null; workSucceeded = false; workLaunchTouched = false; workModelTouched = false;
@@ -12396,7 +12478,10 @@
       }
       if (event.key !== 'Escape') return;
       if (settingsOpen) closeSettings();
-      else if (workOpen) closeWork();
+      else if (workOpen) {
+        if (workStage === 'confirm') cancelWorkPathConfirm();
+        else closeWork();
+      }
       else if (tableViewerOpen) closeTableViewer();
       else if (readerOpen && readerComposeExpanded) setReaderComposeExpanded(false);
       else if (readerOpen) closeReader();
