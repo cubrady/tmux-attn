@@ -688,7 +688,13 @@ def agy_screen(screen):
         r'(?:Enter to (?:select|submit|confirm)|Space to (?:select|toggle)|tab Amend)', footer, re.I
     ):
         return 'WAIT', 'Answer or decision needed', False
-    if re.search(r'(?:^|\s)esc to cancel(?:\s|$)', footer, re.I):
+    if re.search(
+        r'(?:^|\s)(?:esc to (?:cancel|interrupt)|Press\s+\S+\s+to\s+(?:cancel|edit queued messages))(?:\s|$)',
+        footer, re.I,
+    ):
+        return 'RUNNING', 'Working', False
+    if (not re.search(r'\?\s+for shortcuts', footer, re.I)
+            and re.search(r'^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s+\S', '\n'.join(lines[-15:]), re.M)):
         return 'RUNNING', 'Working', False
     if any(re.match(r'^\s*>\s', line) or line.strip() == '>' for line in lines[-10:]) and (
         _AGY_FOOTER_MODEL_RE.search(footer) or 'Antigravity CLI' in '\n'.join(lines[:10])

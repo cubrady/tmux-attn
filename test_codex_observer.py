@@ -963,6 +963,35 @@ class CodexProfileTests(unittest.TestCase):
   )
   self.assertEqual(agy_screen(idle), ('IDLE', 'Waiting for next task', False))
 
+  queued_running = (
+   '● Ran 2 commands\n'
+   '⣾  Generating...\n'
+   '────────────────────────────────────────\n'
+   '> \n'
+   '────────────────────────────────────────\n'
+   'Press ↑ to edit queued messages   auto · Gemini 4 Neon · high\n'
+  )
+  self.assertEqual(agy_screen(queued_running), ('RUNNING', 'Working', False))
+
+  spinner_running = (
+   '● Running command\n'
+   '⣷  Running command...\n'
+   '────────────────────────────────────────\n'
+   '> \n'
+   '────────────────────────────────────────\n'
+   'Press ctrl+o to expand   auto · Gemini 4 Neon · high\n'
+  )
+  self.assertEqual(agy_screen(spinner_running), ('RUNNING', 'Working', False))
+
+  idle_with_quoted_spinner = (
+   '  ⣷ Generating...\n'
+   '────────────────────────────────────────\n'
+   '> \n'
+   '────────────────────────────────────────\n'
+   '? for shortcuts   auto · Gemini 4 Neon · high\n'
+  )
+  self.assertEqual(agy_screen(idle_with_quoted_spinner), ('IDLE', 'Waiting for next task', False))
+
   with tempfile.TemporaryDirectory() as directory:
    root = Path(directory)
    brain = root / '.gemini/antigravity-cli/brain/a6913bdd-8c2a-4e35-b098-357b4d52dc86/.system_generated/logs'

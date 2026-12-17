@@ -241,7 +241,7 @@ def enable_wal(con, timeout=3):
 # Bump when migrate_schema() gains a step. Every step is idempotent, so a connection that
 # races the first migration (hooks are separate processes) is harmless, and an older
 # release that ignores user_version simply re-runs its own steps.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def migrate_schema(con):
