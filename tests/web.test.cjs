@@ -8113,3 +8113,39 @@ test('window index badge is visually prominent on cards and message detail shows
   assert.equal(singleMeta.hidden, true);
   assert.equal(singleMeta.innerHTML, '');
 });
+
+test('design scales: corner radii use the --r-* tokens and no text is set below --fs-micro', () => {
+  const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
+  const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
+
+  // Every single-value radius is a token, a pill (999px) or a hairline bar (3px and under).
+  const literal = [...css.matchAll(/border-radius:\s*([\d.]+)px\s*[;}\n]/g)]
+    .map((m) => Number(m[1]))
+    .filter((n) => n > 3 && n !== 999);
+  assert.deepEqual(literal, [], 'use var(--r-xs|sm|md|lg|xl) for corner radii');
+  assert.match(css, /--r-xs: 4px;[\s\S]*--r-sm: 6px;[\s\S]*--r-md: 8px;[\s\S]*--r-lg: 12px;[\s\S]*--r-xl: 16px;/);
+
+  // Type floor: --fs-micro (0.68rem) is the smallest size on the page.
+  const small = [...css.matchAll(/font(?:-size)?:\s*(?:[\d]+\s+)?(0?\.\d+)rem/g)]
+    .map((m) => Number(m[1]))
+    .filter((n) => n < 0.68);
+  assert.deepEqual(small, [], 'nothing below --fs-micro');
+});
+
+test('on touch screens every sheet header button has a 44px hit box that touches no neighbour', () => {
+  const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
+  const start = html.indexOf('@media (pointer: coarse)');
+  assert.ok(start > 0, 'coarse-pointer block exists');
+  const block = html.slice(start, html.indexOf('.section {', start));
+
+  // 36px visual buttons, 8px apart, each padded by a 4px ::before: 44px boxes that meet but never overlap.
+  assert.match(block, /\.sheet-actions \{ gap: 8px; \}/);
+  assert.match(block, /\.sheet-actions :is\(\.sheet-later, \.sheet-kill\) \{ height: 36px; min-width: 36px; \}/);
+  assert.match(block, /\.sheet-actions :is\(\.sheet-later, \.sheet-kill, \.icon-btn\)::before \{[^}]*inset: -4px;/);
+  // The header's own markup holds exactly these four controls.
+  const actions = html.slice(html.indexOf('<div class="sheet-actions">'), html.indexOf('<div class="sheet-context"'));
+  assert.deepEqual(
+    [...actions.matchAll(/id="(sheet-[a-z]+)"/g)].map((m) => m[1]),
+    ['sheet-later', 'sheet-kill', 'sheet-refresh', 'sheet-close'],
+  );
+});
