@@ -2986,9 +2986,11 @@ test('tapping the card body still opens the sheet', async () => {
   assert.equal(t.killCalls().length, 0);
 });
 
-test('the reply sheet has no trash button and keeps attach and send inside one composer box', () => {
+test('the reply sheet keeps its trash in the header, and attach and send inside one composer box', () => {
   const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
-  assert.doesNotMatch(html, /id="sheet-kill"/);
+  const actions = html.slice(html.indexOf('<div class="sheet-actions">'), html.indexOf('id="sheet-close"'));
+  assert.ok(actions.includes('id="sheet-kill"'), 'the trash sits beside later, refresh and close');
+  assert.ok(actions.indexOf('id="sheet-later"') < actions.indexOf('id="sheet-kill"'));
   const form = html.slice(html.indexOf('<form class="sheet-compose"'), html.indexOf('</form>', html.indexOf('<form class="sheet-compose"')));
   const box = form.slice(form.indexOf('<div class="composer"'), form.indexOf('id="sheet-status"'));
   for (const id of ['sheet-attachments', 'sheet-text', 'sheet-attach', 'sheet-paste', 'sheet-send']) {
@@ -2998,6 +3000,44 @@ test('the reply sheet has no trash button and keeps attach and send inside one c
   assert.ok(box.indexOf('id="sheet-text"') < box.indexOf('id="sheet-attach"'), 'the toolbar sits below the text');
   assert.ok(box.indexOf('id="sheet-attach"') < box.indexOf('id="sheet-paste"'), 'paste sits beside attach');
   assert.ok(box.indexOf('id="sheet-paste"') < box.indexOf('id="sheet-send"'), 'send stays at the end of the bar');
+  assert.ok(!box.includes('id="sheet-kill"'), 'the composer has no trash');
+});
+
+test('sheet trash closes the pane like the card: two taps, shared state, failures shown in the sheet', async () => {
+  const calls = [];
+  let fail = false;
+  const ui = dashboard(async (url, options) => {
+    calls.push(url);
+    if (url === '/api/kill') return fail ? response({ ok: false, error: 'tmux gone' }, false) : response({ ok: true });
+    return response({ ok: true, preview: { agent: 'result' }, revision: 2, viewable: true });
+  });
+  const current = { ...review('sheet', 2, 2), pane: '%7', pid: '77' };
+  ui.render({ agents: [current] });
+  ui.open(current);
+  const button = ui.elements.get('sheet-kill');
+  assert.equal(button.hidden, false);
+  assert.match(button.innerHTML, /^<svg/);
+  assert.equal(button.className, 'sheet-kill');
+  button.listeners.click();
+  assert.equal(calls.filter(url => url === '/api/kill').length, 0, 'the first tap only arms');
+  assert.equal(button.className, 'sheet-kill armed');
+  assert.match(button.innerHTML, /確認關閉/);
+  ui.render({ agents: [current] });
+  assert.match(ui.elements.get('list').innerHTML, /class="card-kill armed"/, 'the card behind shows the same arm');
+  fail = true;
+  button.listeners.click();
+  await settle();
+  assert.equal(calls.filter(url => url === '/api/kill').length, 1);
+  assert.match(ui.elements.get('sheet-status').textContent, /關閉失敗：/);
+  assert.equal(button.className, 'sheet-kill', 'a failed close returns to the idle trash');
+});
+
+test('sheet trash is hidden for a pane that cannot be closed', () => {
+  const ui = dashboard();
+  const current = { ...review('sheet', 2, 2), pane: '', pid: '' };
+  ui.render({ agents: [current] });
+  ui.open(current);
+  assert.equal(ui.elements.get('sheet-kill').hidden, true);
 });
 
 const HUB = '5d18590aaaaa';

@@ -1331,7 +1331,7 @@
       padding: 10px 2px;
     }
     .later-group summary:focus-visible { outline: 2px solid var(--accent); }
-    .card-later, .sheet-later {
+    .card-later, .sheet-later, .sheet-kill {
       position: relative;
       z-index: 1;
       display: inline-flex;
@@ -1352,8 +1352,8 @@
       transition: background 140ms var(--ease), color 140ms var(--ease);
     }
     .card-later { margin: -2px 0; }
-    .sheet-later[hidden] { display: none; }
-    .card-later svg, .sheet-later svg { width: 16px; height: 16px; display: block; }
+    .sheet-later[hidden], .sheet-kill[hidden] { display: none; }
+    .card-later svg, .sheet-later svg, .sheet-kill svg { width: 16px; height: 16px; display: block; }
     @media (hover: hover) {
       .card-later:hover:not(.armed):not(.busy), .sheet-later:hover:not(.armed):not(.busy) {
         color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
@@ -1367,6 +1367,13 @@
     }
     .card-later[aria-disabled="true"], .sheet-later[aria-disabled="true"] { cursor: default; opacity: 0.85; }
     .card-later:focus-visible, .sheet-later:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    /* Same two-tap close as the card's trash: quiet until hovered, solid danger once armed. */
+    @media (hover: hover) {
+      .sheet-kill:hover:not(.armed):not(.busy) { color: var(--danger); background: var(--danger-bg); }
+    }
+    .sheet-kill.armed, .sheet-kill.busy { padding: 0 10px 0 8px; background: var(--danger); color: var(--danger-fg); }
+    .sheet-kill[aria-disabled="true"] { cursor: default; opacity: 0.85; }
+    .sheet-kill:focus-visible { outline: 2px solid var(--danger); outline-offset: 2px; }
     /* Inline stroke icons size with the text they sit in. */
     .ico { display: inline-block; flex: 0 0 auto; width: 1em; height: 1em; vertical-align: -0.125em; }
     /* State colour shared by section headings, the summary and the sheet title. */
@@ -4919,7 +4926,7 @@
     }
     .stat:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, var(--card)); }
     @media (prefers-reduced-motion: no-preference) {
-      :is(.project-filter, .notify-btn, .settings-btn, .font-btn, .work-open, .card-later, .sheet-later, .card-kill):active:not(:disabled) {
+      :is(.project-filter, .notify-btn, .settings-btn, .font-btn, .work-open, .card-later, .sheet-later, .sheet-kill, .card-kill):active:not(:disabled) {
         scale: 0.94;
       }
     }
@@ -5429,6 +5436,7 @@
           <h2 class="sheet-title" id="sheet-title">回覆</h2>
           <div class="sheet-actions">
             <button type="button" class="sheet-later" id="sheet-later" hidden></button>
+            <button type="button" class="sheet-kill" id="sheet-kill" hidden></button>
             <button type="button" class="icon-btn refresh" id="sheet-refresh" title="重新整理內容">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
               <span class="refresh-label sr-only" id="sheet-refresh-label">重新整理內容</span>
@@ -8950,18 +8958,42 @@
     }
     function setKillState(next, ttl = 0) {
       const touched = new Set([killState.key, next.key]);
+      const previousNote = killState.note;
       killState = next;
       // A timer only resets the state it was started for, so a newer arm is never cut short by an older timer.
       if (ttl) setTimeout(() => { if (killState === next) setKillState(KILL_IDLE); }, ttl);
       for (const key of touched) if (key) replaceCard(key);
+      if (!sheetOpen) return;
+      const agent = latestAgents.find(a => agentKey(a) === selectedKey);
+      if (agent) updateSheetKill(agent);
+      // The card shows a failed close under its header; the sheet shows it in its status line, then clears it.
+      const status = document.getElementById('sheet-status');
+      if (next.note && next.key === selectedKey) setSheetStatus('關閉失敗：' + next.note, 'bad');
+      else if (previousNote && status.textContent === '關閉失敗：' + previousNote) setSheetStatus('');
     }
-    function killButtonHtml(key, name) {
+    function killControl(key, name) {
       const phase = killPhase(key);
       const label = { armed: '確認關閉', busy: '關閉中…' }[phase] || '';
       const aria = phase === 'armed' ? `再按一次確認關閉 ${name}` : `關閉 ${name}`;
       const tip = phase === 'armed' ? `${KILL_ARM_MS / 1000} 秒內再按一次確認關閉` : '關閉 pane（需按兩次）';
+      return { phase, label, aria, tip };
+    }
+    function killButtonHtml(key, name) {
+      const { phase, label, aria, tip } = killControl(key, name);
       // aria-disabled, not disabled: a disabled button would drop keyboard focus mid-close.
       return `<button type="button" class="card-kill${phase ? ' ' + phase : ''}" data-kill aria-label="${escapeHtml(aria)}" title="${tip}"${phase === 'busy' ? ' aria-disabled="true"' : ''}>${TRASH_SVG}${label ? `<span class="card-kill-label">${label}</span>` : ''}</button>`;
+    }
+    // The reply sheet's trash shares the card's state, so arming on either one shows on both.
+    function updateSheetKill(agent) {
+      const button = document.getElementById('sheet-kill');
+      button.hidden = !canKill(agent);
+      if (button.hidden) return;
+      const { phase, label, aria, tip } = killControl(agentKey(agent), agentName(agent));
+      button.className = `sheet-kill${phase ? ' ' + phase : ''}`;
+      button.setAttribute('aria-label', aria);
+      button.title = tip;
+      button.innerHTML = TRASH_SVG + (label ? `<span class="later-label">${label}</span>` : '');
+      button.setAttribute('aria-disabled', phase === 'busy' ? 'true' : 'false');
     }
     async function recheckAfterKill(busy) {
       for (const delay of KILL_RECHECK_MS) {
@@ -11434,6 +11466,7 @@
       renderSheetTasks(current);
       renderSheetActivity(current);
       updateSheetLater(current);
+      updateSheetKill(current);
     }
     function setRefreshLabel(newer) {
       // Short while visible so it cannot squeeze the title; the full sentence stays in the tooltip.
@@ -12334,6 +12367,9 @@
     document.getElementById('sheet-later').addEventListener('click', () => {
       const agent = latestAgents.find(a => agentKey(a) === selectedKey);
       if (agent) onLater(agent);
+    });
+    document.getElementById('sheet-kill').addEventListener('click', () => {
+      if (sheetOpen && selectedKey) onCardKill(selectedKey);
     });
     document.getElementById('sheet-retry-toggle').addEventListener('click', () => changeRetry('toggle'));
     document.getElementById('sheet-retry-pause').addEventListener('click', () => changeRetry('pause'));
