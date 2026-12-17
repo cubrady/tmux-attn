@@ -1713,19 +1713,8 @@
       flex: 0 0 auto;
       overflow: visible;
     }
-    /* On cards the agent is a brand-colored dot; the icon stays in the markup for the reply sheet's style. */
-    .env .cli.sm {
-      width: 7px;
-      height: 7px;
-      flex: 0 0 7px;
-      border-radius: 50%;
-      background: var(--cli-color, var(--muted));
-    }
-    .env .cli.sm img { display: none; }
-    .env .cli.sm.broken::after { content: none; }
-    .cli.claude { --cli-color: #d97757; }
-    .cli.codex { --cli-color: #10a37f; }
-    .cli.agy { --cli-color: #4285f4; }
+    /* On cards the agent shows its real product icon, 14px, ahead of the model name. */
+    .env .cli.sm { flex: 0 0 14px; }
     .env .cli-name { color: var(--muted); }
     .env > span { display: inline; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
     .env > span + span::before {
@@ -8406,8 +8395,8 @@
       const label = labels[tech];
       return `<img class="project-icon" data-project-type="${tech}" src="/icons/project-${tech}.svg" alt="${label}" title="${label}" width="19" height="19" onerror="this.remove()">`;
     }
-    // The card's meta line reads agent · model · repo · host in one quiet row. The agent shows as a
-    // brand-colored dot; its name appears only when there is no model label to say it already.
+    // The card's meta line reads agent · model · repo · host in one quiet row. The agent shows as its
+    // product icon; its name appears only when there is no model label to say it already.
     const CLI_LABELS = {
       claude: 'Claude', codex: 'Codex', agent: 'Cursor', cursor: 'Cursor', pi: 'Pi', opencode: 'OpenCode',
       grok: 'Grok', agy: 'Antigravity', antigravity: 'Antigravity',

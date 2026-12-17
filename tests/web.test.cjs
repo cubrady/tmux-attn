@@ -8149,3 +8149,21 @@ test('on touch screens every sheet header button has a 44px hit box that touches
     ['sheet-later', 'sheet-kill', 'sheet-refresh', 'sheet-close'],
   );
 });
+
+test('card meta line shows the agent product icon, not a colour dot', () => {
+  const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
+  const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
+  // The icon is the small badge's own 14px image: nothing on the card may hide it or turn it into a dot.
+  assert.match(css, /\.cli\.sm img \{ width: 14px; height: 14px; \}/);
+  assert.doesNotMatch(css, /\.env \.cli\.sm img \{ display: none; \}/);
+  assert.doesNotMatch(css, /--cli-color/);
+
+  const ui = dashboard();
+  ui.render({
+    hosts: [{ name: 'workstation', ok: true }],
+    agents: [{ ...agent('workstation', 'RUNNING'), cli: 'claude', model_label: 'opus 5.5', project: 'demo' }],
+  });
+  const list = ui.elements.get('list').innerHTML;
+  assert.match(list, /<span class="agent-id"><span class="cli sm claude" title="claude"><img src="\/icons\/claude\.svg"/);
+  assert.match(list, /<span class="model">opus 5\.5<\/span>/);
+});
