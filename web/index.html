@@ -4532,7 +4532,7 @@
 
     @media (min-width: 1200px) {
       :root {
-        --desktop-sheet-width: clamp(420px, 40vw, 780px);
+        --desktop-sheet-width: min(60vw, calc(100vw - 560px));
       }
       .wrap { width: 100%; }
       main.list,
@@ -4571,7 +4571,7 @@
       .sheet-drag { touch-action: auto; }
       body.sheet-open main.list,
       body.sheet-open .later-cards {
-        grid-template-columns: repeat(auto-fill, minmax(min(100%, max(300px, 20rem)), 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, max(14rem, calc(50% - 8px))), 1fr));
       }
       body.sheet-open .topbar { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
       body.sheet-open .brand-actions { grid-column: 2; grid-row: 1; }
