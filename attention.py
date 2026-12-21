@@ -327,8 +327,9 @@ def clean(value, limit=240):
     return ''.join(c for c in str(value) if c.isprintable())[:limit]
 
 
-PREVIEW_CHARS = 160
+PREVIEW_CHARS = 640
 PREVIEW_CHARS_FULL = 4000
+LEGACY_PREVIEW_CHARS = 160
 PREVIEW_USERS = 3
 
 
@@ -1958,7 +1959,7 @@ def pane_conversation_preview(con, row, meta=None, limit=PREVIEW_CHARS, snapshot
         # Sheet asks for a long limit; old installs may also have short clipped cache.
         force_full = limit > PREVIEW_CHARS
         stale_clip = any(
-            str(text).endswith('…') and len(str(text)) <= PREVIEW_CHARS
+            str(text).endswith('…') and len(str(text)) <= LEGACY_PREVIEW_CHARS
             for text in list(users) + ([agent_text] if agent_text else [])
         )
         if mtime and (force_full or stale_clip or mtime != cached_mtime or not (users or agent_text)):

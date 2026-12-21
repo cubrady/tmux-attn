@@ -3344,6 +3344,70 @@ test('while the sheet is open the page behind it is inert, and it is released on
   assert.equal(wrap.inert, false);
 });
 
+test('desktop detail switches cards in place, syncs both drafts and becomes modal at phone width', async () => {
+  const browser = fakeBrowser();
+  const wrap = { inert: false };
+  const timers = new Map();
+  const saves = [];
+  let desktop = true;
+  let timerId = 0;
+  const ui = dashboard({
+    window: { ...browser.window, matchMedia: query => ({ matches: desktop && query === '(min-width: 1200px)' }) },
+    document: { querySelector: selector => selector === '.wrap' ? wrap : null },
+    globals: {
+      setTimeout(fn, delay) {
+        const id = ++timerId;
+        if (delay === 450) timers.set(id, fn);
+        return id;
+      },
+      clearTimeout: id => timers.delete(id),
+    },
+    fetchRequest: async (url, options) => {
+      if (url === '/api/preview') return jsonReply(PREVIEW);
+      if (url === '/api/draft' && options.method === 'POST') {
+        const draft = JSON.parse(options.body);
+        saves.push(draft);
+        return jsonReply({ ok: true, draft });
+      }
+      return jsonReply({ ok: true });
+    },
+  });
+  const first = sheetAgent({ project: 'first' });
+  const second = sheetAgent({ project: 'second', pane: '%2' });
+  const panel = ui.elements.get('sheet-panel');
+  const text = ui.elements.get('sheet-text');
+  ui.render({ agents: [first, second] });
+  await ui.open(first);
+  assert.equal(panel.attrs['aria-modal'], 'false');
+  assert.equal(wrap.inert, false);
+  text.value = 'first draft';
+  text.listeners.input();
+  await ui.open(second);
+  assert.equal(ui.elements.get('sheet-root').hidden, false);
+  assert.equal(ui.elements.get('sheet-title').textContent, 'second');
+  assert.equal(text.value, '');
+  text.value = 'second draft';
+  text.listeners.input();
+  assert.equal(timers.size, 2);
+  await Promise.all([...timers.values()].map(fn => fn()));
+  assert.deepEqual(saves.map(draft => [draft.pane, draft.text]), [['%1', 'first draft'], ['%2', 'second draft']]);
+  await ui.open(first);
+  assert.equal(text.value, 'first draft');
+  assert.equal(browser.window.history.length, 2);
+  desktop = false;
+  browser.listeners.resize();
+  assert.equal(panel.attrs['aria-modal'], 'true');
+  assert.equal(wrap.inert, true);
+  desktop = true;
+  browser.listeners.resize();
+  assert.equal(panel.attrs['aria-modal'], 'false');
+  assert.equal(wrap.inert, false);
+  assert.equal(text.value, 'first draft');
+  browser.window.history.back();
+  await flush();
+  assert.equal(ui.elements.get('sheet-root').hidden, true);
+});
+
 test('the keyboard shrinks sheet and reader roots to the visible area and compacts the header', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(dashboard().context.viewportMetrics({ height: 430, offsetTop: 0 }, 844))),
     { height: 430, top: 0, keyboard: true });

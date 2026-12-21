@@ -4532,20 +4532,53 @@
 
     @media (min-width: 1200px) {
       :root {
-        --max: 96rem;
+        --desktop-sheet-width: clamp(420px, 40vw, 780px);
       }
+      .wrap { width: 100%; }
       main.list,
       .later-cards,
       .skel-list {
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 14px;
       }
+      .card .preview-line.agent .text.md,
+      .card .card-status:has(.reason) ~ .preview .preview-line.agent .text.md {
+        max-height: calc(1.45em * 5);
+      }
+      .card-activity-summary { -webkit-line-clamp: 4; }
+
+      /* The reply panel has its own scroll area and leaves the dashboard interactive. */
+      body.sheet-open {
+        padding-right: calc(var(--desktop-sheet-width) + 24px);
+      }
+      body.sheet-open:not(.reader-open) { overflow: visible; }
+      .sheet-root {
+        left: auto;
+        width: var(--desktop-sheet-width);
+        align-items: stretch;
+      }
+      .sheet-root .sheet {
+        width: 100%;
+        height: 100%;
+        max-height: none;
+        border-width: 0 0 0 1px;
+        border-radius: 0;
+        padding: 16px 20px 12px;
+        box-shadow: none;
+        animation: none;
+      }
+      .sheet-scrim, .sheet-edge-swipe, .sheet-handle { display: none; }
+      .sheet-drag { touch-action: auto; }
+      body.sheet-open main.list,
+      body.sheet-open .later-cards {
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, max(300px, 20rem)), 1fr));
+      }
+      body.sheet-open .topbar { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
+      body.sheet-open .brand-actions { grid-column: 2; grid-row: 1; }
+      body.sheet-open .topbar-live { grid-column: 1 / -1; grid-row: 2; }
     }
 
     @media (min-width: 1600px) {
-      :root {
-        --max: 118rem;
-      }
       main.list,
       .later-cards,
       .skel-list {
@@ -6698,8 +6731,8 @@
     const replyDrafts = new Map();
     const DRAFT_STORE_PREFIX = 'attn.replyDraft.';
     const DRAFT_SYNC_MS = 450;
-    let draftSyncTimer = 0;
-    let draftSyncSeq = 0;
+    const draftSyncTimers = new Map();
+    const draftSyncSequences = new Map();
     let sheetDraftToken = 0;
     let sheetComposerDirty = false;
     const MAX_SEND_CHARS = 200000;
@@ -6924,28 +6957,29 @@
       return normalizeDraft(body.draft);
     }
     function scheduleDraftSync(key) {
-      clearTimeout(draftSyncTimer);
-      draftSyncTimer = setTimeout(() => { syncDraftNow(key); }, DRAFT_SYNC_MS);
+      clearTimeout(draftSyncTimers.get(key));
+      draftSyncTimers.set(key, setTimeout(() => syncDraftNow(key), DRAFT_SYNC_MS));
     }
     async function syncDraftNow(key) {
+      clearTimeout(draftSyncTimers.get(key));
+      draftSyncTimers.delete(key);
       const agent = latestAgents.find(a => agentKey(a) === key && a.tracked);
       if (!agent) return;
       const draft = readReplyDraft(key);
       if (draft.text.length > MAX_SEND_CHARS) return;
-      const seq = ++draftSyncSeq;
+      const seq = (draftSyncSequences.get(key) || 0) + 1;
+      draftSyncSequences.set(key, seq);
       const pushedAt = draft.updated_at || 0;
       try {
         const result = await pushDraftToServer(agent, draft);
-        if (seq !== draftSyncSeq) return;
+        if (seq !== draftSyncSequences.get(key) || !draftEqual(readReplyDraft(key), draft)) return;
         if ((result.updated_at || 0) > pushedAt) {
           saveReplyDraft(key, result);
           if (sheetOpen && selectedKey === key && !attachments.some(item => item.status === 'uploading' || item.status === 'error')) {
             applyDraftToComposer(agent, result, { preserveActive: true });
           }
         }
-      } catch (_) {
-        if (seq === draftSyncSeq) { /* keep local; next edit retries */ }
-      }
+      } catch (_) { /* keep local; next edit retries */ }
     }
     // Both commands pin the deployed code to the hub's own commit, so a peer converges on the hub, not on main.
     const updateCommand = hub => `tmux-attn update --ref ${hub}`;
@@ -9180,9 +9214,9 @@
       document.getElementById('sheet-status').className = 'sheet-feedback';
       document.querySelectorAll('.card.selected').forEach(el => el.classList.remove('selected'));
       if (latestPayload) render(latestPayload);
-      // The page behind was inert, so focus fell to <body>; give it back to the card that opened the sheet.
+      // Return focus to the card without displacing a desktop user who was scrolling the list.
       const card = openedFrom && document.querySelector(`.card[data-key="${CSS.escape(openedFrom)}"] .card-open`);
-      if (card) card.focus();
+      if (card) card.focus({ preventScroll: desktopSheet() });
     }
     function setSheetStatus(message, kind = '') {
       const status = document.getElementById('sheet-status');
@@ -10764,6 +10798,7 @@
     function showAttViewer() {
       attViewerReturnFocus = document.activeElement || null;
       attViewerOpen = true;
+      syncSheetModality();
       clearTimeout(attViewerSwipeTimer);
       document.getElementById('att-viewer').hidden = false;
       renderAttViewer();
@@ -10775,6 +10810,7 @@
     function closeAttViewer({ restoreFocus = true } = {}) {
       if (!attViewerOpen) return;
       attViewerOpen = false;
+      syncSheetModality();
       attViewerToken += 1;
       attViewerZoomed = false;
       clearTimeout(attViewerSwipeTimer);
@@ -11106,6 +11142,7 @@
     // Keep keyboard and screen-reader focus inside the editor. Restoring recomputes what each layer
     // beneath should be (rather than replaying a snapshot) because the reader can close while we are open.
     function setImageEditorInert(on) {
+      syncSheetModality();
       document.getElementById('att-viewer').inert = on;
       document.getElementById('sheet-root').inert = on || readerOpen;
       document.getElementById('reader-root').inert = on || tableViewerOpen;
@@ -11321,6 +11358,7 @@
       document.getElementById('reader-reply-trigger').hidden = false;
       document.getElementById('sheet-panel').appendChild(form);
       document.body.classList.remove('reader-open');
+      syncSheetModality();
       document.getElementById('reader-body').innerHTML = '';
       document.getElementById('reader-status').textContent = '';
     }
@@ -11443,6 +11481,7 @@
       document.getElementById('sheet-root').inert = true;
       applyViewport();
       document.body.classList.add('reader-open');
+      syncSheetModality();
       loadReaderMessage(agent, route, recallReaderSig(readerHash));
       requestAnimationFrame(() => document.getElementById('reader-body').focus());
     }
@@ -11563,6 +11602,17 @@
     function setPageInert(on) {
       const page = document.querySelector('.wrap');
       if (page) page.inert = on;
+    }
+    function desktopSheet() {
+      return Boolean(window.matchMedia?.('(min-width: 1200px)')?.matches);
+    }
+    function syncSheetModality() {
+      const modal = !desktopSheet();
+      const page = document.querySelector('.wrap');
+      const focusWasOnPage = modal && sheetOpen && page?.contains?.(document.activeElement);
+      document.getElementById('sheet-panel').setAttribute('aria-modal', String(modal));
+      setPageInert(sheetOpen && (modal || readerOpen || attViewerOpen || imgEditorOpen));
+      if (focusWasOnPage) document.getElementById('sheet-preview').focus({ preventScroll: true });
     }
     // The keyboard overlays the page on iOS without resizing it, so follow the visual viewport instead.
     function viewportMetrics(vv, innerHeight) {
@@ -11730,15 +11780,21 @@
       if (!fromRoute) {
         const reopen = () => openSheet(agent);
         if (deferUntilOverlayBack(reopen)) return;
+        const docked = desktopSheet() && !readerOpen && !attViewerOpen && !imgEditorOpen;
+        if (docked && sheetOpen && selectedKey === key) {
+          document.getElementById('sheet-preview').focus({ preventScroll: true });
+          return;
+        }
         // A notification or launched session can open another card while a reader is up.
         // Return to the list before pushing the new card so the old Forward branch is discarded.
-        if (sheetOpen && selectedKey !== key) closeSheet();
+        if (sheetOpen && selectedKey !== key && !docked) closeSheet();
         else if (readerOpen) closeReader();
         if (deferUntilOverlayBack(reopen)) return;
         if (window.location.hash?.startsWith(READER_PREFIX)) clearRoute();
         recordSheetHistory(key);
       }
       saveCurrentReplyDraft();
+      if (sheetOpen && selectedKey !== key) clearAttachments();
       const local = readReplyDraft(key);
       selectedKey = key;
       sheetOpen = true;
@@ -11769,15 +11825,17 @@
       document.getElementById('sheet-status').textContent = '';
       document.getElementById('sheet-status').className = 'sheet-feedback';
       document.getElementById('sheet-root').hidden = false;
-      markClippedPreviews(); // the first render happened while hidden, when nothing can be measured
       document.body.classList.add('sheet-open');
-      setPageInert(true);
+      syncSheetModality();
+      markClippedPreviews(); // the first render happened while hidden, before the dashboard reflowed
       applyViewport();
       document.querySelectorAll('.card.selected').forEach(el => el.classList.remove('selected'));
       const card = document.querySelector(`.card[data-key="${CSS.escape(selectedKey)}"]`);
       if (card) card.classList.add('selected');
       // Focus the transcript, not the reply box: focusing a textarea raises the on-screen keyboard on phones.
-      requestAnimationFrame(() => document.getElementById('sheet-preview').focus());
+      requestAnimationFrame(() => {
+        if (sheetOpen && selectedKey === key && !readerOpen) document.getElementById('sheet-preview').focus({ preventScroll: true });
+      });
       const token = ++sheetDraftToken;
       try {
         const server = await fetchServerDraft(agent);
@@ -12504,6 +12562,7 @@
     window.addEventListener('hashchange', () => { routeSettled = applyRoute(); });
     // Line wraps change when the web font arrives or the window resizes, so the clipped marks must follow.
     window.addEventListener('resize', () => {
+      if (sheetOpen) syncSheetModality();
       markClippedPreviews();
       if (imgEditorOpen) fitImageEditor();
     });
@@ -12585,7 +12644,7 @@
     const dragZone = document.getElementById('sheet-drag');
     dragZone.addEventListener('pointerdown', (event) => {
       // Touch and pen only: with a mouse a downward text selection or a right-click would dismiss the sheet.
-      if (event.pointerType === 'mouse' || event.isPrimary === false || event.target.closest('button')) return;
+      if (desktopSheet() || event.pointerType === 'mouse' || event.isPrimary === false || event.target.closest('button')) return;
       drag = { y: event.clientY, at: performance.now(), id: event.pointerId };
       if (event.currentTarget && event.currentTarget.setPointerCapture) event.currentTarget.setPointerCapture(event.pointerId);
       document.getElementById('sheet-panel').classList.add('dragging');
@@ -12626,7 +12685,7 @@
     const sheetPanel = document.getElementById('sheet-panel');
     const sheetEdge = document.getElementById('sheet-edge-swipe');
     function onSheetSwipeDown(event) {
-      if (!sheetOpen || readerOpen || drag || event.pointerType === 'mouse' || event.isPrimary === false) return;
+      if (desktopSheet() || !sheetOpen || readerOpen || drag || event.pointerType === 'mouse' || event.isPrimary === false) return;
       if (!sheetSwipeOrigin(event)) return;
       sheetSwipe = {
         x: event.clientX, y: event.clientY, at: performance.now(), id: event.pointerId, locked: false, captured: false,
@@ -12863,10 +12922,9 @@
     window.addEventListener('pagehide', () => {
       const key = selectedKey;
       saveCurrentReplyDraft({ sync: false });
-      if (key) {
-        clearTimeout(draftSyncTimer);
-        syncDraftNow(key);
-      }
+      const pending = new Set(draftSyncTimers.keys());
+      if (key) pending.add(key);
+      for (const draftKey of pending) syncDraftNow(draftKey);
     });
     document.getElementById('reader-body').addEventListener('click', (event) => {
       const codeCopy = event.target.closest('[data-code-copy]');
@@ -13553,8 +13611,9 @@
       const text = document.getElementById('sheet-text').value;
       if (!agent || button.disabled) return;
       const targetKey = agentKey(agent);
-      clearTimeout(draftSyncTimer);
-      draftSyncSeq += 1;
+      clearTimeout(draftSyncTimers.get(targetKey));
+      draftSyncTimers.delete(targetKey);
+      draftSyncSequences.set(targetKey, (draftSyncSequences.get(targetKey) || 0) + 1);
       saveCurrentReplyDraft({ sync: false });
       if (attachments.some(item => item.status === 'uploading')) {
         setSheetStatus(UPLOADING_NOTICE);
@@ -13588,6 +13647,11 @@
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
         if (draftEqual(readReplyDraft(targetKey), submittedDraft)) saveReplyDraft(targetKey, emptyDraft());
+        sentAt.set(targetKey, Date.now());
+        fetchQuickReplies({ force: true });
+        refreshAfterAction(targetKey);
+        // /new, /clear and /reset replace the whole conversation; the host's snapshot can lag a few seconds.
+        if (/^\s*\/(?:new|clear|reset)\s*$/i.test(text)) setTimeout(refresh, 4000);
         if (!sheetOpen || selectedKey !== targetKey) return;
         status.className = 'sheet-feedback ok';
         status.textContent = '已貼上';
@@ -13595,12 +13659,7 @@
         if (input.value === text) input.value = '';
         clearAttachments();
         if (input.value) saveCurrentReplyDraft();
-        sentAt.set(agentKey(agent), Date.now());
-        fetchQuickReplies({ force: true });
-        refreshAfterAction(targetKey);
-        // /new, /clear and /reset replace the whole conversation; the host's snapshot can lag a few seconds.
-        if (/^\s*\/(?:new|clear|reset)\s*$/i.test(text)) setTimeout(refresh, 4000);
-        if (!input.value) closeSheet();
+        if (!input.value && !desktopSheet()) closeSheet();
       } catch (e) {
         if (!sheetOpen || selectedKey !== targetKey) return;
         status.className = 'sheet-feedback bad';

@@ -629,6 +629,22 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(preview['users'], ['修好 OAuth'])
         self.assertIn('redirect URI', preview['agent'])
 
+    def test_agents_payload_includes_extended_preview_without_changing_cache(self):
+        user = '長任務說明' * 80
+        answer = '完整回覆內容' * 200
+        a.record(self.con, 'socket', '%1', '123', 'claude', 'IDLE', 'Response finished; review needed', True)
+        a.remember_preview(self.con, 'socket', '%1', '123', user=user, agent=answer)
+        cached = dict(self.con.execute('SELECT * FROM panes').fetchone())
+        with patch.object(a, 'resolve_transcript_path', return_value=''):
+            row = a.agents_payload(self.con, 'socket', self.live, now=time.time() + 3)['agents'][0]
+        self.assertEqual(row['preview']['users'], [user])
+        self.assertEqual(row['preview']['agent'], answer[:639] + '…')
+        self.assertEqual(row['revision'], cached['revision'])
+        after = dict(self.con.execute('SELECT * FROM panes').fetchone())
+        self.assertEqual(after['preview_agent'], answer)
+        self.assertEqual(after['preview_users'], cached['preview_users'])
+        self.assertEqual(after['preview_revision'], cached['preview_revision'])
+
     def test_transcript_model_reads_latest_model_and_effort(self):
         claude = Path(self.tmp.name) / 'model-claude.jsonl'
         claude.write_text('\n'.join([
@@ -852,7 +868,7 @@ class StoreTests(unittest.TestCase):
         self.assertIn('完整回覆', full['agent'])
 
     def test_pane_preview_card_short_sheet_long(self):
-        long_agent = '完成。' + ('細節' * 200)
+        long_agent = '完成。' + ('細節' * 400)
         self.live = {
             ('%1', '123'): {'pane': '%1', 'pid': '123', 'session': 'work', 'window': 'one', 'window_id': '@1', 'path': '/proj/demo'},
         }
