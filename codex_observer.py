@@ -20,7 +20,8 @@ from attention import (
     STATE, BACKGROUND_WAIT, QUESTION_REASON, agent_retry_hook, is_unread, background_wait, classify, clean_agy_user_text, codex_home,
     codex_root_transcript, codex_transcript_meta, content_to_text, db, live_panes, observe_agent_retry,
     prune_stale_panes, read_transcript, record, resolve_socket, tmux, observer_lock_path, log_observer_error,
-    grok_tui_command, user_home, user_text_is_noise,
+    grok_tui_command, user_home, user_text_is_noise, claude_live_sessions, claude_session_meta, claude_sessions_dir,
+    claude_titled_job,
 )
 
 
@@ -422,39 +423,23 @@ def read_tasks(path):
     return answer
 
 
-def _claude_sessions_dir(transcript):
-    if transcript:
-        candidate = Path(transcript).parent.parent.parent / 'sessions'
-        if candidate.is_dir():
-            return candidate
-    return user_home() / '.claude' / 'sessions'
-
-
-def _read_claude_session_meta(sessions_dir, pid):
-    try:
-        data = json.loads((sessions_dir / f'{pid}.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) and data.get('pid') == pid else None
-
-
 def claude_shell_owners(root, table, transcript):
     """Return (owner_pids, parked_session_id) for interactive Claude + attached bg-spare worker."""
     owners = {root}
     bg_pids = [pid for pid, (_, args) in table.items() if '--bg-spare' in args.split()]
     if not bg_pids:
         return owners, ''
-    sessions_dir = _claude_sessions_dir(transcript)
+    sessions_dir = claude_sessions_dir(transcript)
     if not sessions_dir.is_dir():
         return owners, ''
-    root_meta = _read_claude_session_meta(sessions_dir, root)
+    root_meta = claude_session_meta(sessions_dir, root)
     parked_job = str(root_meta.get('parkedJobId') or '').strip() if root_meta else ''
     transcript_session = Path(transcript).stem if transcript else ''
     if not parked_job and not transcript_session:
         return owners, ''
     parked_session = ''
     for bg_pid in bg_pids:
-        meta = _read_claude_session_meta(sessions_dir, bg_pid)
+        meta = claude_session_meta(sessions_dir, bg_pid)
         if not meta or meta.get('kind') != 'bg':
             continue
         job_match = bool(parked_job and meta.get('jobId') == parked_job)
@@ -615,6 +600,60 @@ def observe_claude_suggestion(con, sock, pane, pid, alive):
                         (int(shown), sock, pane, pid, row['text']))
 
 
+def claude_parked_job(sessions_dir, cli_pid, title):
+    """(session id, transcript, status) of the background job a parked pane shows, or None."""
+    meta = claude_session_meta(sessions_dir, cli_pid)
+    job = str((meta or {}).get('parkedJobId') or '')
+    if not re.fullmatch(r'[\w-]+', job):
+        return None
+    entries = claude_live_sessions(sessions_dir)
+    shown = claude_titled_job(entries, title, job)
+    if not shown and title.endswith('claude agents'):
+        return None  # The agents list shows no conversation; keep the card as it is.
+    job = shown or job
+    live = next((entry for entry in entries if entry.get('kind') == 'bg' and entry.get('jobId') == job), None)
+    if live:
+        session, status = live.get('sessionId'), live.get('status')
+    else:
+        # An idle job's process is retired; its saved state still names the conversation.
+        # `sessionId` there keeps the pre-/clear id; `resumeSessionId` follows the conversation.
+        try:
+            state = json.loads((sessions_dir.parent / 'jobs' / job / 'state.json').read_text(encoding='utf-8'))
+            session, status = state.get('resumeSessionId') or state.get('sessionId'), 'idle'
+        except (OSError, ValueError, AttributeError):
+            return None
+    if not re.fullmatch(r'[\w-]+', str(session or '')):
+        return None
+    transcript = next((sessions_dir.parent / 'projects').glob(f'*/{session}.jsonl'), None)
+    return (session, str(transcript), status) if transcript else None
+
+
+def follow_parked_job(con, row, cli_pid, title):
+    """A pane parked on a background job shows that job: take over its conversation and state.
+
+    True when the pane was switched, so the caller must reread the row.
+    """
+    old = row['transcript_path'] or ''
+    job = claude_parked_job(claude_sessions_dir(old), cli_pid, title)
+    if not job or job[1] == old:
+        return False
+    session, transcript, status = job
+    # The stored state describes the conversation the pane no longer shows, and a job
+    # already working or blocked may send no further hook.
+    state = {'busy': ('RUNNING', 'Working', False),
+             'waiting': ('WAIT', 'Approval needed: background job', False)}.get(
+                 status, ('IDLE', 'Response finished; review needed', True))
+    if state[0] != row['state'] and (state[0] != 'IDLE' or row['state'] in ('RUNNING', 'WAIT')):
+        record(con, row['socket'], row['pane'], row['pid'], 'claude', *state, source='observer')
+    with con:
+        # preview_revision -1 also turns away a poll that read the old transcript and has yet to write.
+        con.execute('''UPDATE panes SET session_id=?,transcript_path=?,preview_users='[]',preview_agent='',
+                       preview_mtime=0,preview_revision=-1,handoff_response='',handoff_revision=0
+                       WHERE socket=? AND pane=? AND pid=? AND transcript_path=?''',
+                    (session, transcript, row['socket'], row['pane'], row['pid'], old))
+    return True
+
+
 def observe_claude(con, sock, live, table):
     for (pane,pid) in live:
         current = con.execute('SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?',(sock,pane,pid)).fetchone()
@@ -622,6 +661,8 @@ def observe_claude(con, sock, live, table):
         if current and current['agent'] == 'claude':
             observe_claude_suggestion(con, sock, pane, pid, len(roots) == 1)
         if not current or current['agent'] != 'claude' or len(roots) != 1:
+            continue
+        if follow_parked_job(con, current, roots[0], live[(pane,pid)].get('pane_title') or ''):
             continue
         screen = tmux('capture-pane','-p','-J','-t',pane,check=False,sock=sock)
         state = claude_screen(screen)

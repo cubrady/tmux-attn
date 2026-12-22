@@ -4378,6 +4378,82 @@ def hook_target(origin_pid=None):
     return None
 
 
+def claude_sessions_dir(transcript):
+    """Claude Code's registry of live sessions, one <pid>.json per process."""
+    if transcript:
+        candidate = Path(transcript).parent.parent.parent / 'sessions'
+        if candidate.is_dir():
+            return candidate
+    return user_home() / '.claude' / 'sessions'
+
+
+def claude_session_meta(sessions_dir, pid):
+    try:
+        data = json.loads((sessions_dir / f'{pid}.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get('pid') == pid else None
+
+
+def claude_live_sessions(sessions_dir):
+    entries = (claude_session_meta(sessions_dir, int(path.stem))
+               for path in sessions_dir.glob('*.json') if path.stem.isdigit())
+    return [entry for entry in entries if entry]
+
+
+def claude_titled_job(sessions, title, parked):
+    """The job a parked pane's title names; '' when it names none (the agents list, say).
+
+    parkedJobId only records the job the CLI first moved to the background: switching in the agents
+    view leaves it unchanged, but titles the terminal after the job now being watched.
+    """
+    names = {title, re.sub(r'^[^\w\s]+\s+', '', title)}
+    named = {str(entry.get('jobId')) for entry in sessions
+             if entry.get('kind') == 'bg' and not entry.get('unwatched') and entry.get('name') in names}
+    if parked in named:
+        return parked
+    return named.pop() if len(named) == 1 else ''
+
+
+def claude_hook_target(event, data):
+    """(pane a Claude hook speaks for, or None; 'job', 'parked' for a CLI that left for one, or '').
+
+    Background sessions descend from the Claude daemon, itself a child of whichever pane happened
+    to start it, so their process tree says nothing about what is on screen. Only a pane parked on
+    the job shows it.
+    """
+    sessions = claude_sessions_dir(data.get('transcript_path'))
+    pid = os.environ.get('CLAUDE_PID', '')
+    job_dir = os.environ.get('CLAUDE_JOB_DIR', '')
+    own = (claude_session_meta(sessions, int(pid)) if pid.isdecimal() else None) or {}
+    # A terminal CLI launched from a background job's shell inherits the job directory.
+    if own.get('kind') != 'bg' and (own.get('kind') == 'interactive' or not job_dir):
+        return hook_target(), 'parked' if own.get('parkedJobId') else ''
+    # A stopped job leaves the registry before its SessionEnd hook runs; the directory still names it.
+    job = str(own.get('jobId') or Path(job_dir).name)
+    entries, fallback = claude_live_sessions(sessions), None
+    for entry in entries:
+        parked = entry.get('parkedJobId')
+        target = hook_target(origin_pid=entry['pid']) if parked and job else None
+        if not target:
+            continue
+        sock, pane, _ = target
+        shown = claude_titled_job(entries, tmux('display-message', '-p', '-t', pane, '#{pane_title}',
+                                                check=False, sock=sock), parked)
+        if shown == job:
+            return target, 'job'
+        # No job named on screen: the one its card follows, else the one it left for.
+        if not shown and not fallback:
+            with closing(db()) as con:
+                row = con.execute('SELECT session_id FROM panes WHERE socket=? AND pane=? AND pid=?', target).fetchone()
+            followed = row['session_id'] if row else ''
+            elsewhere = any(other.get('kind') == 'bg' and other.get('sessionId') == followed
+                            and other.get('jobId') != job for other in entries)
+            if followed == data.get('session_id') or (parked == job and not elsewhere):
+                fallback = target
+    return fallback, 'job'
+
+
 def codex_transcript_meta(path):
     try:
         with Path(path).open() as source:
@@ -4599,7 +4675,12 @@ def event_command(agent, event):
             state, hints = None, {}
         # A side agent's SubagentStop changes no state, but carries the prompt suggestion.
         suggesting = agent == 'claude' and event == 'SubagentStop' and data.get('agent_type') == ''
-        target = hook_target() if state or hints or suggesting else None
+        target, role = None, ''
+        if state or hints or suggesting:
+            if agent == 'claude':
+                target, role = claude_hook_target(event, data)
+            else:
+                target = hook_target()
         if state and not target and agent == 'codex' and data.get('session_id'):
             with closing(db()) as con:
                 mappings = con.execute('SELECT * FROM codex_sessions WHERE thread_id=?',(data['session_id'],)).fetchall()
@@ -4610,7 +4691,14 @@ def event_command(agent, event):
                         valid.append((mapping['socket'],mapping['pane'],mapping['pid']))
                 if len(valid) == 1:
                     target = valid[0]
-        if state and not target and os.environ.get('TMUX'):
+        if role == 'parked':
+            # That CLI's own conversation is not on screen, so it must not become the card's. Its
+            # "agent finished" note is about some job, and each job reports for itself.
+            data = {key: value for key, value in data.items() if key not in ('transcript_path', 'session_id')}
+            incoming_session_id = ''
+            if data.get('notification_type') == 'agent_completed':
+                state = None
+        if state and not target and role != 'job' and os.environ.get('TMUX'):
             STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
             append_capped_log(STATE / 'hook-errors.log', f'{time.time():.0f} {agent}/{event}: no tmux pane in hook process ancestry; ignored stale environment\n')
         if target:
@@ -4643,6 +4731,11 @@ def event_command(agent, event):
                         state = None
                     if existing['state'] in ('RUNNING','WAIT'):
                         state = ('IDLE', 'Agent exited; review current work', True)
+                if event == 'SessionEnd' and role == 'job':
+                    # The job ended, not the pane's agent: only settle a turn it can no longer finish.
+                    state = (('IDLE', 'Background job ended; review current work', True)
+                             if existing and existing['state'] in ('RUNNING', 'WAIT') and data.get('reason') != 'clear'
+                             and existing['session_id'] == incoming_session_id else None)
                 if reset_session or not is_start_event or not existing:
                     if state:
                         recorded_revision = record(con, sock, pane, pid, agent, *state,
