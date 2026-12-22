@@ -470,6 +470,39 @@ def cursor_project_dir(cwd):
     return Path.home() / '.cursor' / 'projects' / slug / 'agent-transcripts'
 
 
+def _grok_home():
+    return Path(os.environ.get('GROK_HOME') or Path.home() / '.grok').expanduser()
+
+
+def _grok_project_slug(cwd):
+    if not cwd:
+        return ''
+    return re.sub(r'[^A-Za-z0-9-]+', '-', str(Path(cwd))).strip('-')
+
+
+def grok_transcript_path(session_id, cwd=''):
+    """Session-id-bound live transcript for Grok CLI. Never falls back to cwd discovery."""
+    sid = clean(session_id or '', 200).strip()
+    if not sid or '/' in sid or '\\' in sid or '..' in sid:
+        return ''
+    projects = _grok_home() / 'agent-host' / 'projects'
+    if not projects.is_dir():
+        return ''
+    slug = _grok_project_slug(cwd)
+    if slug:
+        candidate = projects / slug / 'agent-transcripts' / sid / f'{sid}.jsonl'
+        if candidate.is_file():
+            return str(candidate)
+    try:
+        for proj in projects.iterdir():
+            candidate = proj / 'agent-transcripts' / sid / f'{sid}.jsonl'
+            if candidate.is_file():
+                return str(candidate)
+    except OSError:
+        return ''
+    return ''
+
+
 def latest_cursor_transcript(cwd):
     directory = cursor_project_dir(cwd)
     if not directory or not directory.is_dir():
@@ -738,7 +771,7 @@ def read_transcript(path, agent=''):
         parts = {p.lower() for p in path.parts}
         if 'rollout' in path.name or agent == 'codex':
             return parse_codex_transcript(path)
-        if agent == 'cursor' or 'agent-transcripts' in parts:
+        if agent in ('cursor', 'grok') or 'agent-transcripts' in parts:
             return parse_cursor_transcript(path)
         if agent == 'pi' or '.pi' in parts:
             return parse_pi_transcript(path)
@@ -923,6 +956,22 @@ _AGY_SCREEN_TASK_LINE_RE = re.compile(
 )
 _AGY_SCREEN_SPINNER_RE = re.compile(
     r'^[\u2800-\u28ff]\s+(?:\d+\s*/\s*\d+\s+steps\s*·\s*)?(.+?)(?:\s+\d+[smh]\d*[sm]?)?\s*$'
+)
+_GROK_SCREEN_TASK_HEADER_RE = re.compile(r'^▾\s*Tasks\s+(\d+)\s*$', re.I)
+_GROK_SCREEN_TASK_LINE_RE = re.compile(r'^([✓✔●◐◑◓◒⋅:∶⁙⸬○])\s+(.+?)\s*$')
+_GROK_TRAILING_DURATION_RE = re.compile(r'\s+\d+(?:\.\d+)?[smh](?:\d+[sm])?\s*$')
+_GROK_SCREEN_SPINNER_RE = re.compile(
+    r'^[\u2800-\u28ff]\s+(.+?)\s+(?:\d+[smh]\d*[sm]?\s+)?(?:⇣[\d.]+[kmg]?\s+)?(?:\[↓\])?\[stop\]\s*$',
+    re.I,
+)
+_GROK_SCREEN_EXPLORE_RE = re.compile(r'^[◈◆]\s+(.+?)\s*$')
+_GROK_NOISE_SPINNER_RE = re.compile(
+    r'^(?:Running\s+\d+\s+(?:pre|post)_tool_use\s+hooks|Waiting\s+for\s+response|Working|Loading)\b',
+    re.I,
+)
+_GROK_NOISE_EXPLORE_RE = re.compile(
+    r'^(?:Thought\s+for\b|(?:pre|post)_tool_use\s+hook\b)',
+    re.I,
 )
 _TASK_STATUS_ALIASES = {
     'done': 'completed',
@@ -1277,10 +1326,104 @@ def parse_screen_tasks(screen):
             if raw_items:
                 blocks.append(raw_items)
             continue
+        grok_header = _GROK_SCREEN_TASK_HEADER_RE.match(stripped)
+        if grok_header and int(grok_header.group(1)) > 0:
+            i += 1
+            raw_items = []
+            while i < len(lines):
+                item_line = lines[i].strip()
+                if not item_line or item_line.startswith(('╭', '│', '╰')):
+                    break
+                match = _GROK_SCREEN_TASK_LINE_RE.match(item_line)
+                if not match:
+                    break
+                glyph, body = match.group(1), match.group(2)
+                body = _GROK_TRAILING_DURATION_RE.sub('', body).strip()
+                if not body:
+                    i += 1
+                    continue
+                status = (
+                    'completed' if glyph in ('✓', '✔')
+                    else 'in_progress' if glyph in ('⋅', ':', '∶', '⁙', '⸬', '●', '◐', '◑', '◓', '◒')
+                    else 'pending'
+                )
+                raw_items.append({
+                    'id': len(raw_items) + 1,
+                    'subject': body,
+                    'status': status,
+                    'active_form': '',
+                    'blocked_by': [],
+                })
+                i += 1
+            if raw_items:
+                blocks.append(raw_items)
+            continue
         i += 1
     if not blocks:
         return None
     return _build_tasks_summary(blocks[-1])
+
+
+def parse_grok_screen_activity(screen):
+    """Extract live progress text from a Grok CLI TUI screen."""
+    if not screen:
+        return None
+    cleaned = _ANSI_ESCAPE_RE.sub('', str(screen))
+    raw_lines = cleaned.splitlines()
+    composer_at = next(
+        (idx for idx in range(len(raw_lines) - 1, max(-1, len(raw_lines) - 15), -1)
+         if raw_lines[idx].lstrip().startswith(('╭─', '│ ❯'))),
+        len(raw_lines),
+    )
+    lines = [line.strip() for line in raw_lines[:composer_at] if line.strip()]
+    if not lines:
+        return None
+    spinner_summary, explore_summary, phase = '', '', ''
+    for line in reversed(lines[-25:]):
+        if not spinner_summary and not phase:
+            spinner = _GROK_SCREEN_SPINNER_RE.match(line)
+            if spinner:
+                label = _GROK_TRAILING_DURATION_RE.sub('', spinner.group(1) or '').strip()
+                if label.lower().startswith('thinking'):
+                    phase = 'thinking'
+                elif label and not _GROK_NOISE_SPINNER_RE.match(label):
+                    spinner_summary = clean(label, 240).strip()
+                    phase = 'tool'
+                continue
+        if not explore_summary:
+            explore = _GROK_SCREEN_EXPLORE_RE.match(line)
+            if explore:
+                candidate = clean(explore.group(1) or '', 240).strip()
+                if candidate and not _GROK_NOISE_EXPLORE_RE.match(candidate):
+                    explore_summary = candidate
+    summary = spinner_summary or explore_summary
+    action = explore_summary if spinner_summary and explore_summary and explore_summary != spinner_summary else ''
+    if not summary and phase == 'thinking':
+        summary = explore_summary
+    if not phase and summary:
+        phase = 'tool'
+    return _normalize_activity({'title': '', 'summary': summary, 'action': action, 'tools': 0, 'phase': phase})
+
+
+def _merge_grok_activity(transcript_act, screen_act):
+    if not transcript_act:
+        return screen_act
+    if not screen_act:
+        return transcript_act
+    summary = screen_act.get('summary') or transcript_act.get('summary') or ''
+    action = transcript_act.get('action') or screen_act.get('action') or ''
+    if action == summary:
+        action = screen_act.get('action') if screen_act.get('action') != summary else ''
+    phase = 'thinking' if screen_act.get('phase') == 'thinking' else (
+        transcript_act.get('phase') or screen_act.get('phase') or ''
+    )
+    return _normalize_activity({
+        'title': transcript_act.get('title') or screen_act.get('title') or '',
+        'summary': summary,
+        'action': action,
+        'tools': transcript_act.get('tools', 0) or screen_act.get('tools', 0),
+        'phase': phase,
+    })
 
 
 def parse_agy_screen_activity(screen):
@@ -1352,6 +1495,8 @@ def _format_tool_call_action(name, raw_args):
     if tool in ('update_steps', 'TodoWrite', 'todo'):
         return ''
     args = _parse_tool_args(raw_args)
+    if tool == 'CallDynamicTool' and args.get('toolName'):
+        return _format_tool_call_action(args.get('toolName'), args.get('arguments'))
     if tool == 'run_command':
         summary = clean(args.get('toolSummary') or '', 160).strip()
         if summary:
@@ -1363,16 +1508,19 @@ def _format_tool_call_action(name, raw_args):
         if cmd_match:
             return f'Run {clip_preview(cmd_match.group(1).strip(), 120)}'
         return 'Run command'
-    if tool in ('Bash', 'bash', 'exec_command', 'shell', 'shell_command'):
+    if tool in ('Bash', 'bash', 'exec_command', 'shell', 'Shell', 'shell_command'):
         desc = clip_preview(clean(args.get('description') or '', 240).strip(), 160)
         if desc:
             return desc
         cmd = clip_preview(clean((str(args.get('command') or args.get('cmd') or '').splitlines() or [''])[0], 240).strip(), 120)
         return f'Run {cmd}' if cmd else 'Run command'
+    if tool == 'AwaitShell':
+        desc = clip_preview(clean(args.get('description') or '', 240).strip(), 160)
+        return desc or 'Wait for command'
     if tool in ('read_file', 'Read', 'view_file'):
         base = _short_basename(args.get('Path') or args.get('file_path') or args.get('AbsolutePath') or args.get('path'))
         return f'Read {base}' if base else 'Read file'
-    if tool in ('edit_file', 'Edit', 'replace_file_content', 'multi_replace_file_content'):
+    if tool in ('edit_file', 'Edit', 'StrReplace', 'replace_file_content', 'multi_replace_file_content'):
         base = _short_basename(args.get('Path') or args.get('file_path') or args.get('TargetFile') or args.get('path'))
         return f'Edit {base}' if base else 'Edit file'
     if tool in ('write_file', 'Write', 'write_to_file'):
@@ -1382,7 +1530,7 @@ def _format_tool_call_action(name, raw_args):
         query = clean(args.get('Query') or args.get('pattern') or '', 100).strip()
         return f'Search {query}' if query else 'Search code'
     if tool in ('find_by_name', 'Glob'):
-        pattern = clean(args.get('Pattern') or args.get('pattern') or '', 100).strip()
+        pattern = clean(args.get('Pattern') or args.get('pattern') or args.get('glob_pattern') or '', 100).strip()
         return f'Find {pattern}' if pattern else 'Find files'
     if tool in ('search_web', 'WebSearch'):
         query = clean(args.get('query') or '', 100).strip()
@@ -1540,6 +1688,34 @@ def _parse_activity_lines(lines, kind):
                             label = _format_tool_call_action(part.get('name'), part.get('arguments') or part.get('input'))
                             if label:
                                 action = label
+        elif kind in ('grok', 'cursor'):
+            role = row.get('role')
+            message = row.get('message') if isinstance(row.get('message'), dict) else {}
+            content = message.get('content')
+            if role == 'user':
+                text = clean_cursor_user_text(user_content_to_text(content))
+                if text and not user_text_is_noise(text):
+                    title, summary, action, tools, phase = '', '', '', 0, ''
+            elif role == 'assistant' and isinstance(content, list):
+                for part in content:
+                    if not isinstance(part, dict):
+                        continue
+                    ptype = part.get('type')
+                    if ptype in ('thinking', 'reasoning'):
+                        heading, text = _parse_thinking_summary(part.get('thinking') or part.get('text'))
+                        if heading:
+                            title = heading
+                        if text:
+                            summary = text
+                        if heading or text:
+                            phase = 'thinking'
+                    elif ptype in ('tool_use', 'tool-call'):
+                        tools += 1
+                        phase = 'tool'
+                        label = _format_tool_call_action(part.get('name') or part.get('toolName'),
+                                                         part.get('input') or part.get('args'))
+                        if label:
+                            action = label
     return _normalize_activity({'title': title, 'summary': summary, 'action': action, 'tools': tools, 'phase': phase})
 
 
@@ -1551,8 +1727,9 @@ def transcript_activity(path, agent=''):
     parts = {p.lower() for p in Path(key).parts}
     rollout = 'rollout' in Path(key).name or agent == 'codex'
     kind = 'codex' if rollout else ('pi' if agent == 'pi' or '.pi' in parts else (
-        'agy' if agent == 'agy' or 'antigravity-cli' in parts else agent))
-    if kind not in ('codex', 'claude', 'pi', 'agy'):
+        'agy' if agent == 'agy' or 'antigravity-cli' in parts else (
+            agent if agent in ('grok', 'cursor') else ('cursor' if 'agent-transcripts' in parts else agent))))
+    if kind not in ('codex', 'claude', 'pi', 'agy', 'grok', 'cursor'):
         return None
     target = _agy_preferred_transcript(key) if kind == 'agy' else Path(key)
     try:
@@ -1579,7 +1756,7 @@ def pane_tasks(con, row, screen=None):
     tasks = transcript_tasks(resolve_transcript_path(con, row, row), row.get('agent') or '')
     if tasks is not None:
         return tasks
-    if row.get('agent') == 'agy' and row.get('state') == 'RUNNING' and row.get('pane'):
+    if row.get('agent') in ('agy', 'grok') and row.get('state') == 'RUNNING' and row.get('pane'):
         captured = _capture_live_screen(row.get('pane'), sock=row.get('socket')) if screen is None else screen
         return parse_screen_tasks(captured)
     return None
@@ -1589,10 +1766,14 @@ def pane_activity(con, row, screen=None):
     """Live thinking/tool activity for a RUNNING tracked pane; None when idle or absent."""
     if row.get('state') != 'RUNNING':
         return None
-    activity = transcript_activity(resolve_transcript_path(con, row, row), row.get('agent') or '')
+    agent_name = row.get('agent') or ''
+    activity = transcript_activity(resolve_transcript_path(con, row, row), agent_name)
+    if agent_name == 'grok' and row.get('pane'):
+        captured = _capture_live_screen(row.get('pane'), sock=row.get('socket')) if screen is None else screen
+        return _merge_grok_activity(activity, parse_grok_screen_activity(captured))
     if activity is not None:
         return activity
-    if row.get('agent') == 'agy' and row.get('pane'):
+    if agent_name == 'agy' and row.get('pane'):
         captured = _capture_live_screen(row.get('pane'), sock=row.get('socket')) if screen is None else screen
         return parse_agy_screen_activity(captured)
     return None
@@ -1753,9 +1934,16 @@ def _resolve_transcript_path(con, row, meta):
     path = ''
     if 'transcript_path' in row.keys():
         path = row['transcript_path'] or ''
-    # These integrations supply previews directly. A cwd match can belong to another CLI.
-    if agent in ('opencode', 'grok'):
+    # OpenCode supplies previews directly; Grok resolves strictly by its own session_id
+    # (never by cwd discovery, which can belong to another CLI or sibling Grok pane).
+    if agent == 'opencode':
         return ''
+    if agent == 'grok':
+        sid = (row.get('session_id') or '').strip() if 'session_id' in row.keys() else ''
+        if not sid:
+            sid = (row.get('event_key') or '').partition('/')[0].strip()
+        cwd = (meta or {}).get('path') or row.get('path') or ''
+        return grok_transcript_path(sid, cwd)
     if agent == 'pi' and path and Path(path).is_file() and pi_child_transcript(path):
         header = pi_transcript_meta(path) or {}
         parent = header.get('parentSession') or ''
@@ -1845,7 +2033,7 @@ def completed_transcript_matches_revision(path, row, displayed_agent, *, lines=N
     from datetime import datetime
 
     agent = row.get('agent')
-    if agent not in ('codex', 'claude', 'agy') or not displayed_agent.strip():
+    if agent not in ('codex', 'claude', 'agy', 'grok') or not displayed_agent.strip():
         return False
     reason = str(row.get('reason') or '').lower()
     if any(outcome in reason for outcome in ('interrupted', 'error', 'exited')):
@@ -1919,6 +2107,23 @@ def completed_transcript_matches_revision(path, row, displayed_agent, *, lines=N
                         if text:
                             final_text = text
                             matched = entry.get('status') == 'DONE' and not entry.get('tool_calls')
+                elif agent == 'grok':
+                    role = entry.get('role')
+                    message = entry.get('message') if isinstance(entry.get('message'), dict) else {}
+                    content = message.get('content')
+                    if role == 'user':
+                        text = clean_cursor_user_text(user_content_to_text(content))
+                        if text and not user_text_is_noise(text):
+                            final_text, matched = '', False
+                    elif role == 'assistant' and isinstance(content, list):
+                        text = content_to_text(content).strip()
+                        has_tool = any(isinstance(p, dict) and p.get('type') in ('tool_use', 'tool-call') for p in content)
+                        if has_tool:
+                            matched = False
+                            if text:
+                                final_text = text
+                        elif text:
+                            final_text, matched = text, True
                 else:
                     message = entry.get('message')
                     message = message if isinstance(message, dict) else {}
@@ -2000,18 +2205,25 @@ def pane_conversation_preview(con, row, meta=None, limit=PREVIEW_CHARS, snapshot
             str(text).endswith('…') and len(str(text)) <= LEGACY_PREVIEW_CHARS
             for text in list(users) + ([agent_text] if agent_text else [])
         )
-        if mtime and (force_full or stale_clip or mtime != cached_mtime or not (users or agent_text)):
+        if mtime and (force_full or stale_clip or mtime != cached_mtime
+                      or not (users or agent_text) or (row['state'] == 'RUNNING' and not agent_text)):
             parsed = conversation_preview(path, row.get('agent') or '', limit=PREVIEW_CHARS_FULL)
             if parsed['users'] or parsed['agent']:
                 # Only forward progress in an identified transcript may confirm a turn.
                 # Cwd-based discovery remains useful for display, but isn't proof of ownership.
                 mapping = con.execute('SELECT rollout_path FROM codex_sessions WHERE socket=? AND pane=? AND pid=?',
                                       (row['socket'], row['pane'], row['pid'])).fetchone()
-                bound_path = path == row.get('transcript_path') or bool(mapping and path == mapping['rollout_path'])
+                grok_bound = (row.get('agent') == 'grok' and bool(row.get('session_id'))
+                              and Path(path).stem == row.get('session_id'))
+                bound_path = (path == row.get('transcript_path') or grok_bound
+                              or bool(mapping and path == mapping['rollout_path']))
                 forward_users = not users or parsed['users'] == users or any(
                     users[-overlap:] == parsed['users'][:overlap] and len(parsed['users']) > overlap
                     for overlap in range(1, len(users) + 1)
                 )
+                if not (force_full or stale_clip or mtime != cached_mtime or not (users or agent_text)) and not (parsed['agent'] and forward_users):
+                    parsed = None
+            if parsed and (parsed['users'] or parsed['agent']):
                 advanced = parsed['agent'] != agent_text or parsed['users'] != users
                 verified = (row['state'] == 'IDLE' and bool(row['needs_review']) and bool(parsed['agent'])
                             and bound_path and ((mtime > cached_mtime and forward_users and advanced)
@@ -4324,8 +4536,13 @@ def grok_event(event, data):
         revision = record(con, *target, 'grok', *state, event_key=session_id + '/' + prompt_id,
                           replace_identity=changed, clear_source=changed)
         if session_id:
-            con.execute('UPDATE panes SET session_id=? WHERE socket=? AND pane=? AND pid=?',
-                        (session_id, *target))
+            tpath = grok_transcript_path(session_id)
+            if tpath:
+                con.execute('UPDATE panes SET session_id=?, transcript_path=? WHERE socket=? AND pane=? AND pid=?',
+                            (session_id, tpath, *target))
+            else:
+                con.execute('UPDATE panes SET session_id=? WHERE socket=? AND pane=? AND pid=?',
+                            (session_id, *target))
         if event == 'UserPromptSubmit':
             remember_preview(con, *target, user=hook_user_text(data), expected_revision=revision)
         elif event in ('Stop', 'StopCancelled', 'StopFailure') and data['last_assistant_message']:
@@ -8462,11 +8679,20 @@ def agents_payload(con, sock=None, live=None, now=None):
         t_tasks = transcript_tasks(t_path, row.get('agent') or '')
         t_activity = transcript_activity(t_path, row.get('agent') or '')
         screen = None
-        if (row.get('agent') == 'agy' and row.get('state') == 'RUNNING'
-                and (t_tasks is None or t_activity is None)):
+        agent_name = row.get('agent') or ''
+        if row.get('state') == 'RUNNING' and (
+            (agent_name == 'agy' and (t_tasks is None or t_activity is None))
+            or agent_name == 'grok'
+        ):
             screen = _capture_live_screen(row.get('pane'), sock=row.get('socket'))
         tasks = t_tasks if t_tasks is not None else (parse_screen_tasks(screen) if screen else None)
-        activity = (t_activity if t_activity is not None else (parse_agy_screen_activity(screen) if screen else None)) if row.get('state') == 'RUNNING' else None
+        if row.get('state') == 'RUNNING':
+            if agent_name == 'grok':
+                activity = _merge_grok_activity(t_activity, parse_grok_screen_activity(screen) if screen else None)
+            else:
+                activity = t_activity if t_activity is not None else (parse_agy_screen_activity(screen) if screen else None)
+        else:
+            activity = None
         env = git_workdir_info(row.get('path', ''))
         hint_title = (row.get('hint_title') or '') if row.get('agent') == 'opencode' else ''
         title = pane_session_title(row.get('pane_title'), row.get('path', ''), command, hint_title)

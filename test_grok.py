@@ -172,3 +172,120 @@ class GrokTests(unittest.TestCase):
         revision = self.row()['revision']
         observer.observe_grok(self.db, 'sock', live)
         self.assertEqual(self.row()['revision'], revision)
+
+    def test_live_session_transcript_streams_running_preview_activity_and_completion(self):
+        grok_home = self.root / 'grok-home'
+        sid = '41278e63-3faf-4af4-a990-99b7a4003d59'
+        cwd = '/Volumes/vms/proj/jk_baseball/jkbb-bot'
+        tpath = (grok_home / 'agent-host' / 'projects' / 'Volumes-vms-proj-jk-baseball-jkbb-bot'
+                 / 'agent-transcripts' / sid / f'{sid}.jsonl')
+        tpath.parent.mkdir(parents=True)
+        entries = [
+            {'role': 'user', 'message': {'content': [{'type': 'text',
+                'text': '<timestamp>Tuesday</timestamp>\n<user_query>\nOptimize loading\n</user_query>'}]}},
+            {'role': 'assistant', 'message': {'content': [
+                {'type': 'text', 'text': 'Checking the tournament loader first.'},
+                {'type': 'tool_use', 'name': 'Read', 'input': {'path': '/repo/activity-html.ts'}},
+                {'type': 'tool_use', 'name': 'Glob', 'input': {'glob_pattern': '*.ts'}},
+                {'type': 'tool_use', 'name': 'Shell', 'input': {'description': 'Benchmark bootstrap'}},
+            ]}},
+        ]
+        tpath.write_text('\n'.join(json.dumps(e) for e in entries) + '\n')
+
+        with patch.dict(a.os.environ, {'GROK_HOME': str(grok_home)}):
+            self.event('UserPromptSubmit', session=sid, promptId='p1', prompt='Optimize loading')
+            row = self.row()
+            self.assertEqual(a.resolve_transcript_path(self.db, row, {'path': cwd}), str(tpath))
+            # Unrelated/path-traversal session ids never resolve to another file.
+            self.assertEqual(a.grok_transcript_path('../etc', cwd), '')
+            self.assertEqual(a.grok_transcript_path('other-session', cwd), '')
+
+            preview = a.pane_conversation_preview(self.db, row, {'path': cwd})
+            self.assertEqual(preview['agent'], 'Checking the tournament loader first.')
+            self.assertEqual(preview['users'], ['Optimize loading'])
+
+            act = a.transcript_activity(str(tpath), 'grok')
+            self.assertEqual(act, {
+                'title': '', 'summary': '', 'action': 'Benchmark bootstrap',
+                'tools': 3, 'phase': 'tool',
+            })
+
+            # Still mid-turn (ends with tool_use): not a verified completion.
+            self.assertFalse(a.completed_transcript_matches_revision(
+                str(tpath), dict(row, state='IDLE', needs_review=1), 'Checking the tournament loader first.',
+            ))
+
+            # Turn finishes in transcript without a Stop lastAssistantMessage (e.g. observer-settled IDLE).
+            final_text = 'Bootstrap latency reduced from 2.4s to 45ms.'
+            with tpath.open('a') as f:
+                f.write(json.dumps({'role': 'assistant', 'message': {'content': [
+                    {'type': 'text', 'text': final_text},
+                ]}}) + '\n')
+            rev = a.record(self.db, *self.target, 'grok', 'IDLE', 'Response finished; review needed',
+                           True, event_key=f'{sid}/p1', source='observer')
+            idle_row = self.row()
+            snap_preview, preview_rev = a.pane_conversation_preview(
+                self.db, idle_row, {'path': cwd}, limit=a.PREVIEW_CHARS_FULL, snapshot=True,
+            )
+            self.assertEqual(snap_preview['agent'], final_text)
+            self.assertEqual(preview_rev, rev)
+
+    def test_grok_screen_tasks_and_activity_filter_hook_noise_and_merge_with_transcript(self):
+        screen_with_tasks = (
+            '     ◈ Explored 4 files, ran 7 commands\n'
+            '     ◆ post_tool_use hook (plugin/ecc/hooks) failed, ignored: hook reply is not valid JSON\n'
+            '   ⠋ Measure Python coverage including subpro… 0.0s          10m58s ⇣145k [stop]\n'
+            '   ▾ Tasks 2\n'
+            '   ✓ Run baseline test suite 1m10s\n'
+            '   ⋅ Run Measure Python coverage including subprocesses 3m37s\n'
+            '  ╭──────────────────────╮\n'
+            '  │ ❯ Build anything     │\n'
+            '  ╰──────────────────────╯\n'
+            '  Ctrl+.:shortcuts [unified]\n'
+        )
+        tasks = a.parse_screen_tasks(screen_with_tasks)
+        self.assertEqual(tasks['total'], 2)
+        self.assertEqual(tasks['completed'], 1)
+        self.assertEqual(tasks['in_progress'], 1)
+        self.assertEqual([item['subject'] for item in tasks['items']], [
+            'Run baseline test suite',
+            'Run Measure Python coverage including subprocesses',
+        ])
+
+        screen_act = a.parse_grok_screen_activity(screen_with_tasks)
+        self.assertEqual(screen_act['summary'], 'Measure Python coverage including subpro…')
+        self.assertEqual(screen_act['action'], 'Explored 4 files, ran 7 commands')
+        self.assertEqual(screen_act['phase'], 'tool')
+
+        # Transient hook spinner noise falls back to the latest real exploration line.
+        noisy_hook_screen = (
+            '     ◈ Running 3 commands\n'
+            '     ◆ post_tool_use hook (plugin/ecc/hooks) failed, ignored: invalid JSON\n'
+            '   ⠙ Running 10 pre_tool_use hooks… 1.3s        12m31s ⇣183k [↓][stop]\n'
+            '  ╭──────────────────────╮\n'
+            '  │ ❯                    │\n'
+            '  ╰──────────────────────╯\n'
+        )
+        noisy_act = a.parse_grok_screen_activity(noisy_hook_screen)
+        self.assertEqual(noisy_act['summary'], 'Running 3 commands')
+
+        # Thinking spinner promotes phase to thinking while preserving transcript tool count/action.
+        thinking_screen = (
+            '     ◈ Explored 2 files\n'
+            '   ⠸ Thinking… 0.4s        4m0s ⇣114k [stop]\n'
+            '  ╭──────────────────────╮\n'
+            '  │ ❯                    │\n'
+            '  ╰──────────────────────╯\n'
+        )
+        merged = a._merge_grok_activity(
+            {'title': '', 'summary': '', 'action': 'Read attention.py', 'tools': 12, 'phase': 'tool'},
+            a.parse_grok_screen_activity(thinking_screen),
+        )
+        self.assertEqual(merged, {
+            'title': '', 'summary': 'Explored 2 files',
+            'action': 'Read attention.py', 'tools': 12, 'phase': 'thinking',
+        })
+        self.assertEqual(
+            a._format_tool_call_action('CallDynamicTool', {'toolName': 'AwaitShell', 'arguments': {'shell_id': '1'}}),
+            'Wait for command',
+        )
