@@ -79,6 +79,22 @@ class ScreenTests(unittest.TestCase):
         self.assertFalse(observer.agy_background_rows(dialog))
 
 
+class FooterTests(unittest.TestCase):
+    def test_reads_idle_state_and_model_under_live_footer_variants(self):
+        footers = {
+            'auto · Gemini 4 Neon (Extra High) · xhigh': ('Gemini 4 Neon', 'xhigh'),
+            'auto · Gemini Neon · high · 1 task(s) · /tasks': ('Gemini Neon', 'high'),
+            'auto · Gemini Neon (Extra High) · xhigh · 1 task': ('Gemini Neon', 'xhigh'),
+            'auto · Gemini Neon · high · 2 subagents · /agents · 6 task(s) · /tasks': ('Gemini Neon', 'high'),
+            'auto · Gemini Neon · high · ⚑ 1 needs you · alt+[ agents': ('Gemini Neon', 'high'),
+        }
+        for footer, model in footers.items():
+            with self.subTest(footer=footer):
+                captured = screen(footer='? for shortcuts      ' + footer)
+                self.assertEqual(observer.agy_screen(captured)[0], 'IDLE')
+                self.assertEqual(observer.agy_screen_model(captured), model)
+
+
 class StateTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -97,12 +113,12 @@ class StateTests(unittest.TestCase):
         with closing(a.db()) as con:
             return dict(con.execute('SELECT * FROM panes WHERE pane=?', (PANE,)).fetchone())
 
-    def observe(self, captured):
+    def observe(self, captured, transcript=''):
         with closing(a.db()) as con:
             con.execute('UPDATE panes SET updated=0,last_event_time=0')
             con.commit()
             with patch.object(observer, 'native_agy_pids', return_value=[2000]), \
-                 patch.object(observer, 'agy_transcript_for_pid', return_value=''), \
+                 patch.object(observer, 'agy_transcript_for_pid', return_value=transcript), \
                  patch.object(observer, 'tmux', return_value=captured):
                 observer.observe_agy(con, SOCK, [(PANE, PID)], {})
         return self.row()
@@ -131,13 +147,11 @@ class StateTests(unittest.TestCase):
     def test_observer_reads_rows_when_the_footer_lists_subagents_and_tasks(self):
         footer = '? for shortcuts      auto · Gemini Neon · high · 2 subagents · /agents · 6 task(s) · /tasks'
         captured = screen(SUBAGENT_ROW, SHELL_ROW, '  ↓ 3 more', footer=footer)
-        self.assertIsNone(observer.agy_screen(captured))
         self.hook('Stop', stop(fullyIdle=True))
         self.assertEqual(self.observe(captured)['state'], 'RUNNING')
 
     def test_observer_recovers_a_long_lived_pane_whose_banner_has_scrolled_away(self):
         captured = screen(SHELL_ROW, footer='? for shortcuts      auto · Gemini Neon · high · 1 task · /tasks')
-        self.assertIsNone(observer.agy_screen(captured))
         self.hook('Stop', stop(fullyIdle=True))
         self.assertEqual(self.observe(captured)['state'], 'RUNNING')
 
@@ -152,14 +166,48 @@ class StateTests(unittest.TestCase):
         self.hook('PreToolUse', stop(toolCall={'name': 'ask_question'}))
         self.assertEqual(self.observe(QUESTION_DIALOG)['state'], 'WAIT')
 
+    def view(self):
+        with closing(a.db()) as con:
+            con.execute('UPDATE panes SET acknowledged=revision')
+            con.commit()
+
+    def test_a_viewed_question_returns_to_the_background_wait(self):
+        self.hook('Stop', stop(fullyIdle=False, last_assistant_message='要我繼續嗎？'))
+        self.assertEqual(self.observe(screen(SHELL_ROW))['state'], 'IDLE')
+        self.view()
+        row = self.observe(screen(SHELL_ROW))
+        self.assertEqual((row['state'], row['reason']), BACKGROUND)
+
+    def test_a_viewed_question_without_background_work_stays_put(self):
+        self.hook('Stop', stop(fullyIdle=True, last_assistant_message='要我繼續嗎？'))
+        self.view()
+        self.assertEqual(self.observe(screen())['state'], 'IDLE')
+
+    def bind_session(self):
+        logs = a.STATE / 'brain/root/.system_generated/logs'
+        self.hook('Stop', stop(transcriptPath=str(logs / 'transcript_full.jsonl')))
+        self.assertEqual(self.row()['session_id'], 'root')
+        return logs
+
+    def test_reading_the_compact_transcript_is_not_a_new_conversation(self):
+        logs = self.bind_session()
+        row = self.observe(screen(), str(logs / 'transcript.jsonl'))
+        self.assertEqual((row['session_id'], row['transcript_path']),
+                         ('root', str(logs / 'transcript_full.jsonl')))
+
+    def test_another_conversation_still_resets_the_session(self):
+        self.bind_session()
+        other = a.STATE / 'brain/other/.system_generated/logs/transcript.jsonl'
+        row = self.observe(screen(), str(other))
+        self.assertEqual((row['session_id'], row['transcript_path']), ('', str(other)))
+
     def test_observer_releases_the_card_when_the_task_row_disappears(self):
         self.hook('Stop', stop(fullyIdle=False))
         self.assertEqual(self.observe(screen())['state'], 'IDLE')
 
     def test_observer_releases_the_card_under_footers_agy_screen_cannot_read(self):
         unreadable = {
-            'parenthesised effort': screen(footer='? for shortcuts   auto · Gemini 4 Neon (Extra High) · xhigh'),
-            'pending agent notice': screen(footer='? for shortcuts  auto · Gemini Neon · high · ⚑ 1 needs you'),
+            'unknown suffix': screen(footer='? for shortcuts   auto · Gemini Neon · high · something new'),
             'draft typed': screen(footer='').replace('\n>\n', '\n> half typed draft\n'),
         }
         for name, captured in unreadable.items():

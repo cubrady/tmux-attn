@@ -295,6 +295,19 @@ class BackgroundShellTests(unittest.TestCase):
                     row = dict(con.execute('select * from panes').fetchone())
                     self.assertEqual((row['state'], row['reason']), ('IDLE', a.QUESTION_REASON))
 
+    def test_a_viewed_question_returns_to_the_background_wait(self):
+        asking = DONE.replace('Waiting for the simulation.', '要我繼續嗎？')
+        with patch.object(a, 'STATE', Path(self.tmp.name) / 'state'), closing(a.db()) as con:
+            live = {('%1', '123'): {'path': '/project'}}
+            a.record(con, 'sock', '%1', '123', 'claude', 'IDLE', a.QUESTION_REASON, True, event_time=1792673230)
+            con.execute('update panes set transcript_path=?,acknowledged=revision', (str(self.path),))
+            con.commit()
+            with patch('codex_observer.tmux', return_value=asking), \
+                 patch('codex_observer.time.time', return_value=1792673250):
+                o.observe_claude(con, 'sock', live, self.table)
+            self.assertEqual(con.execute('select reason from panes').fetchone()[0],
+                             'Background work: waiting on 1 shell')
+
 
 class SideAgentTests(unittest.TestCase):
     """Claude runs its prompt suggestion as a side agent whose SubagentStop has an empty agent_type."""

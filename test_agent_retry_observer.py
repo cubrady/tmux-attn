@@ -86,6 +86,18 @@ class RetryObserverTests(unittest.TestCase):
             observer.agy_retry_observation(screen, self.agy_transcript)['phase'], 'idle',
         )
 
+    def test_agy_retries_with_background_rows_and_a_footer_full_of_counts(self):
+        self.write_rows(self.agy_transcript, self.agy_user, self.agy_error)
+        # agy lists five rows plus a "more" line, which pushes the composer ten lines up.
+        rows = [f'  ● [15:54:12] sleep {n} running' for n in range(82, 77, -1)] + ['  ↓ 7 more', RULE]
+        footers = ('? for shortcuts   auto · Gemini 4 Neon (Extra High) · xhigh',
+                   '? for shortcuts   auto · Gemini Neon · high · 12 task(s) · /tasks')
+        for footer in footers:
+            with self.subTest(footer=footer):
+                captured = '\n'.join([self.agy_output, RULE, '> ', RULE, *rows, footer])
+                result = observer.agy_retry_observation(captured, self.agy_transcript)
+                self.assertEqual((result['phase'], result.get('failure_id')), ('failed', ERROR_ID))
+
     def test_agy_retains_error_while_exact_continue_is_staged_but_blocks_draft(self):
         self.write_rows(self.agy_transcript, self.agy_user, self.agy_error)
         for draft in ('continue', 'my draft'):

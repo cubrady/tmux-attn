@@ -17,7 +17,7 @@ import sys
 import time
 
 from attention import (
-    STATE, BACKGROUND_WAIT, QUESTION_REASON, agent_retry_hook, background_wait, classify, clean_agy_user_text, codex_home,
+    STATE, BACKGROUND_WAIT, QUESTION_REASON, agent_retry_hook, is_unread, background_wait, classify, clean_agy_user_text, codex_home,
     codex_root_transcript, codex_transcript_meta, content_to_text, db, live_panes, observe_agent_retry,
     prune_stale_panes, read_transcript, record, resolve_socket, tmux, observer_lock_path, log_observer_error,
     grok_tui_command, user_home, user_text_is_noise,
@@ -579,8 +579,9 @@ def observe_claude(con, sock, live, table):
             continue
         if (state is None or state[0] == 'IDLE') and current['state'] != 'WAIT':
             state = parked_shells(screen, roots[0], table, current['transcript_path'], time.time()) or state
-        if current['reason'] == QUESTION_REASON and state and state[1].startswith(BACKGROUND_WAIT):
-            continue  # It is asking you something; background work must not hide that.
+        if (current['reason'] == QUESTION_REASON and is_unread(dict(current))
+                and state and state[1].startswith(BACKGROUND_WAIT)):
+            continue  # An unseen question; background work must not hide it.
         # Let a freshly emitted native permission/stop event settle before a
         # screen update can replace it. Delayed old notifications still recover.
         running_wait_changed = (state and state[0] == current['state'] == 'RUNNING'
@@ -670,7 +671,9 @@ _AGY_FD_RE = re.compile(
 )
 _AGY_FOOTER_MODEL_RE = re.compile(
     r'(?:^|\s{2,})(?:auto\s+·\s+)?([A-Za-z0-9][A-Za-z0-9 ._-]{1,48}?)'
-    r'\s+·\s+(low|medium|high|xhigh|max|minimal|none)\s*$',
+    r'(?:\s+\((?:None|Minimal|Low|Medium|High|Extra High|Max)\))?'
+    r'\s+·\s+(low|medium|high|xhigh|max|minimal|none)'
+    r'(?:\s+·\s+(?:\d+\s+(?:task|subagent)(?:\(s\)|s)?|/tasks|/agents|⚑[^·]*|alt\+\S[^·]*))*\s*$',
     re.I,
 )
 _AGY_HEADER_MODEL_RE = re.compile(
@@ -817,13 +820,15 @@ def agy_screen(screen):
     return None
 
 
+# Composer, up to five task rows with their "more" line, rules and footer.
+_AGY_PANEL_LINES = 16
 # Narrow panes cut an agent row off after its name, so only its prefix is dependable.
 _AGY_BACKGROUND_ROW_RE = re.compile(r'^\s*●\s+(?:Agent\(|\[\d\d:\d\d:\d\d\]\s.*\srunning\s*$)')
 
 
 def _agy_below_composer(screen):
     """Lines under the boxed composer, or None when no composer is on screen."""
-    lines = (screen or '').rstrip().splitlines()[-16:]
+    lines = (screen or '').rstrip().splitlines()[-_AGY_PANEL_LINES:]
     composer = max((i for i in range(1, len(lines)) if re.match(r'^\s*>(?:\s|$)', lines[i])
                     and _RETRY_RULE.fullmatch(lines[i - 1].strip())), default=None)
     return None if composer is None else lines[composer + 1:]
@@ -916,10 +921,10 @@ def _retry_log_rows(path):
     return rows
 
 
-def _retry_composer(screen, marker, *, boxed=True):
+def _retry_composer(screen, marker, *, boxed=True, window=10):
     """Return the current pre-prompt output and the exact single line of draft text."""
     lines = (screen or '').rstrip().splitlines()
-    for index in range(len(lines) - 1, max(-1, len(lines) - 10), -1):
+    for index in range(len(lines) - 1, max(-1, len(lines) - window), -1):
         line = lines[index].strip()
         if not line.startswith(marker):
             continue
@@ -967,12 +972,12 @@ def agy_retry_observation(screen, transcript, current=None):
     state = agy_screen(screen)
     if (state and state[0] == 'WAIT') or (current and current['state'] == 'WAIT'):
         return result | {'phase': 'blocked'}
-    footer = '\n'.join(screen.rstrip().splitlines()[-10:])
+    footer = '\n'.join(screen.rstrip().splitlines()[-_AGY_PANEL_LINES:])
     if _AGY_NATIVE_RETRY.search(footer) and 'esc to cancel' in footer.casefold():
         return result | {'phase': 'native_retry'}
     if state and state[0] == 'RUNNING':
         return result | {'phase': 'working'}
-    composer = _retry_composer(screen, '>')
+    composer = _retry_composer(screen, '>', window=_AGY_PANEL_LINES)
     if not composer or not agy_screen_model(screen)[0]:
         return result
     body, draft = composer
@@ -1233,6 +1238,10 @@ def refresh_codex_retry(con, sock, pane, pid, cli_pid):
     return result
 
 
+def _agy_log_dir(path):
+    return Path(path).parent if path else None
+
+
 def observe_agy(con, sock, live, table):
     for (pane, pid) in live:
         roots = native_agy_pids(pid, table)
@@ -1254,9 +1263,10 @@ def observe_agy(con, sock, live, table):
                 lambda: refresh_agy_retry(con, sock, pane, pid, cli_pid),
             )
         # Verdicts a background row must not overwrite: the turn needs you, not the task.
-        stopped = current and current['reason'].startswith(
-            ('Interrupted', 'Agent stopped with an error', QUESTION_REASON))
-        # agy_screen can't read a footer that carries task counts, hence "not state".
+        stopped = current and (
+            current['reason'].startswith(('Interrupted', 'Agent stopped with an error'))
+            or current['reason'] == QUESTION_REASON and is_unread(dict(current)))
+        # agy_screen can't read every footer agy draws, hence "not state".
         parked = current and current['reason'].startswith(BACKGROUND_WAIT)
         if (not state or state[0] == 'IDLE') and not stopped and agy_background_rows(screen):
             state = 'RUNNING', BACKGROUND_WAIT + 'task', False
@@ -1289,7 +1299,8 @@ def observe_agy(con, sock, live, table):
         if current and current['agent'] == 'agy':
             old_transcript = current['transcript_path'] or ''
             reset_path = current['reset_path'] or ''
-            conversation_changed = bool(transcript and old_transcript and transcript != old_transcript)
+            conversation_changed = bool(transcript and old_transcript
+                                        and _agy_log_dir(transcript) != _agy_log_dir(old_transcript))
             has_stale_preview = bool(
                 (current['preview_users'] or '[]') != '[]'
                 or current['preview_agent']
@@ -1342,7 +1353,8 @@ def observe_agy(con, sock, live, table):
                     'SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid)
                 ).fetchone()
             updates, params = [], []
-            if transcript and transcript != (current['transcript_path'] or '') and transcript != (current['reset_path'] or ''):
+            known = (_agy_log_dir(current['transcript_path']), _agy_log_dir(current['reset_path']))
+            if transcript and _agy_log_dir(transcript) not in known:
                 updates.append('transcript_path=?')
                 params.append(transcript)
             if model and model != (current['hint_model'] or ''):
