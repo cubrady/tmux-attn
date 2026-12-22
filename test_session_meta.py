@@ -436,7 +436,7 @@ class SessionMetaTests(unittest.TestCase):
             v2.execute('PRAGMA user_version = 2')
             v2.commit()
         self.con = a.db()
-        self.assertEqual(self.con.execute('PRAGMA user_version').fetchone()[0], 3)
+        self.assertEqual(self.con.execute('PRAGMA user_version').fetchone()[0], a.SCHEMA_VERSION)
         cols = {r[1] for r in self.con.execute('PRAGMA table_info(panes)')}
         self.assertIn('session_id', cols)
         tables = {r[0] for r in self.con.execute("SELECT name FROM sqlite_master WHERE type='table'")}

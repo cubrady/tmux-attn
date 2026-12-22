@@ -241,7 +241,7 @@ def enable_wal(con, timeout=3):
 # Bump when migrate_schema() gains a step. Every step is idempotent, so a connection that
 # races the first migration (hooks are separate processes) is harmless, and an older
 # release that ignores user_version simply re-runs its own steps.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def migrate_schema(con):
@@ -305,6 +305,9 @@ def migrate_schema(con):
             socket TEXT, pane TEXT, pid TEXT, data TEXT NOT NULL,
             revision INTEGER NOT NULL DEFAULT 1, seen REAL NOT NULL,
             PRIMARY KEY(socket,pane,pid))''')
+    con.execute('''CREATE TABLE IF NOT EXISTS pane_suggestions (
+        socket TEXT, pane TEXT, pid TEXT, text TEXT NOT NULL, shown INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(socket,pane,pid))''')
     con.execute('''CREATE TABLE IF NOT EXISTS session_meta (
         session_key TEXT PRIMARY KEY,
         agent TEXT NOT NULL DEFAULT '',
@@ -2170,6 +2173,31 @@ BACKGROUND_WAIT = 'Background work: waiting on '
 QUESTION_REASON = 'Response ends with a question; review suggested'
 
 
+MAX_SUGGESTION_CHARS = 400
+
+
+def sanitized_suggestion(agent):
+    value = agent.get('suggestion')
+    return clean(value, MAX_SUGGESTION_CHARS).strip() if isinstance(value, str) else ''
+
+
+def remember_claude_suggestion(con, key, event, data):
+    """Keep Claude's prompt suggestion until the next turn; the observer shows it once it is on screen."""
+    if event == 'SubagentStop' and data.get('agent_type') == '':
+        # `/btw` and other side questions arrive the same way, under a prompt id of their own.
+        turn = retry_row(con, key, 'agent_retry_hooks')[0].get('prompt_id')
+        if turn and clean(data.get('prompt_id') or '', 80) != turn:
+            return
+        text = sanitized_suggestion({'suggestion': data.get('last_assistant_message')})
+        if text:
+            with con:
+                con.execute('INSERT OR REPLACE INTO pane_suggestions(socket,pane,pid,text,shown) VALUES(?,?,?,?,0)',
+                            (*key, text))
+    elif event in ('UserPromptSubmit', 'SessionStart', 'SessionEnd'):
+        with con:
+            con.execute('DELETE FROM pane_suggestions WHERE socket=? AND pane=? AND pid=?', key)
+
+
 def classify(agent, event, data):
     if agent == 'grok':
         if data.get('subagentType') or (event == 'Stop' and data.get('reason') in ('shutdown', 'channel_closed')):
@@ -3349,6 +3377,8 @@ def remember_claude_retry_hook(con, key, event, data):
         'turn_id': old.get('turn_id') or str(time.time_ns()),
         'task_id': old.get('task_id') or str(time.time_ns()),
     }
+    if event == 'Stop':
+        hook['prompt_id'] = clean(data.get('prompt_id') or '', 80)
     if event == 'UserPromptSubmit':
         hook.update(phase='working', turn_id=str(time.time_ns()))
         prompt = hook_user_text(data).strip().casefold()
@@ -4350,7 +4380,9 @@ def event_command(agent, event):
         if agent == 'agy' and data.get('rootConversationId') not in (None, '', data.get('conversationId')):
             # A subagent shares the pane; only the root conversation owns the card.
             state, hints = None, {}
-        target = hook_target() if state or hints else None
+        # A side agent's SubagentStop changes no state, but carries the prompt suggestion.
+        suggesting = agent == 'claude' and event == 'SubagentStop' and data.get('agent_type') == ''
+        target = hook_target() if state or hints or suggesting else None
         if state and not target and agent == 'codex' and data.get('session_id'):
             with closing(db()) as con:
                 mappings = con.execute('SELECT * FROM codex_sessions WHERE thread_id=?',(data['session_id'],)).fetchall()
@@ -4371,6 +4403,7 @@ def event_command(agent, event):
                     register_codex_session(con,sock,pane,pid,data)
                 if agent == 'claude':
                     remember_claude_retry_hook(con, (sock, pane, pid), event, data)
+                    remember_claude_suggestion(con, (sock, pane, pid), event, data)
                 # Reattaching/restarting must not discard an unread completion.
                 existing = con.execute('SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock,pane,pid)).fetchone()
                 session_changed = bool(session_key and existing and existing['event_key'] and existing['event_key'] != session_key)
@@ -5207,6 +5240,10 @@ def tag_host(payload, host):
         item.pop('activity', None)
         if safe_activity is not None:
             item['activity'] = safe_activity
+        safe_suggestion = sanitized_suggestion(item)
+        item.pop('suggestion', None)
+        if safe_suggestion:
+            item['suggestion'] = safe_suggestion
         if item.get('tracked', True) and item.get('state') != 'SHELL':
             item['phase'] = sanitized_status_phase(item)
         else:
@@ -6747,6 +6784,8 @@ def web_later_db():
             host TEXT NOT NULL, pane TEXT NOT NULL, pid TEXT NOT NULL,
             text TEXT NOT NULL, attachments TEXT NOT NULL, updated_at INTEGER NOT NULL,
             PRIMARY KEY(host,pane,pid))''')
+        con.execute('''CREATE TABLE IF NOT EXISTS suggestion_outcomes (
+            outcome TEXT PRIMARY KEY, count INTEGER NOT NULL)''')
         con.execute('''CREATE TABLE IF NOT EXISTS sent_attachments (
             pane TEXT NOT NULL, pid TEXT NOT NULL, sent_at INTEGER NOT NULL,
             text TEXT NOT NULL, items TEXT NOT NULL)''')
@@ -7123,6 +7162,22 @@ def record_sent_phrase(text, agent='', now=None):
     return True
 
 
+SUGGESTION_OUTCOMES = ('verbatim', 'edited', 'ignored')
+
+
+def record_suggestion_outcome(payload):
+    offered = payload.get('suggestion')
+    if not isinstance(offered, str) or not offered.strip() or not payload.get('submit', True):
+        return
+    if str(payload.get('text') or '').strip() == offered.strip():
+        outcome = 'verbatim'
+    else:
+        outcome = 'edited' if payload.get('suggestion_used') is True else 'ignored'
+    with closing(web_later_db()) as con, con:
+        con.execute('''INSERT INTO suggestion_outcomes(outcome, count) VALUES(?, 1)
+            ON CONFLICT(outcome) DO UPDATE SET count=count+1''', (outcome,))
+
+
 def read_quick_replies(now=None):
     """Return pinned quick replies plus frecency-ranked auto-learned suggestions."""
     ts = float(time.time() if now is None else now)
@@ -7132,6 +7187,7 @@ def read_quick_replies(now=None):
         learned_rows = con.execute('''SELECT norm, text, count, last_used, agent
             FROM sent_phrases WHERE hidden=0 AND count>=?''', (QUICK_REPLY_LEARN_MIN_COUNT,)).fetchall()
         hidden_count = con.execute('SELECT COUNT(*) FROM sent_phrases WHERE hidden=1').fetchone()[0]
+        outcomes = dict(con.execute('SELECT outcome, count FROM suggestion_outcomes').fetchall())
     pinned = [{
         'id': row[0],
         'text': row[1],
@@ -7156,7 +7212,8 @@ def read_quick_replies(now=None):
         }))
     scored.sort(key=lambda item: (-item[0], -item[1], -item[2], item[3]['text']))
     learned = [item[3] for item in scored[:QUICK_REPLY_AUTO_LIMIT]]
-    return {'ok': True, 'pinned': pinned, 'learned': learned, 'hidden_count': int(hidden_count)}
+    return {'ok': True, 'pinned': pinned, 'learned': learned, 'hidden_count': int(hidden_count),
+            'suggestion_outcomes': {name: int(outcomes.get(name, 0)) for name in SUGGESTION_OUTCOMES}}
 
 
 def _recent_local_transcripts(limit=30):
@@ -7611,6 +7668,10 @@ def web_inbox_fleet(fleet):
         agent.pop('activity', None)
         if safe_activity is not None:
             agent['activity'] = safe_activity
+        safe_suggestion = sanitized_suggestion(agent)
+        agent.pop('suggestion', None)
+        if safe_suggestion:
+            agent['suggestion'] = safe_suggestion
     with closing(web_later_db()) as con, con:
         for host, pane, pid, label in con.execute('SELECT host,pane,pid,label FROM workstreams').fetchall():
             key = host, pane, pid
@@ -8381,6 +8442,9 @@ def agents_payload(con, sock=None, live=None, now=None):
     paths = [row['path'] for row in rows if row.get('path')]
     paths += [meta['path'] for key, meta in live.items() if key not in tracked_keys and meta.get('path')]
     labels = project_labels(paths, load_project_aliases(), limit=WEB_LABEL_CHARS)
+    suggestions = {(r['pane'], r['pid']): r['text'] for r in (con.execute(
+        'SELECT pane, pid, text FROM pane_suggestions WHERE socket=? AND shown=1', (sock,)
+    ).fetchall() if con is not None else ())}
     agents = []
     for row in rows:
         reviewed = row['reviewed']
@@ -8459,6 +8523,8 @@ def agents_payload(con, sock=None, live=None, now=None):
             agent_row['tasks'] = tasks
         if activity is not None:
             agent_row['activity'] = activity
+        if row['agent'] == 'claude' and (row['pane'], row['pid']) in suggestions:
+            agent_row['suggestion'] = suggestions[row['pane'], row['pid']]
         agents.append(agent_row)
     pending_meta = {
         (r['pane'], r['pid']): {
@@ -8713,7 +8779,8 @@ def prune_stale_panes(con, sock, live):
     live_keys = set(live)
     removed = 0
     with con:
-        for table in ('panes', 'codex_sessions', 'agent_retries', 'agent_retry_hooks', 'session_meta_panes'):
+        for table in ('panes', 'codex_sessions', 'agent_retries', 'agent_retry_hooks', 'session_meta_panes',
+                      'pane_suggestions'):
             for row in con.execute(f'SELECT pane, pid FROM {table} WHERE socket=?', (sock,)).fetchall():
                 if (row['pane'], row['pid']) in live_keys:
                     continue
@@ -12399,6 +12466,7 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                     if payload.get('submit', True):
                         try:
                             record_sent_phrase(payload.get('text') or '', agent=payload.get('agent') or '')
+                            record_suggestion_outcome(payload)
                         except Exception as exc:
                             sys.stderr.write(f'web /api/send quick-reply learn: {type(exc).__name__}: {exc}\n')
                 self._send(code, json.dumps(body, ensure_ascii=False), 'application/json; charset=utf-8')

@@ -82,7 +82,7 @@ class DbSchemaTests(unittest.TestCase):
 
     def test_schema_manifest_requires_bumping_schema_version_on_new_columns(self):
         # Guard against adding columns/tables to migrate_schema() without bumping SCHEMA_VERSION.
-        expected_version = 3
+        expected_version = 4
         expected_panes_columns = {
             'socket', 'pane', 'pid', 'agent', 'state', 'reason', 'updated', 'revision',
             'acknowledged', 'snoozed_revision', 'snoozed_until', 'needs_review',
@@ -93,7 +93,7 @@ class DbSchemaTests(unittest.TestCase):
         }
         expected_tables = {
             'panes', 'codex_sessions', 'cycle_cursors', 'agent_retries', 'agent_retry_hooks',
-            'session_meta', 'session_meta_panes',
+            'session_meta', 'session_meta_panes', 'pane_suggestions',
         }
         with closing(a.db()) as con:
             self.assertEqual(

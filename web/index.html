@@ -2224,6 +2224,31 @@
       transform-origin: left center;
       transition: transform 950ms linear;
     }
+    .card-suggestion {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      min-height: 32px;
+      margin-top: 8px;
+      padding: 5px 10px;
+      border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+      border-radius: var(--r-md);
+      background: color-mix(in srgb, var(--accent) 7%, var(--card));
+      color: var(--fg);
+      font: inherit;
+      font-size: var(--fs-xs);
+      text-align: left;
+      cursor: pointer;
+    }
+    .card-suggestion-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .card-suggestion-go { flex: 0 0 auto; color: var(--muted); }
+    .card-suggestion:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    @media (hover: hover) {
+      .card-suggestion:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, var(--card)); }
+    }
     .quick-replies {
       display: flex;
       flex-wrap: wrap;
@@ -5383,6 +5408,11 @@
       border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
       background: color-mix(in srgb, var(--accent) 8%, var(--surface));
     }
+    .qr-chip.suggestion {
+      max-width: min(340px, 80%);
+      border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+      background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    }
     .qr-chip.learned {
       border-style: dashed;
       color: var(--muted);
@@ -6209,6 +6239,7 @@
           </div>
           <div class="qr-list" id="qr-learned-list"></div>
         </section>
+        <p class="settings-hint" id="qr-suggestion-stats" hidden></p>
             </div>
           </section>
           <section class="settings-pane" id="settings-pane-usage" role="tabpanel" aria-labelledby="settings-tab-usage" tabindex="-1" hidden>
@@ -7226,7 +7257,8 @@
     }
     function saveCurrentReplyDraft({ sync = true } = {}) {
       if (!sheetOpen || !selectedKey) return;
-      const draft = currentComposerDraft();
+      let draft = currentComposerDraft();
+      if (isUntouchedSuggestion(selectedKey, draft)) draft = emptyDraft();
       const prev = readReplyDraft(selectedKey);
       if (draftEqual(prev, draft)) return;
       saveReplyDraft(selectedKey, draft);
@@ -8819,6 +8851,56 @@
       if (!lastUser && !agentLine) return '';
       return `<div class="preview">${agentLine ? previewLineHtml('agent', agentLine, '', '', { agent }) : ''}${lastUser ? previewLineHtml('user', lastUser) : ''}</div>`;
     }
+    // Claude's own next-prompt suggestion. It is only ever filled into the reply box: a suggestion can skip
+    // past a question the reply asked, so the user reads it and presses send.
+    const suggestionFills = new Map(); // card key -> suggestion put into its composer
+    function suggestionText(agent) {
+      return agent && agent.tracked && typeof agent.suggestion === 'string' ? agent.suggestion : '';
+    }
+    function cardSuggestionHtml(a) {
+      const text = suggestionText(a);
+      if (!text) return '';
+      return `<button type="button" class="card-suggestion" data-suggestion aria-label="${escapeHtml('填入建議：' + text)}" title="填入回覆框，不會自動送出"><span aria-hidden="true">✨</span><span class="card-suggestion-text">${escapeHtml(text)}</span><span class="card-suggestion-go" aria-hidden="true">›</span></button>`;
+    }
+    function isUntouchedSuggestion(key, draft) {
+      return suggestionFills.has(key) && draft.text === suggestionFills.get(key) && !draft.attachments.length;
+    }
+    function suggestionSendFields(agent) {
+      const used = suggestionFills.get(agentKey(agent));
+      const suggestion = used || suggestionText(agent);
+      return suggestion ? { suggestion, suggestion_used: Boolean(used) } : {};
+    }
+    function fillSuggestion(agent) {
+      const text = suggestionText(agent);
+      const input = document.getElementById('sheet-text');
+      if (!text || input.value === text) return;
+      suggestionFills.set(agentKey(agent), text);
+      if (input.value.trim()) return insertQuickReplyText(text);
+      input.value = text;
+      sheetComposerDirty = true;
+      if (readerOpen) refreshReaderReplyTrigger();
+      if (desktopSheet()) input.focus(); // on a phone the keyboard would cover what is being checked
+    }
+    async function openWithSuggestion(agent) {
+      await openSheet(agent); // returns after the saved draft has been applied
+      if (!sheetOpen || selectedKey !== agentKey(agent)) return;
+      if (!document.getElementById('sheet-text').value.trim() && !attachments.length) fillSuggestion(agent);
+    }
+    // A filled suggestion the agent no longer offers must not stay around to be sent by mistake.
+    function syncSheetSuggestion(agent) {
+      const key = agentKey(agent);
+      const used = suggestionFills.get(key);
+      const input = document.getElementById('sheet-text');
+      if (used && used !== suggestionText(agent) && input.value === used && !attachments.length
+          && !document.getElementById('sheet-send').disabled) {
+        input.value = '';
+        suggestionFills.delete(key);
+        if (readerOpen) refreshReaderReplyTrigger();
+        setSheetStatus('建議已過期，已清除');
+      }
+      const strip = document.getElementById('sheet-qr-strip');
+      if (strip.dataset.suggestion !== suggestionText(agent)) renderQuickReplyBar(agent);
+    }
     const TASK_STOPWORDS = new Set(['and', 'or', 'the', 'a', 'an', 'to', 'on', 'in', 'of', 'for', 'with', 'across', 'by', 'from', 'into', 'at', 'as', 'is', 'are', 'be']);
     function taskWordTokens(text) {
       return (String(text || '').toLowerCase().match(/[a-z0-9]+|[\u4e00-\u9fff]+/g) || [])
@@ -9563,6 +9645,7 @@
         ${cardTasksHtml(a.tasks)}
         ${cardActivityHtml(a)}
         ${cat === 'shell' ? shellPreviewHtml(a) + shellInputHtml(a) : cardPreviewHtml(a.preview, a)}
+        ${cat === 'shell' ? '' : cardSuggestionHtml(a)}
       </article>`;
     }
     // Closing a pane is destructive, so a card's trash needs two taps. The state lives here rather than in the
@@ -9635,6 +9718,7 @@
         ? (active.closest('[data-kill]') ? '[data-kill]'
           : active.closest('[data-later]') ? '[data-later]'
           : active.closest('[data-quick-reply]') ? '[data-quick-reply]'
+          : active.closest('[data-suggestion]') ? '[data-suggestion]'
           : active.closest('[data-shell-toggle]') ? '[data-shell-toggle]'
           : active.closest('[data-shell-field]') ? '[data-shell-field]'
           : '.card-open') : '';
@@ -12584,6 +12668,7 @@
       saveCurrentReplyDraft();
       if (sheetOpen && selectedKey !== key) clearAttachments();
       const local = readReplyDraft(key);
+      if (!local.text) suggestionFills.delete(key);
       selectedKey = key;
       sheetOpen = true;
       sheetPreviewKey = '';
@@ -12652,6 +12737,7 @@
       renderSheetTasks(agent);
       renderSheetActivity(agent);
       renderSheetRetry(agent);
+      syncSheetSuggestion(agent);
       if (!sheetMetaOpen) {
         const { name, context } = cardIdentity(agent);
         document.getElementById('sheet-title').textContent = name;
@@ -13300,6 +13386,7 @@
       if (event.target.closest('[data-shell-input]')) return;
       const agent = latestAgents.find(a => agentKey(a) === card.dataset.key);
       if (!agent) return;
+      if (event.target.closest('[data-suggestion]')) return openWithSuggestion(agent);
       if (!agent.tracked || category(agent) === 'shell') {
         if (shellLines(agent).length <= SHELL_PREVIEW_COLLAPSED) return;
         const picked = typeof window.getSelection === 'function' ? String(window.getSelection()) : '';
@@ -13908,6 +13995,8 @@
     document.getElementById('reader-copy').addEventListener('click', copyReaderText);
     document.getElementById('sheet-text').addEventListener('input', () => {
       sheetComposerDirty = true;
+      // Emptying the box discards a filled suggestion; what is typed next is not an edit of it.
+      if (!document.getElementById('sheet-text').value) suggestionFills.delete(selectedKey);
       saveCurrentReplyDraft();
       if (readerOpen) refreshReaderReplyTrigger();
     });
@@ -14191,6 +14280,7 @@
         pinned: Array.isArray(data.pinned) ? data.pinned : [],
         learned: Array.isArray(data.learned) ? data.learned : [],
         hidden_count: Number(data.hidden_count) || 0,
+        suggestion_outcomes: data.suggestion_outcomes || null,
       };
       qrLoaded = true;
       try { localStorage.setItem(QR_STORAGE_KEY, JSON.stringify(qrState)); } catch (_) {}
@@ -14245,8 +14335,13 @@
       const cli = normalizeQrAgent(agent);
       const pinned = qrState.pinned.filter(item => !item.agent || !cli || item.agent === cli);
       const learned = qrState.learned;
+      const suggestion = suggestionText(agent);
+      strip.dataset.suggestion = suggestion;
+      const suggestionHtml = suggestion
+        ? `<button type="button" class="qr-chip suggestion" data-qr-suggestion title="${escapeHtml(suggestion + '（點擊填入輸入框）')}"${qrSendingKey ? ' disabled' : ''}><span aria-hidden="true">✨</span><span class="qr-chip-label">${escapeHtml(suggestion)}</span></button>`
+        : '';
       if (!pinned.length && !learned.length) {
-        strip.innerHTML = '<button type="button" class="qr-chip empty-cta" data-qr-open-manager>＋ 快捷回覆</button>';
+        strip.innerHTML = suggestionHtml + '<button type="button" class="qr-chip empty-cta" data-qr-open-manager>＋ 快捷回覆</button>';
         return;
       }
       const disabledAll = Boolean(qrSendingKey);
@@ -14262,7 +14357,7 @@
         const tip = `${item.text}（常用 ${Number(item.count) || 0} 次 · 點擊填入輸入框）`;
         return `<button type="button" class="qr-chip learned" data-qr-learned="${idx}" title="${escapeHtml(tip)}"${disabledAll ? ' disabled' : ''}><span class="qr-chip-label">${escapeHtml(item.text)}</span></button>`;
       }).join('');
-      strip.innerHTML = pinnedHtml + learnedHtml;
+      strip.innerHTML = suggestionHtml + pinnedHtml + learnedHtml;
     }
     function insertQuickReplyText(text) {
       const input = document.getElementById('sheet-text');
@@ -14298,6 +14393,8 @@
           body: JSON.stringify({
             host: agent.host || '', pane: agent.pane, pid: agent.pid,
             text: item.text, submit: true, images: [],
+            // The chip's own text goes out, not the composer, so a suggestion on offer went unused.
+            ...suggestionSendFields(agent), suggestion_used: false,
           }),
         });
         const data = await res.json();
@@ -14307,7 +14404,8 @@
         refreshAfterAction(targetKey);
         if (/^\s*\/(?:new|clear|reset)\s*$/i.test(item.text)) setTimeout(refresh, 4000);
         if (!sheetOpen || selectedKey !== targetKey) return;
-        const hasDraft = Boolean((document.getElementById('sheet-text').value || '').trim()) || attachments.length > 0;
+        const typed = document.getElementById('sheet-text').value || '';
+        const hasDraft = attachments.length > 0 || (Boolean(typed.trim()) && typed !== suggestionFills.get(targetKey));
         if (!hasDraft) {
           closeSheet();
         } else {
@@ -14355,6 +14453,10 @@
       unhideBtn.hidden = !(qrState.hidden_count > 0);
       unhideBtn.disabled = qrBusy;
       if (qrState.hidden_count > 0) unhideBtn.textContent = `恢復已隱藏 (${qrState.hidden_count})`;
+      const stats = document.getElementById('qr-suggestion-stats');
+      const outcomes = qrState.suggestion_outcomes;
+      stats.hidden = !outcomes;
+      if (outcomes) stats.textContent = `AI 建議（有建議時從這裡送出的訊息）：原樣送出 ${Number(outcomes.verbatim) || 0} · 修改後送出 ${Number(outcomes.edited) || 0} · 沒用 ${Number(outcomes.ignored) || 0}`;
 
       if (!qrState.pinned.length) {
         pinnedBox.innerHTML = '<p class="qr-empty">尚未新增置頂快捷回覆。你可以在上方新增常用語，或將下方自動學習到的句子置頂。</p>';
@@ -14479,6 +14581,11 @@
     document.getElementById('sheet-qr-strip').addEventListener('click', (event) => {
       if (event.target.closest('[data-qr-open-manager]')) {
         openSettings('replies');
+        return;
+      }
+      if (event.target.closest('[data-qr-suggestion]')) {
+        const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
+        if (agent) fillSuggestion(agent);
         return;
       }
       const pinnedBtn = event.target.closest('[data-qr-pinned]');
@@ -14630,6 +14737,8 @@
       }
       const images = attachments.filter(item => item.kind === 'image').map(item => item.uploadId);
       const files = attachments.filter(item => item.kind === 'file').map(item => item.uploadId);
+      const suggestionFields = suggestionSendFields(agent);
+      if (suggestionFills.delete(targetKey)) saveCurrentReplyDraft({ sync: false });
       const submittedDraft = readReplyDraft(targetKey);
       button.disabled = true;
       document.getElementById('sheet-attach').disabled = true;
@@ -14641,6 +14750,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ host: agent.host || '', pane: agent.pane, pid: agent.pid, text, submit: true, images,
+            ...suggestionFields,
             ...(files.length ? { files } : {}),
             // Names let the history label each attachment; the server only trusts ids it issued.
             ...(attachments.length ? { attachments: attachments.filter(item => item.uploadId).map(item => ({ id: item.uploadId, name: item.name, kind: item.kind })) } : {}) }),

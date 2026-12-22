@@ -559,10 +559,68 @@ def claude_screen(screen):
     return None
 
 
+_SGR_RE = re.compile(r'\x1b\[([0-9;:]*)m')
+
+
+def _dim_after(dim, params):
+    codes = iter(params.split(';'))
+    for code in codes:
+        if code in ('38', '48', '58'):  # Skip colour arguments: 5;N or 2;R;G;B.
+            for _ in range({'5': 1, '2': 3}.get(next(codes, ''), 0)):
+                next(codes, None)
+        elif code in ('', '0', '22'):
+            dim = False
+        elif code == '2':
+            dim = True
+    return dim
+
+
+def claude_ghost_text(screen):
+    """The dim prompt suggestion in Claude's composer, from `capture-pane -e`; '' when there is none."""
+    lines, dim = [], False
+    for raw in (screen or '').split('\n'):
+        text, flags = '', []
+        for index, piece in enumerate(_SGR_RE.split(raw)):  # Text and parameters alternate.
+            if index % 2:
+                dim = _dim_after(dim, piece)
+            else:
+                text += piece
+                flags += [dim] * len(piece)
+        lines.append((text, flags))
+    for index in range(len(lines) - 1, 0, -1):
+        text, flags = lines[index]
+        if text.startswith('❯') and lines[index - 1][0].startswith('─'):
+            typed = [faint for char, faint in zip(text[1:], flags[1:]) if not char.isspace()]
+            return text[1:].strip() if typed and all(typed) else ''
+    return ''
+
+
+def suggestion_on_screen(text, ghost):
+    """Whether the composer shows this suggestion; narrow panes cut it off with an ellipsis."""
+    want, seen = ''.join(text.split()), ''.join(ghost.split())
+    return want == seen or (len(seen) > 1 and seen.endswith('…') and want.startswith(seen[:-1]))
+
+
+def observe_claude_suggestion(con, sock, pane, pid, alive):
+    row = con.execute('SELECT text, shown FROM pane_suggestions WHERE socket=? AND pane=? AND pid=?',
+                      (sock, pane, pid)).fetchone()
+    if not row:
+        return
+    shown = alive and suggestion_on_screen(
+        row['text'], claude_ghost_text(tmux('capture-pane', '-p', '-e', '-J', '-t', pane, check=False, sock=sock)))
+    if int(shown) != row['shown']:
+        with con:
+            # Matching the text too: a hook may have stored a newer suggestion since the read.
+            con.execute('UPDATE pane_suggestions SET shown=? WHERE socket=? AND pane=? AND pid=? AND text=?',
+                        (int(shown), sock, pane, pid, row['text']))
+
+
 def observe_claude(con, sock, live, table):
     for (pane,pid) in live:
         current = con.execute('SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?',(sock,pane,pid)).fetchone()
         roots = native_claude_pids(pid,table)
+        if current and current['agent'] == 'claude':
+            observe_claude_suggestion(con, sock, pane, pid, len(roots) == 1)
         if not current or current['agent'] != 'claude' or len(roots) != 1:
             continue
         screen = tmux('capture-pane','-p','-J','-t',pane,check=False,sock=sock)
