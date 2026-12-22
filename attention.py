@@ -2167,6 +2167,7 @@ def record(con, sock, pane, pid, agent, state, reason, needs_review=False, event
 # Reserved for a visible, explicit wait on background work. A Stop hook's
 # background_tasks only says those tasks exist; it does not mean the turn waits.
 BACKGROUND_WAIT = 'Background work: waiting on '
+QUESTION_REASON = 'Response ends with a question; review suggested'
 
 
 def classify(agent, event, data):
@@ -2228,6 +2229,10 @@ def classify(agent, event, data):
                 'ERROR', 'MAX_INVOCATIONS', 'MAX_FORCED_INVOCATIONS', 'MAX_TOKEN_BUDGET_EXCEEDED',
             ) or data.get('error'):
                 return 'IDLE', 'Agent stopped with an error; review needed', True
+            asks = str(data.get('last_assistant_message') or '').rstrip().endswith(('?', '？'))
+            if data.get('fullyIdle') is False and not asks:
+                # Shells, timers or subagents are still running; agy wakes itself when they end.
+                return 'RUNNING', BACKGROUND_WAIT + 'task'
     if event in ('SessionStart', 'session_start'):
         return 'IDLE', 'Registered; no new work yet'
     if event in ('SessionEnd', 'session_shutdown'):
@@ -2254,6 +2259,8 @@ def classify(agent, event, data):
     if event == 'SubagentStart':
         return 'RUNNING', BACKGROUND_WAIT + 'subagent'
     if event == 'SubagentStop':
+        if data.get('agent_type') == '':
+            return None  # An internal side agent (prompt suggestion); it fires after the turn ended.
         return 'RUNNING', 'Subagent finished; parent may continue'
     if event == 'TeammateIdle':
         return 'IDLE', 'Teammate idle; review or continue', True
@@ -2275,7 +2282,7 @@ def classify(agent, event, data):
         # Soft hint only: trailing ? is not proof of WAIT (Fleet-style). Explicit
         # Permission / AskUserQuestion / ui_prompt events remain hard WAIT.
         if last.endswith(('?', '？')):
-            return 'IDLE', 'Response ends with a question; review suggested', True
+            return 'IDLE', QUESTION_REASON, True
         return 'IDLE', 'Response finished; review needed', True
     return None
 
@@ -4340,6 +4347,9 @@ def event_command(agent, event):
             exec_num = data.get('executionNum')
             agy_turn_key = f'{conv_id}:{exec_num}' if conv_id and exec_num is not None else conv_id
         state = classify(agent, event, data)
+        if agent == 'agy' and data.get('rootConversationId') not in (None, '', data.get('conversationId')):
+            # A subagent shares the pane; only the root conversation owns the card.
+            state, hints = None, {}
         target = hook_target() if state or hints else None
         if state and not target and agent == 'codex' and data.get('session_id'):
             with closing(db()) as con:

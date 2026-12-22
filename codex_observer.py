@@ -17,7 +17,7 @@ import sys
 import time
 
 from attention import (
-    STATE, BACKGROUND_WAIT, agent_retry_hook, background_wait, classify, clean_agy_user_text, codex_home,
+    STATE, BACKGROUND_WAIT, QUESTION_REASON, agent_retry_hook, background_wait, classify, clean_agy_user_text, codex_home,
     codex_root_transcript, codex_transcript_meta, content_to_text, db, live_panes, observe_agent_retry,
     prune_stale_panes, read_transcript, record, resolve_socket, tmux, observer_lock_path, log_observer_error,
     grok_tui_command, user_home, user_text_is_noise,
@@ -579,6 +579,8 @@ def observe_claude(con, sock, live, table):
             continue
         if (state is None or state[0] == 'IDLE') and current['state'] != 'WAIT':
             state = parked_shells(screen, roots[0], table, current['transcript_path'], time.time()) or state
+        if current['reason'] == QUESTION_REASON and state and state[1].startswith(BACKGROUND_WAIT):
+            continue  # It is asking you something; background work must not hide that.
         # Let a freshly emitted native permission/stop event settle before a
         # screen update can replace it. Delayed old notifications still recover.
         running_wait_changed = (state and state[0] == current['state'] == 'RUNNING'
@@ -797,7 +799,7 @@ def agy_screen(screen):
             and re.search(r'(?:↑/↓\s*Navigate|>\s*1\.\s*(?:Yes|Allow)|1\.\s*Yes.*\n\s*>?\s*2\.\s*No)', tail, re.I)):
         return 'WAIT', 'Approval dialog visible', False
     if re.search(r'↑/↓\s*Navigate', footer) and re.search(
-        r'(?:Enter to (?:select|submit|confirm)|Space to (?:select|toggle)|tab Amend)', footer, re.I
+        r'(?:Enter (?:to )?(?:select|submit|confirm)|Space to (?:select|toggle)|tab Amend)', footer, re.I
     ):
         return 'WAIT', 'Answer or decision needed', False
     if re.search(
@@ -813,6 +815,26 @@ def agy_screen(screen):
     ):
         return 'IDLE', 'Waiting for next task', False
     return None
+
+
+# Narrow panes cut an agent row off after its name, so only its prefix is dependable.
+_AGY_BACKGROUND_ROW_RE = re.compile(r'^\s*●\s+(?:Agent\(|\[\d\d:\d\d:\d\d\]\s.*\srunning\s*$)')
+
+
+def _agy_below_composer(screen):
+    """Lines under the boxed composer, or None when no composer is on screen."""
+    lines = (screen or '').rstrip().splitlines()[-16:]
+    composer = max((i for i in range(1, len(lines)) if re.match(r'^\s*>(?:\s|$)', lines[i])
+                    and _RETRY_RULE.fullmatch(lines[i - 1].strip())), default=None)
+    return None if composer is None else lines[composer + 1:]
+
+
+def agy_background_rows(screen):
+    """True when rows below the composer show a shell, timer or subagent still running.
+
+    The footer's task count is dropped on narrow panes, so only the rows are reliable.
+    """
+    return any(_AGY_BACKGROUND_ROW_RE.match(line) for line in _agy_below_composer(screen) or ())
 
 
 _RETRY_TAIL_BYTES = 256 * 1024
@@ -1231,6 +1253,16 @@ def observe_agy(con, sock, live, table):
                 con, sock, pane, pid, 'agy', cli_pid, observation,
                 lambda: refresh_agy_retry(con, sock, pane, pid, cli_pid),
             )
+        # Verdicts a background row must not overwrite: the turn needs you, not the task.
+        stopped = current and current['reason'].startswith(
+            ('Interrupted', 'Agent stopped with an error', QUESTION_REASON))
+        # agy_screen can't read a footer that carries task counts, hence "not state".
+        parked = current and current['reason'].startswith(BACKGROUND_WAIT)
+        if (not state or state[0] == 'IDLE') and not stopped and agy_background_rows(screen):
+            state = 'RUNNING', BACKGROUND_WAIT + 'task', False
+        elif not state and parked and _agy_below_composer(screen) is not None:
+            # Same unreadable footers: without this a finished wait would never be released.
+            state = 'IDLE', 'Waiting for next task', False
         if state:
             if not current or current['agent'] != 'agy':
                 record(con, sock, pane, pid, 'agy', *state, source='observer')

@@ -279,6 +279,35 @@ class BackgroundShellTests(unittest.TestCase):
             scan(DONE.replace('· 1 shell ·', '·'), now=1792673310)
             self.assertEqual(con.execute('select state from panes').fetchone()[0], 'IDLE')
 
+    def test_a_question_is_not_hidden_by_background_work(self):
+        asking = DONE.replace('Waiting for the simulation.', '您希望我接下來要做什麼？')
+        agents = DONE.replace('✻ Crunched for 1m 11s · done 晚上8:47 · 1 shell still running',
+                              '✻ Waiting for 1 background agent to finish')
+        with patch.object(a, 'STATE', Path(self.tmp.name) / 'state'), closing(a.db()) as con:
+            live = {('%1', '123'): {'path': '/project'}}
+            a.record(con, 'sock', '%1', '123', 'claude', 'IDLE', a.QUESTION_REASON, True, event_time=1792673230)
+            con.execute('update panes set transcript_path=?', (str(self.path),))
+            con.commit()
+            for screen in (asking, agents):
+                with self.subTest(screen=screen), patch('codex_observer.tmux', return_value=screen), \
+                     patch('codex_observer.time.time', return_value=1792673250):
+                    o.observe_claude(con, 'sock', live, self.table)
+                    row = dict(con.execute('select * from panes').fetchone())
+                    self.assertEqual((row['state'], row['reason']), ('IDLE', a.QUESTION_REASON))
+
+
+class SideAgentTests(unittest.TestCase):
+    """Claude runs its prompt suggestion as a side agent whose SubagentStop has an empty agent_type."""
+
+    def test_side_agent_stop_does_not_reopen_a_finished_turn(self):
+        self.assertIsNone(a.classify('claude', 'SubagentStop', {'agent_id': 'a1', 'agent_type': ''}))
+
+    def test_real_or_untyped_subagent_stop_still_reports_running(self):
+        for data in ({'agent_id': 'a1', 'agent_type': 'general-purpose'}, {}):
+            with self.subTest(data=data):
+                self.assertEqual(a.classify('claude', 'SubagentStop', data),
+                                 ('RUNNING', 'Subagent finished; parent may continue'))
+
 
 if __name__ == '__main__':
     unittest.main()
