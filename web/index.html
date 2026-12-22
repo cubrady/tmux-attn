@@ -1093,11 +1093,6 @@
       font-weight: 600;
       color: var(--fg);
     }
-    .usage-panel-actions {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-    }
     .usage-refresh {
       appearance: none;
       font: 600 0.68rem var(--font);
@@ -1145,23 +1140,6 @@
       color: var(--muted);
     }
     .usage-hidden-note { margin: 0; font-size: 0.75rem; color: var(--muted); }
-    .usage-close {
-      appearance: none;
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      font: 600 0.68rem/1 var(--font);
-      padding: 2px 6px;
-      border-radius: var(--r-sm);
-      border: 1px solid var(--line);
-      background: var(--bg-elevated);
-      color: var(--muted);
-      cursor: pointer;
-    }
-    .usage-close:hover, .usage-close:focus-visible {
-      color: var(--fg);
-      border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-    }
     .usage-cards {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(14.5rem, 1fr));
@@ -4894,13 +4872,6 @@
     }
     .skel-stat .skel-n { height: 0.85rem; width: 2.2rem; }
     .skel-stat .skel-l { height: 0.7rem; width: 2rem; }
-    .skel-hosts {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 8px;
-    }
-    .skel-host { height: 1.45rem; width: 4.5rem; border-radius: var(--r-sm); }
     .skel-usage-toggle { height: 1.45rem; width: 4.8rem; border-radius: var(--r-sm); }
     .skel-list {
       display: flex;
@@ -8017,12 +7988,6 @@
     function remainingPercentForWindow(win) {
       const used = Math.max(0, Math.min(100, Math.round(Number(win?.usedPercent) || 0)));
       return 100 - used;
-    }
-    function formatWindowPillSummary(win) {
-      const remain = remainingPercentForWindow(win);
-      const label = escapeHtml(win?.shortLabel || win?.label || '');
-      const cd = remain <= 0 ? formatResetCountdown(win?.resetsAt) : '';
-      return `${label} 剩 ${remain}%${cd ? ` (${escapeHtml(cd)})` : ''}`;
     }
     function compactItemsForAccount(acc) {
       const windows = Array.isArray(acc?.windows) ? acc.windows : [];

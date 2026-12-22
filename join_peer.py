@@ -39,29 +39,6 @@ def peers_path() -> Path:
     return Path(os.environ.get('PEERS_PATH') or Path.home() / '.config/tmux-attn/peers.json')
 
 
-def upsert_local(name: str, url: str) -> str:
-    path = peers_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data: dict = {'peers': []}
-    if path.is_file():
-        try:
-            data = json.loads(path.read_text() or '{}')
-        except json.JSONDecodeError as exc:
-            die(f'Invalid JSON in {path}: {exc}')
-    peers = list(data.get('peers') or [])
-    action = 'added'
-    for row in peers:
-        if isinstance(row, dict) and row.get('name') == name:
-            row['url'] = url
-            action = 'updated'
-            break
-    else:
-        peers.append({'name': name, 'url': url})
-    data['peers'] = peers
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
-    return action
-
-
 WEB_SERVICE = '~/.local/share/tmux-attn/install_web_service.sh'
 
 
