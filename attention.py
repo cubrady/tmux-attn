@@ -1390,6 +1390,9 @@ def _format_tool_call_action(name, raw_args):
     return clean(tool, 80)
 
 
+_ACTIVITY_PHASES = {'thinking', 'tool'}
+
+
 def _normalize_activity(raw):
     if not isinstance(raw, dict):
         return None
@@ -1399,13 +1402,18 @@ def _normalize_activity(raw):
     raw_tools = raw.get('tools', 0)
     tools = raw_tools if isinstance(raw_tools, int) and not isinstance(raw_tools, bool) and raw_tools >= 0 else 0
     tools = min(tools, 9999)
+    raw_phase = clean(raw.get('phase') or '', 24).strip().lower()
+    phase = raw_phase if raw_phase in _ACTIVITY_PHASES else ''
     if not (title or summary or action or tools > 0):
         return None
-    return {'title': title, 'summary': summary, 'action': action, 'tools': tools}
+    result = {'title': title, 'summary': summary, 'action': action, 'tools': tools}
+    if phase:
+        result['phase'] = phase
+    return result
 
 
 def _parse_activity_lines(lines, kind):
-    title, summary, action, tools = '', '', '', 0
+    title, summary, action, tools, phase = '', '', '', 0, ''
     for line in lines:
         try:
             row = json.loads(line)
@@ -1418,19 +1426,22 @@ def _parse_activity_lines(lines, kind):
             if row_type == 'USER_INPUT':
                 text = clean_agy_user_text(user_content_to_text(row.get('content')))
                 if text and not user_text_is_noise(text):
-                    title, summary, action, tools = '', '', '', 0
+                    title, summary, action, tools, phase = '', '', '', 0, ''
             elif row_type == 'PLANNER_RESPONSE':
                 heading, text = _parse_thinking_summary(row.get('thinking'))
                 if heading:
                     title = heading
                 if text:
                     summary = text
+                if heading or text:
+                    phase = 'thinking'
                 tool_calls = row.get('tool_calls')
                 if isinstance(tool_calls, list):
                     for call in tool_calls:
                         if not isinstance(call, dict):
                             continue
                         tools += 1
+                        phase = 'tool'
                         label = _format_tool_call_action(
                             call.get('name'),
                             call.get('args') if 'args' in call else call.get('arguments'),
@@ -1443,7 +1454,7 @@ def _parse_activity_lines(lines, kind):
                 message = row.get('message') or {}
                 text = user_content_to_text(message.get('content') if isinstance(message, dict) else message)
                 if text and not user_text_is_noise(text):
-                    title, summary, action, tools = '', '', '', 0
+                    title, summary, action, tools, phase = '', '', '', 0, ''
             elif row_type == 'assistant':
                 message = row.get('message') if isinstance(row.get('message'), dict) else {}
                 content = message.get('content')
@@ -1458,8 +1469,11 @@ def _parse_activity_lines(lines, kind):
                                 title = heading
                             if text:
                                 summary = text
+                            if heading or text or part.get('thinking'):
+                                phase = 'thinking'
                         elif ptype == 'tool_use':
                             tools += 1
+                            phase = 'tool'
                             label = _format_tool_call_action(part.get('name'), part.get('input'))
                             if label:
                                 action = label
@@ -1469,13 +1483,13 @@ def _parse_activity_lines(lines, kind):
             if row_type == 'event_msg' and payload.get('type') == 'user_message':
                 text = str(payload.get('message') or '').strip()
                 if text and not user_text_is_noise(text):
-                    title, summary, action, tools = '', '', '', 0
+                    title, summary, action, tools, phase = '', '', '', 0, ''
             elif row_type == 'response_item':
                 ptype = payload.get('type')
                 if ptype == 'message' and payload.get('role') == 'user':
                     text = user_content_to_text(payload.get('content')).strip()
                     if text and not user_text_is_noise(text):
-                        title, summary, action, tools = '', '', '', 0
+                        title, summary, action, tools, phase = '', '', '', 0, ''
                 elif ptype == 'reasoning':
                     items = payload.get('summary')
                     if isinstance(items, list):
@@ -1486,8 +1500,10 @@ def _parse_activity_lines(lines, kind):
                                     title = heading
                                 if text:
                                     summary = text
+                                phase = 'thinking'
                 elif ptype in ('function_call', 'custom_tool_call'):
                     tools += 1
+                    phase = 'tool'
                     label = _format_tool_call_action(payload.get('name'), payload.get('arguments') or payload.get('input'))
                     if label:
                         action = label
@@ -1499,7 +1515,7 @@ def _parse_activity_lines(lines, kind):
             if role == 'user':
                 text = user_content_to_text(message.get('content')).strip()
                 if text and not user_text_is_noise(text):
-                    title, summary, action, tools = '', '', '', 0
+                    title, summary, action, tools, phase = '', '', '', 0, ''
             elif role == 'assistant':
                 content = message.get('content')
                 if isinstance(content, list):
@@ -1513,12 +1529,15 @@ def _parse_activity_lines(lines, kind):
                                 title = heading
                             if text:
                                 summary = text
+                            if heading or text or part.get('thinking'):
+                                phase = 'thinking'
                         elif ptype in ('toolCall', 'tool_use'):
                             tools += 1
+                            phase = 'tool'
                             label = _format_tool_call_action(part.get('name'), part.get('arguments') or part.get('input'))
                             if label:
                                 action = label
-    return _normalize_activity({'title': title, 'summary': summary, 'action': action, 'tools': tools})
+    return _normalize_activity({'title': title, 'summary': summary, 'action': action, 'tools': tools, 'phase': phase})
 
 
 def transcript_activity(path, agent=''):
@@ -4476,6 +4495,17 @@ def grok_tui_command(command):
     return command == 'grok' or bool(re.fullmatch(r'agent-host(?:-[\d.]+)?', command or ''))
 
 
+def _local_hostname_titles():
+    try:
+        host = socket_mod.gethostname().strip().lower()
+    except OSError:
+        return set()
+    if not host:
+        return set()
+    short = host.split('.', 1)[0]
+    return {host, short} if short else {host}
+
+
 def pane_session_title(raw, path='', command='', hint=''):
     hinted = clean(hint).strip()
     if hinted and hinted.lower() not in GENERIC_PANE_TITLES and not cli_launch_title(hinted):
@@ -4492,7 +4522,8 @@ def pane_session_title(raw, path='', command='', hint=''):
                 title = title[:-len(project) - len(sep)].strip()
                 break
     lowered = title.lower()
-    if (not title or lowered in GENERIC_PANE_TITLES or cli_launch_title(title)
+    if (not title or lowered in GENERIC_PANE_TITLES or lowered in _local_hostname_titles()
+            or cli_launch_title(title)
             or lowered in {project.lower(), clean(command).lower()}
             or re.fullmatch(r'[\w.-]+@[\w.-]+', title)):
         return ''
@@ -4829,6 +4860,58 @@ def agent_emoji(row):
     return BACKGROUND_WAIT_EMOJI if category == 'running' and background_wait(row) else STATUS_EMOJI[category]
 
 
+STATUS_PHASES = {
+    'approval', 'decision', 'exhausted',
+    'cooldown', 'stalled', 'background', 'tool', 'thinking', 'working',
+    'error', 'question', 'done', 'idle',
+}
+
+
+def agent_status_phase(row, activity=None):
+    """Fine-grained sub-state for UI motion/tone without changing top-level buckets."""
+    category = attention_category(row)
+    reason = str(row.get('reason') or '')
+    low = reason.lower()
+    retry = row.get('retry') if isinstance(row.get('retry'), dict) else None
+    rphase = str(retry.get('phase') or '') if retry else ''
+    if category == 'wait':
+        if rphase in ('exhausted', 'blocked'):
+            return 'exhausted'
+        if 'approval' in low or '批准' in reason:
+            return 'approval'
+        return 'decision'
+    if category == 'running':
+        if rphase in ('quota_wait', 'scheduled', 'native_retry'):
+            return 'cooldown'
+        if background_wait(row):
+            if 'error' in low or 'stalled' in low or '錯誤' in reason or '卡住' in reason:
+                return 'stalled'
+            return 'background'
+        act = activity if isinstance(activity, dict) else (
+            row.get('activity') if isinstance(row.get('activity'), dict) else None
+        )
+        act_phase = str(act.get('phase') or '').lower() if act else ''
+        if act_phase in ('thinking', 'tool'):
+            return act_phase
+        return 'working'
+    if category == 'review':
+        if agent_severity(row) in ('error', 'interrupt') or '錯誤' in reason or '中斷' in reason:
+            return 'error'
+        if 'question' in low or '問號' in reason:
+            return 'question'
+        return 'done'
+    return 'idle'
+
+
+def sanitized_status_phase(agent):
+    if not isinstance(agent, dict) or not agent.get('tracked'):
+        return ''
+    raw = clean(agent.get('phase') or '', 24).strip().lower()
+    if raw in STATUS_PHASES:
+        return raw
+    return agent_status_phase(agent)
+
+
 def agent_severity(row):
     reason = row.get('reason') or ''
     if 'error' in reason.lower():
@@ -5114,6 +5197,10 @@ def tag_host(payload, host):
         item.pop('activity', None)
         if safe_activity is not None:
             item['activity'] = safe_activity
+        if item.get('tracked', True) and item.get('state') != 'SHELL':
+            item['phase'] = sanitized_status_phase(item)
+        else:
+            item.pop('phase', None)
         safe_session_key = sanitize_session_key(item.get('session_key'))
         item.pop('session_key', None)
         if safe_session_key:
@@ -8350,6 +8437,7 @@ def agents_payload(con, sock=None, live=None, now=None):
             'emoji': agent_emoji(row),
             'background_wait': background_wait(row),
             'severity': agent_severity(row),
+            'phase': agent_status_phase(row, activity),
             'source': (row['source'] if 'source' in row.keys() else 'hook') or 'hook',
             'reason': display_reason(row, reviewed),
             'preview': preview,

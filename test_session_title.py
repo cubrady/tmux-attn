@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('attention', Path(__file__).with_name('attention.py'))
 a = importlib.util.module_from_spec(spec)
@@ -29,6 +30,12 @@ class PaneTitleTest(unittest.TestCase):
                     'Pi-Bolt - example-project', 'π - example-project', 'pi-bin', 'Pi-Bolt'):
             with self.subTest(raw=raw):
                 self.assertEqual(self.title(raw, command='2.1.303'), '')
+
+    def test_local_hostname_default_pane_title_is_ignored(self):
+        with patch.object(a.socket_mod, 'gethostname', return_value='Brian-MBP.local'):
+            self.assertEqual(self.title('Brian-MBP.local', command='agy'), '')
+            self.assertEqual(self.title('Brian-MBP', command='agy'), '')
+            self.assertEqual(self.title('Other-Host.local', command='agy'), 'Other-Host.local')
 
     def test_pi_bolt_custom_session_title_strips_prefix_and_project_suffix(self):
         self.assertEqual(

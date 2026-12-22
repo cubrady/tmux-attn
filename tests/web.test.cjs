@@ -8510,3 +8510,80 @@ test('single-select tag filter scopes cards, combines with project filter, persi
   assert.equal(reloaded.elements.get('tag-filters').hidden, true);
   assert.equal(store['tmux-attn:tag-filter'], undefined);
 });
+
+test('sheet result header renders copy icon next to 全文 and copies full text without opening reader', async () => {
+  const copied = [];
+  const fullReply = '# PR #78 Review\n\nFull markdown report body.';
+  const t = readerSetup({
+    clipboard: { writeText: async text => { copied.push(text); } },
+    message: async () => jsonReply({ ok: true, text: fullReply, chars: fullReply.length }),
+  });
+  await openSheetWithPreview(t);
+  const previewHtml = t.el('sheet-preview').innerHTML;
+  assert.match(previewHtml, /<div class="preview-actions"><button type="button" class="result-copy" data-result-copy[^>]*aria-label="複製結果"/);
+  assert.match(previewHtml, /data-result-copy[\s\S]*?<button type="button" class="open-full">全文<\/button><\/div>/);
+
+  let prevented = false;
+  let stopped = false;
+  const fakeButton = {
+    classList: {
+      classes: new Set(),
+      add(c) { this.classes.add(c); },
+      remove(c) { this.classes.delete(c); },
+    },
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+    innerHTML: '',
+  };
+  t.el('sheet-preview').listeners.click({
+    target: { closest: sel => (sel === '[data-result-copy]' ? fakeButton : null) },
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+  await t.settle();
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.deepEqual(copied, [fullReply]);
+  assert.equal(fakeButton.classList.classes.has('is-copied'), true);
+  assert.equal(fakeButton.attrs['aria-label'], '已複製結果');
+  assert.equal(t.el('reader-root').hidden, true);
+});
+
+test('dynamic state phases, arrival transition highlight, and cooldown progress render cleanly', () => {
+  const ui = dashboard();
+  const futureSec = Math.floor(Date.now() / 1000) + 90;
+  const runningThinking = {
+    host: 'Brian-MBP', pane: '%1', pid: '101', agent: 'claude', tracked: true,
+    state: 'RUNNING', category: 'running', phase: 'thinking', project: 'qiu',
+    reason: '正在工作', activity: { title: 'Planning', summary: 'Checking diff', action: '', tools: 3, phase: 'thinking' },
+  };
+  const runningBg = {
+    host: 'Brian-MBP', pane: '%2', pid: '102', agent: 'claude', tracked: true,
+    state: 'RUNNING', category: 'running', phase: 'background', background_wait: true, project: 'wallet',
+    reason: '等待背景工作（waiting on 1 shell）· 可先看進度',
+  };
+  const runningCooldown = {
+    host: 'Brian-MBP', pane: '%3', pid: '103', agent: 'agy', tracked: true,
+    state: 'RUNNING', category: 'running', phase: 'cooldown', project: 'minday',
+    reason: '正在工作',
+    retry: { enabled: true, phase: 'scheduled', attempts: 1, max_attempts: 5, next_at: futureSec, reason: '等待續跑', revision: 2 },
+  };
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [runningThinking, runningBg, runningCooldown] });
+  const list1 = ui.elements.get('list').innerHTML;
+  assert.match(list1, /data-key="Brian-MBP\|%1\|101" data-phase="thinking"/);
+  assert.match(list1, /思考中/);
+  assert.match(list1, /data-key="Brian-MBP\|%2\|102" data-phase="background"/);
+  assert.match(list1, /data-key="Brian-MBP\|%3\|103" data-phase="cooldown"/);
+  assert.match(list1, /data-retry-progress="Brian-MBP\|%3\|103"/);
+  assert.doesNotMatch(list1, /data-arrived="1"/);
+
+  // Transition %1 from running -> review triggers one-shot arrival attribute.
+  const finishedReview = {
+    ...runningThinking,
+    state: 'IDLE', category: 'review', phase: 'done', needs_review: true, unread: true,
+    revision: 5, acknowledged: 1, reason: '已完成，尚未查看', activity: undefined,
+  };
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [finishedReview, runningBg, runningCooldown] });
+  const list2 = ui.elements.get('list').innerHTML;
+  assert.match(list2, /data-key="Brian-MBP\|%1\|101" data-phase="done" data-arrived="1"/);
+});

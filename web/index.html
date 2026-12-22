@@ -41,6 +41,8 @@
       --wait: #c2410c;
       --review: #0369a1;
       --running: #15803d;
+      --bg-wait: #0f766e;
+      --cooldown: #c2410c;
       --idle: #63636b;
       --danger: #b91c1c;
       --danger-bg: #fef2f2;
@@ -85,6 +87,8 @@
         --wait: #fb923c;
         --review: #38bdf8;
         --running: #4ade80;
+        --bg-wait: #2dd4bf;
+        --cooldown: #fb923c;
         --idle: #a1a1aa;
         --danger: #f87171;
         --danger-bg: #450a0a;
@@ -1408,7 +1412,47 @@
       vertical-align: 0.12em;
       background: var(--state-color, var(--idle));
     }
-    .sheet-title[data-state="background"]::before { opacity: 0.55; }
+    .sheet-title[data-state="background"] { --state-color: var(--bg-wait); }
+    .sheet-title[data-state="background"]::before { opacity: 0.85; animation: state-bg-breathe 3.6s ease-in-out infinite; }
+    .sheet-title[data-state="running"]::before { animation: state-run-pulse 2.2s ease-in-out infinite; }
+    .sheet-title[data-state="wait"]::before { animation: state-wait-pulse 2.4s ease-in-out infinite; }
+    .stat[data-group="running"]:not(:disabled) .stat-dot,
+    .section[data-group="running"] .state-dot { animation: state-run-pulse 2.2s ease-in-out infinite; }
+    .stat[data-group="wait"]:not(:disabled) .stat-dot,
+    .section[data-group="wait"] .state-dot { animation: state-wait-pulse 2.4s ease-in-out infinite; }
+    @keyframes state-run-pulse {
+      0%, 100% { opacity: 0.72; transform: scale(0.92); }
+      50% { opacity: 1; transform: scale(1.18); }
+    }
+    @keyframes state-wait-pulse {
+      0%, 100% { opacity: 0.7; transform: scale(0.94); }
+      50% { opacity: 1; transform: scale(1.24); }
+    }
+    @keyframes state-bg-breathe {
+      0%, 100% { opacity: 0.5; transform: scale(0.95); }
+      50% { opacity: 0.98; transform: scale(1.04); }
+    }
+    @keyframes task-seg-pulse {
+      0%, 100% { opacity: 0.5; }
+      50% { opacity: 1; }
+    }
+    @keyframes card-arrive {
+      0% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--state-color, var(--accent)) 58%, transparent), var(--shadow-lift); }
+      100% { box-shadow: 0 0 0 0 transparent, var(--shadow-rest); }
+    }
+    body.page-hidden * { animation-play-state: paused !important; }
+    @media (prefers-reduced-motion: reduce) {
+      .sheet-title[data-state]::before,
+      .stat .stat-dot,
+      .section .state-dot,
+      .card[data-arrived="1"],
+      .card .card-status::before,
+      .card .status-mark,
+      .activity-dot,
+      .task-seg.in_progress,
+      .task-glyph.in_progress,
+      .sent-tag::before { animation: none !important; }
+    }
     .sr-only {
       position: absolute;
       width: 1px;
@@ -2128,7 +2172,11 @@
     .card.wait { --state-color: var(--wait); }
     .card.review { --state-color: var(--review); }
     .card.running { --state-color: var(--running); }
+    .card.running[data-phase="background"] { --state-color: var(--bg-wait); }
+    .card.running[data-phase="cooldown"] { --state-color: var(--cooldown); }
+    .card.running[data-phase="stalled"] { --state-color: var(--wait); }
     .card.error { --state-color: var(--danger); }
+    .card[data-arrived="1"] { animation: card-arrive 1.6s var(--ease) 1 both; }
     /* Baseline alignment lines the dot, the hourglass and the send tag up with the first line of text. */
     .card-status {
       display: flex;
@@ -2148,8 +2196,34 @@
       border-radius: 50%;
       background: var(--state-color, var(--idle));
     }
-    .card-status > .status-mark { align-self: flex-start; margin-top: calc(0.725em - 7px); }
+    .card.running:not([data-phase="background"]):not([data-phase="cooldown"]):not([data-phase="stalled"]) .card-status:has(.reason):not(:has(.status-mark, .sent-tag))::before {
+      animation: state-run-pulse 2.0s ease-in-out infinite;
+    }
+    .card.running[data-phase="thinking"] .card-status:has(.reason):not(:has(.status-mark, .sent-tag))::before {
+      animation: state-run-pulse 2.8s ease-in-out infinite;
+    }
+    .card.wait .card-status:has(.reason):not(:has(.status-mark, .sent-tag))::before {
+      animation: state-wait-pulse 2.4s ease-in-out infinite;
+    }
+    .card-status > .status-mark { align-self: flex-start; margin-top: calc(0.725em - 7px); color: var(--state-color, var(--muted)); }
+    .card.running[data-phase="background"] .card-status > .status-mark { animation: state-bg-breathe 3.6s ease-in-out infinite; }
+    .card.running[data-phase="stalled"] .card-status > .status-mark { color: var(--wait); animation: state-wait-pulse 2.2s ease-in-out infinite; }
     .card-status > .status-text { color: var(--muted); font-size: 0.8125rem; }
+    .retry-progress {
+      margin-top: 7px;
+      height: 3px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: color-mix(in srgb, var(--cooldown) 18%, var(--line));
+    }
+    .retry-progress-fill {
+      width: 100%;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--cooldown);
+      transform-origin: left center;
+      transition: transform 950ms linear;
+    }
     .quick-replies {
       display: flex;
       flex-wrap: wrap;
@@ -2200,7 +2274,7 @@
       flex-shrink: 0;
     }
     .task-glyph.completed { color: var(--running); }
-    .task-glyph.in_progress { color: var(--accent); }
+    .task-glyph.in_progress { color: var(--accent); animation: task-seg-pulse 1.9s ease-in-out infinite; }
     .task-glyph.pending { color: var(--muted); }
     .task-id {
       font-family: var(--mono);
@@ -2242,7 +2316,7 @@
       background: var(--line);
     }
     .task-seg.completed { background: var(--running); }
-    .task-seg.in_progress { background: var(--accent); }
+    .task-seg.in_progress { background: var(--accent); animation: task-seg-pulse 1.9s ease-in-out infinite; }
     .task-count {
       font-family: var(--mono);
       font-size: 0.68rem;
@@ -2392,6 +2466,17 @@
       background: var(--running);
       box-shadow: 0 0 0 3px color-mix(in srgb, var(--running) 16%, transparent);
       flex-shrink: 0;
+      animation: state-run-pulse 2.0s ease-in-out infinite;
+    }
+    .card-activity.phase-thinking .activity-dot,
+    .sheet-activity.phase-thinking .activity-dot {
+      animation-duration: 2.8s;
+    }
+    .card.running[data-phase="background"] .activity-label { color: var(--bg-wait); }
+    .card.running[data-phase="background"] .activity-dot {
+      background: var(--bg-wait);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--bg-wait) 18%, transparent);
+      animation: state-bg-breathe 3.6s ease-in-out infinite;
     }
     .activity-tools {
       font-size: 0.75rem;
@@ -3244,6 +3329,46 @@
       color: var(--muted);
     }
     .sheet-preview .preview-line.agent .text { grid-area: text; color: var(--fg); line-height: 1.55; }
+    .sheet-preview .preview-line.agent .preview-actions {
+      grid-area: open;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      justify-self: end;
+    }
+    .sheet-preview .preview-line.agent .result-copy {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 26px;
+      padding: 0;
+      border: 1px solid color-mix(in srgb, var(--line) 90%, transparent);
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--bg) 45%, transparent);
+      color: var(--muted);
+      cursor: pointer;
+      transition: color 140ms var(--ease), border-color 140ms var(--ease), background 140ms var(--ease), transform 110ms var(--ease);
+    }
+    .sheet-preview .preview-line.agent .result-copy svg {
+      width: 14px;
+      height: 14px;
+      flex: 0 0 auto;
+    }
+    @media (hover: hover) {
+      .sheet-preview .preview-line.agent .result-copy:hover {
+        color: var(--fg);
+        border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+      }
+    }
+    .sheet-preview .preview-line.agent .result-copy:active { transform: scale(0.94); }
+    .sheet-preview .preview-line.agent .result-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .sheet-preview .preview-line.agent .result-copy.is-copied {
+      color: var(--running);
+      border-color: color-mix(in srgb, var(--running) 45%, var(--line));
+      background: color-mix(in srgb, var(--running) 14%, transparent);
+    }
     .sheet-preview .preview-line.agent .open-full {
       grid-area: open;
       padding: 4px 10px;
@@ -3251,6 +3376,7 @@
       background: color-mix(in srgb, var(--accent) 12%, transparent);
       font-weight: 600;
     }
+    .sheet-preview .preview-line.agent .preview-actions .open-full { grid-area: auto; }
     .sheet-preview .preview-line .open-full { grid-column: auto; justify-self: end; }
     .earlier-toggle {
       display: flex;
@@ -4200,8 +4326,9 @@
       font-weight: 600;
       color: var(--running);
     }
-    .sent-tag::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .sent-tag::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; animation: state-run-pulse 1.6s ease-in-out infinite; }
     .sent-tag.stalled { background: color-mix(in srgb, var(--wait) 14%, var(--card)); color: var(--wait); }
+    .sent-tag.stalled::before { animation: state-wait-pulse 2.0s ease-in-out infinite; }
     .kill-note { margin-top: 6px; font-size: 0.75rem; color: var(--danger); }
     .sheet-root.kb-open .sheet { max-height: 100%; border-radius: 12px 12px 0 0; padding-bottom: 8px; }
     .sheet-root.kb-open .sheet-handle,
@@ -8462,6 +8589,9 @@
       if (!users.length && !agentLine) return '';
       const target = (role, index) => actionable ? ` data-role="${role}" data-index="${index}"` : '';
       const openFull = actionable ? '<button type="button" class="open-full">全文</button>' : '';
+      const agentActions = actionable
+        ? `<div class="preview-actions"><button type="button" class="result-copy" data-result-copy aria-label="複製結果" title="複製結果">${CODE_COPY_SVG}</button>${openFull}</div>`
+        : '';
       const sentFiles = Array.isArray(preview?.attachments) ? preview.attachments : [];
       const agent = fileContext?.agent;
       const lines = users.map((text, i) => previewLineHtml('user', text, target('user', i), openFull, null,
@@ -8471,7 +8601,7 @@
         ? `<button type="button" class="earlier-toggle" data-earlier aria-expanded="${sheetEarlierOpen}">較早的 ${lines.length} 則訊息</button>` +
           `<div class="earlier"${sheetEarlierOpen ? '' : ' hidden'}>${lines.join('')}</div>` : '';
       return `<div class="preview">${earlier}${latest}${
-        agentLine ? previewLineHtml('agent', agentLine, target('agent', 0), openFull, fileContext) : ''}</div>`;
+        agentLine ? previewLineHtml('agent', agentLine, target('agent', 0), agentActions, fileContext) : ''}</div>`;
     }
     function outputFileReference(destination, literal = false) {
       // The browser owns the fragment; only the path goes to the source host.
@@ -8807,8 +8937,15 @@
       const summary = typeof raw.summary === 'string' ? raw.summary.trim() : '';
       const action = typeof raw.action === 'string' ? raw.action.trim() : '';
       const tools = Number.isInteger(raw.tools) && raw.tools > 0 ? raw.tools : 0;
+      const rawPhase = typeof raw.phase === 'string' ? raw.phase.trim().toLowerCase() : '';
+      const phase = (rawPhase === 'thinking' || rawPhase === 'tool') ? rawPhase : '';
       if (!title && !summary && !action && !tools) return null;
-      return { title, summary, action, tools };
+      return { title, summary, action, tools, phase };
+    }
+    function activityPhaseLabel(act, isSheet = false) {
+      if (act?.phase === 'thinking') return '思考中';
+      if (act?.phase === 'tool') return '執行工具';
+      return isSheet ? '目前進度' : '進行中';
     }
     function cardActivityHtml(a) {
       if (a?.state !== 'RUNNING' || a?.preview?.agent) return '';
@@ -8819,9 +8956,10 @@
       const summaryHtml = mainText ? `<div class="card-activity-summary">${escapeHtml(mainText)}</div>` : '';
       const actionHtml = act.action ? `<div class="activity-action" title="${escapeHtml(act.action)}">↳ ${escapeHtml(act.action)}</div>` : '';
       if (!summaryHtml && !actionHtml && !toolsChip) return '';
-      return `<div class="card-activity" aria-label="目前進度">` +
+      const phaseClass = act.phase ? ` phase-${act.phase}` : '';
+      return `<div class="card-activity${phaseClass}" aria-label="目前進度">` +
         `<div class="card-activity-head">` +
-          `<span class="activity-label"><span class="activity-dot" aria-hidden="true"></span>進行中</span>` +
+          `<span class="activity-label"><span class="activity-dot" aria-hidden="true"></span>${activityPhaseLabel(act, false)}</span>` +
           toolsChip +
         `</div>` +
         summaryHtml +
@@ -8837,7 +8975,7 @@
       const summaryHtml = act.summary ? `<div class="sheet-activity-summary">${escapeHtml(act.summary)}</div>` : '';
       const actionHtml = act.action ? `<div class="activity-action">↳ ${escapeHtml(act.action)}</div>` : '';
       return `<div class="sheet-activity-bar">` +
-          `<span class="activity-label"><span class="activity-dot" aria-hidden="true"></span>目前進度</span>` +
+          `<span class="activity-label"><span class="activity-dot" aria-hidden="true"></span>${activityPhaseLabel(act, true)}</span>` +
           toolsChip +
         `</div>` +
         titleHtml +
@@ -8847,8 +8985,11 @@
     function renderSheetActivity(agent) {
       const box = document.getElementById('sheet-activity');
       if (!box) return;
+      const act = agent?.state === 'RUNNING' ? normalizeActivity(agent.activity) : null;
       const html = sheetActivityHtml(agent);
       box.hidden = !html;
+      box.classList.toggle('phase-thinking', Boolean(act && act.phase === 'thinking'));
+      box.classList.toggle('phase-tool', Boolean(act && act.phase === 'tool'));
       box.innerHTML = html;
     }
     function markClippedPreviews() {
@@ -9225,6 +9366,19 @@
         refreshAfterAction(key);
       }
     }
+    const retryCountdownSpans = new Map();
+    function retryCountdownRatio(key, retry, now = Date.now()) {
+      if (!retry || (retry.phase !== 'scheduled' && retry.phase !== 'quota_wait')) return null;
+      if (!Number.isFinite(retry.next_at) || retry.next_at <= 0) return null;
+      const targetMs = retry.next_at * 1000;
+      const remaining = Math.max(0, targetMs - now);
+      let span = retryCountdownSpans.get(key);
+      if (!span || span.targetMs !== targetMs) {
+        span = { targetMs, totalMs: Math.max(remaining, 1000) };
+        retryCountdownSpans.set(key, span);
+      }
+      return Math.max(0, Math.min(1, remaining / span.totalMs));
+    }
     function paintRetryStatuses() {
       const cards = document.querySelectorAll('[data-retry-key]');
       if (!cards.length && !sheetOpen) return;
@@ -9245,12 +9399,40 @@
         setText(el, retryStatusText(agent, retry, now));
         overdue(key, agent, retry);
       }
+      for (const bar of document.querySelectorAll('[data-retry-progress]')) {
+        const key = bar.dataset.retryProgress;
+        const agent = byKey.get(key);
+        const retry = agent && agentRetry(agent);
+        const ratio = retryCountdownRatio(key, retry, now);
+        const fill = bar.firstElementChild;
+        if (fill && ratio !== null) fill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+      }
       if (sheetOpen) {
         const agent = byKey.get(selectedKey);
         renderSheetRetry(agent);
         const retry = agent && agentRetry(agent);
         if (retry) overdue(selectedKey, agent, retry);
       }
+    }
+    const prevCardCategories = new Map();
+    const cardArrivedAt = new Map();
+    let hasRenderedAgents = false;
+    const CARD_ARRIVE_MS = 1800;
+    function agentPhase(a, cat) {
+      if (typeof a?.phase === 'string' && /^[a-z]+$/.test(a.phase)) return a.phase;
+      const retry = agentRetry(a);
+      if (cat === 'running') {
+        if (retry && (retry.phase === 'quota_wait' || retry.phase === 'scheduled' || retry.phase === 'native_retry')) return 'cooldown';
+        if (a?.background_wait) {
+          const r = String(a?.reason || '').toLowerCase();
+          return (r.includes('error') || r.includes('stalled') || r.includes('錯誤') || r.includes('卡住')) ? 'stalled' : 'background';
+        }
+        const actPhase = a?.activity?.phase;
+        return (actPhase === 'thinking' || actPhase === 'tool') ? actPhase : 'working';
+      }
+      if (cat === 'wait') return String(a?.reason || '').toLowerCase().includes('approval') ? 'approval' : 'decision';
+      if (cat === 'review') return a?.severity === 'error' ? 'error' : 'done';
+      return 'idle';
     }
     function attentionDisplay(a) {
       const cat = category(a);
@@ -9311,6 +9493,7 @@
     }
     function cardHtml(a, opts = {}) {
       const { cat, reason } = attentionDisplay(a);
+      const phase = cat === 'shell' ? '' : agentPhase(a, cat);
       const retry = agentRetry(a);
       const retryText = retry ? retryStatusText(a, retry) : '';
       const errorClass = (a.severity === 'error' || retry?.phase === 'quota_wait') ? ' error' : '';
@@ -9318,6 +9501,14 @@
       const reviewClass = cat === 'review' ? ' unread' : '';
       const selected = agentKey(a) === selectedKey ? ' selected' : '';
       const key = agentKey(a);
+      const arrivedExp = cardArrivedAt.get(key) || 0;
+      const arrivedAttr = arrivedExp > Date.now() ? ' data-arrived="1"' : '';
+      if (arrivedExp && arrivedExp <= Date.now()) cardArrivedAt.delete(key);
+      const phaseAttr = phase ? ` data-phase="${escapeHtml(phase)}"` : '';
+      const retryRatio = retryCountdownRatio(key, retry);
+      const retryProgressHtml = retryRatio !== null
+        ? `<div class="retry-progress" data-retry-progress="${escapeHtml(key)}" aria-hidden="true"><div class="retry-progress-fill" style="transform:scaleX(${retryRatio.toFixed(4)})"></div></div>`
+        : '';
       const tint = projectCardTints.get(cardProjectKey(a));
       const tintStyle = tint ? ` style="--project-tint: ${tint}"` : '';
       if (cat === 'running') sentAt.delete(key); // it started: the tag has done its job and must not return later
@@ -9354,7 +9545,7 @@
       const actions = (a.later || canMoveLater(a) ? laterButtonHtml(a) : '') + (canKill(a) ? killButtonHtml(key, identity) : '');
       const context = !cTitle && label && label !== name ? `<div class="session-context">${escapeHtml(label)}</div>` : '';
       const tagsHtml = cardTagsHtml(a);
-      return `<article class="card ${cat}${reviewClass}${newestClass}${errorClass}${selected}${killClass}${laterClass}${shellExpandable}" data-key="${escapeHtml(key)}"${tintStyle}>
+      return `<article class="card ${cat}${reviewClass}${newestClass}${errorClass}${selected}${killClass}${laterClass}${shellExpandable}" data-key="${escapeHtml(key)}"${phaseAttr}${arrivedAttr}${tintStyle}>
         ${a.tracked ? `<button type="button" class="card-open" aria-label="${escapeHtml(openLabel)}"></button>` : ''}
         <div class="row1">
           <div class="title">
@@ -9366,6 +9557,7 @@
           </div>
         </div>
         ${statusHtml}
+        ${retryProgressHtml}
         ${killNote}
         ${wantsContinueQuickReply(retry) ? `<div class="quick-replies">${continueQuickReplyHtml(a, retry)}</div>` : ''}
         ${cardTasksHtml(a.tasks)}
@@ -12701,6 +12893,24 @@
         latestKnownTags = mergeKnownTagLists([data.known_tags, latestKnownTags]);
       }
       const liveKeys = new Set(mergedAgents.map(agentKey));
+      const wallNow = Date.now();
+      for (const a of mergedAgents) {
+        const key = agentKey(a);
+        const nextCat = category(a);
+        const prevCat = prevCardCategories.get(key);
+        if (hasRenderedAgents && prevCat === 'running' && (nextCat === 'review' || nextCat === 'wait')) {
+          cardArrivedAt.set(key, wallNow + CARD_ARRIVE_MS);
+        }
+        prevCardCategories.set(key, nextCat);
+      }
+      for (const key of [...prevCardCategories.keys()]) {
+        if (!liveKeys.has(key)) {
+          prevCardCategories.delete(key);
+          cardArrivedAt.delete(key);
+          retryCountdownSpans.delete(key);
+        }
+      }
+      if (mergedAgents.length) hasRenderedAgents = true;
       for (const key of retryReplies.keys()) {
         if (!liveKeys.has(key)) retryReplies.delete(key);
       }
@@ -13555,7 +13765,58 @@
       const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
       if (agent) renderSheetTasks(agent);
     });
+    const resultCopyTimers = new WeakMap();
+    async function copySheetResult(button) {
+      const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
+      let text = String(sheetPreviewData.agent || '');
+      if (agent && text) {
+        const route = { host: agent.host || '', pane: agent.pane, pid: agent.pid, role: 'agent', index: 0 };
+        const sig = Array.from(text).slice(0, READER_SIG_CHARS).join('');
+        const snapshot = readerSnapshot(route, sig);
+        const cached = snapshot && snapshot.key ? readerMessages.get(snapshot.key) : null;
+        if (cached && cached.data && typeof cached.data.text === 'string' && cached.data.text) {
+          text = cached.data.text;
+        } else if (snapshot && snapshot.key) {
+          try {
+            const entry = requestReaderMessage(route, sig, snapshot);
+            const data = entry.data || await entry.promise;
+            if (data && typeof data.text === 'string' && data.text) text = data.text;
+          } catch (_) { /* fall back to visible preview text */ }
+        }
+      }
+      if (!text) return;
+      try {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+          else legacyCopy(text);
+        } catch (_) {
+          legacyCopy(text);
+        }
+        if (resultCopyTimers.has(button)) clearTimeout(resultCopyTimers.get(button));
+        button.classList?.add('is-copied');
+        button.setAttribute('aria-label', '已複製結果');
+        button.setAttribute('title', '已複製結果');
+        button.innerHTML = CODE_COPIED_SVG;
+        resultCopyTimers.set(button, setTimeout(() => {
+          button.classList?.remove('is-copied');
+          button.setAttribute('aria-label', '複製結果');
+          button.setAttribute('title', '複製結果');
+          button.innerHTML = CODE_COPY_SVG;
+          resultCopyTimers.delete(button);
+        }, 1800));
+        showToast('已複製結果', 'info', 1600);
+      } catch (_) {
+        showToast('無法複製', 'warn', 2000);
+      }
+    }
     document.getElementById('sheet-preview').addEventListener('click', (event) => {
+      const resultCopy = event.target.closest('[data-result-copy]');
+      if (resultCopy) {
+        event.preventDefault();
+        event.stopPropagation();
+        copySheetResult(resultCopy);
+        return;
+      }
       const codeCopy = event.target.closest('[data-code-copy]');
       if (codeCopy) {
         event.preventDefault();
@@ -14870,6 +15131,7 @@
     // A backgrounded tab throttles its timers; show fresh data the moment it is visible again.
     const VISIBLE_REFRESH_MIN_MS = 5000;
     document.addEventListener('visibilitychange', () => {
+      document.body.classList.toggle('page-hidden', document.visibilityState === 'hidden');
       if (document.visibilityState === 'visible' && Date.now() - lastSuccessAt > VISIBLE_REFRESH_MIN_MS) refresh();
     });
     setInterval(() => {

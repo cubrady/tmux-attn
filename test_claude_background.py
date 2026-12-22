@@ -159,6 +159,70 @@ class BackgroundShellTests(unittest.TestCase):
         self.path.write_bytes(contents + b'\n' + b'x' * (o.TAIL_BYTES + 100))
         self.assertIsNone(self.state())
 
+    def test_long_single_turn_transcript_recovers_known_turn_from_head(self):
+        # User turn at the start of a >2 MiB session, launch inside the tail.
+        user_row = json.dumps(self.rows[0]).encode()
+        launch_rows = '\n'.join(json.dumps(r) for r in self.rows[1:]).encode()
+        filler = (b'{"type":"assistant","message":{"content":[{"type":"text","text":"'
+                  + b'a' * 1000 + b'"}]}}\n')
+        pad = filler * ((o.TAIL_BYTES // len(filler)) + 20)
+        self.path.write_bytes(user_row + b'\n' + pad + launch_rows + b'\n')
+        self.assertEqual(self.state(), ('RUNNING', 'Background work: waiting on 1 shell', False))
+        # A large file with no user turn anywhere before or inside the tail stays unknown.
+        self.path.write_bytes(pad + launch_rows + b'\n')
+        self.assertIsNone(self.state())
+        # A newer user message after the launch still invalidates the old task.
+        new_user = json.dumps({'type': 'user', 'message': {'content': 'next turn'}}).encode()
+        self.path.write_bytes(user_row + b'\n' + pad + launch_rows + b'\n' + new_user + b'\n')
+        self.assertIsNone(self.state())
+
+    def test_bg_spare_hosted_background_shell_matches_attached_session(self):
+        claude_dir = Path(self.tmp.name) / '.claude'
+        sessions_dir = claude_dir / 'sessions'
+        project_dir = claude_dir / 'projects' / '-proj'
+        sessions_dir.mkdir(parents=True)
+        project_dir.mkdir(parents=True)
+        bg_session = '3de8025d-92fd-463e-89a0-0819d653b04e'
+        bg_path = project_dir / (bg_session + '.jsonl')
+        bg_path.write_text('\n'.join(json.dumps(r) for r in self.rows) + '\n')
+        (sessions_dir / '456.json').write_text(json.dumps({
+            'pid': 456, 'sessionId': SESSION, 'kind': 'interactive', 'parkedJobId': '3de8025d',
+        }))
+        (sessions_dir / '77166.json').write_text(json.dumps({
+            'pid': 77166, 'sessionId': bg_session, 'kind': 'bg', 'jobId': '3de8025d',
+        }))
+        (sessions_dir / '88888.json').write_text(json.dumps({
+            'pid': 88888, 'sessionId': 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'kind': 'bg', 'jobId': 'aaaaaaaa',
+        }))
+        bg_table = {
+            123: (1, 'zsh'),
+            456: (123, 'claude --dangerously-skip-permissions'),
+            77158: (1, 'claude bg-pty-host --bg-pty-host /tmp/spare.pty.sock'),
+            77166: (77158, 'claude bg-spare --bg-spare /tmp/spare.claim.sock'),
+            24389: (77166, self.wrapper('simulate.py')),
+        }
+        self.assertEqual(
+            self.state(table=bg_table, path=bg_path),
+            ('RUNNING', 'Background work: waiting on 1 shell', False),
+        )
+        # Even if panes.transcript_path still points to the host's pre-parked transcript,
+        # parkedJobId resolves the attached bg-spare session transcript cleanly.
+        host_path = project_dir / (SESSION + '.jsonl')
+        host_path.write_text(json.dumps({'type': 'user', 'message': {'content': 'start'}}) + '\n')
+        self.assertEqual(
+            self.state(table=bg_table, path=host_path),
+            ('RUNNING', 'Background work: waiting on 1 shell', False),
+        )
+        # An unrelated bg-spare process must never be attributed to this pane.
+        unrelated_table = {
+            123: (1, 'zsh'),
+            456: (123, 'claude --dangerously-skip-permissions'),
+            88888: (1, 'claude bg-spare --bg-spare /tmp/other.claim.sock'),
+            24389: (88888, self.wrapper('simulate.py')),
+        }
+        self.assertIsNone(self.state(table=unrelated_table, path=bg_path))
+
     def test_unrelated_or_sidechain_messages_do_not_create_jobs(self):
         for row in self.rows[1:]:
             row['isSidechain'] = True

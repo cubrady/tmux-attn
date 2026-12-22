@@ -274,6 +274,55 @@ def _stamp(value):
         return 0
 
 
+def _is_real_user_turn(line):
+    if b'"message"' not in line or not (b'"type":"user"' in line or b'"type": "user"' in line):
+        return False
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(row, dict) or row.get('isSidechain') or row.get('isMeta'):
+        return False
+    if row.get('type') != 'user':
+        return False
+    message = row.get('message')
+    if not isinstance(message, dict):
+        return False
+    content = message.get('content', [])
+    text = _text(content)
+    if '<task-notification>' in text:
+        return False
+    results = [b for b in content if isinstance(b, dict) and b.get('type') == 'tool_result'] if isinstance(content, list) else []
+    return not results and bool(text.strip())
+
+
+def _has_prior_user_turn(path, limit):
+    """Bounded head check confirming a large transcript actually has a user turn before the tail."""
+    budget = min(limit, TAIL_BYTES)
+    if budget <= 0:
+        return False
+    try:
+        with path.open('rb') as stream:
+            remaining = budget
+            buf = b''
+            while remaining > 0:
+                chunk = stream.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                buf += chunk
+                lines = buf.split(b'\n')
+                buf = lines.pop()
+                for line in lines:
+                    if _is_real_user_turn(line):
+                        return True
+            if buf and _is_real_user_turn(buf):
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def read_tasks(path):
     """Bounded, cached task ledger; None means unavailable, not zero tasks."""
     if not path:
@@ -292,10 +341,14 @@ def read_tasks(path):
                          and stat.st_size - value['offset'] <= TAIL_BYTES), None)
         with path.open('rb') as stream:
             if previous:
-                stream.seek(previous['offset'])
+                tail_start = previous['offset']
+                stream.seek(tail_start)
             elif stat.st_size > TAIL_BYTES:
                 stream.seek(stat.st_size - TAIL_BYTES)
                 stream.readline(TAIL_BYTES)
+                tail_start = stream.tell()
+            else:
+                tail_start = 0
             raw = stream.read(TAIL_BYTES)
             # Preserve partial appended records for the next scan.
             complete = raw.rfind(b'\n') + 1
@@ -353,6 +406,12 @@ def read_tasks(path):
             task = result.get('task')
             if isinstance(task, dict) and task.get('status') in ('completed', 'failed', 'killed'):
                 tasks.pop(task.get('task_id') or task.get('id'), None)
+    # In long single-turn sessions (> TAIL_BYTES), the turn's opening user prompt
+    # lies before tail_start; any unretired task launched inside the tail with no
+    # subsequent user turn still belongs to the current turn once a prior user
+    # prompt is confirmed.
+    if not known_turn and tasks and tail_start > 0 and _has_prior_user_turn(path, tail_start):
+        known_turn = True
     answer = {'known_turn': known_turn, 'tasks': list(tasks.values()), 'calls': calls, 'offset': offset}
     for old in list(_cache):
         if old[0] == str(path):
@@ -361,6 +420,50 @@ def read_tasks(path):
     while len(_cache) > 32:
         _cache.popitem(last=False)
     return answer
+
+
+def _claude_sessions_dir(transcript):
+    if transcript:
+        candidate = Path(transcript).parent.parent.parent / 'sessions'
+        if candidate.is_dir():
+            return candidate
+    return user_home() / '.claude' / 'sessions'
+
+
+def _read_claude_session_meta(sessions_dir, pid):
+    try:
+        data = json.loads((sessions_dir / f'{pid}.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get('pid') == pid else None
+
+
+def claude_shell_owners(root, table, transcript):
+    """Return (owner_pids, parked_session_id) for interactive Claude + attached bg-spare worker."""
+    owners = {root}
+    bg_pids = [pid for pid, (_, args) in table.items() if '--bg-spare' in args.split()]
+    if not bg_pids:
+        return owners, ''
+    sessions_dir = _claude_sessions_dir(transcript)
+    if not sessions_dir.is_dir():
+        return owners, ''
+    root_meta = _read_claude_session_meta(sessions_dir, root)
+    parked_job = str(root_meta.get('parkedJobId') or '').strip() if root_meta else ''
+    transcript_session = Path(transcript).stem if transcript else ''
+    if not parked_job and not transcript_session:
+        return owners, ''
+    parked_session = ''
+    for bg_pid in bg_pids:
+        meta = _read_claude_session_meta(sessions_dir, bg_pid)
+        if not meta or meta.get('kind') != 'bg':
+            continue
+        job_match = bool(parked_job and meta.get('jobId') == parked_job)
+        session_match = bool(transcript_session and meta.get('sessionId') == transcript_session)
+        if job_match or session_match:
+            owners.add(bg_pid)
+            if job_match and isinstance(meta.get('sessionId'), str) and not parked_session:
+                parked_session = meta['sessionId']
+    return owners, parked_session
 
 
 def _output_info(task, transcript):
@@ -385,8 +488,9 @@ def parked_shells(screen, root, table, transcript, now):
     count = shell_footer(screen)
     if not count:
         return None
+    owners, parked_session = claude_shell_owners(root, table, transcript)
     commands = Counter(shell_command(args) for parent, args in table.values()
-                       if parent == root and shell_command(args))
+                       if parent in owners and shell_command(args))
     if not commands:
         return None
     ledger = read_tasks(transcript)
@@ -395,11 +499,19 @@ def parked_shells(screen, root, table, transcript, now):
         # native shell wrapper names its owning transcript; never guess "latest".
         session_ids = set()
         for parent, args in table.values():
-            if parent == root and shell_command(args):
+            if parent in owners and shell_command(args):
                 session_ids.update(re.findall(r"CODEX_COMPANION_SESSION_ID='([0-9a-f-]{36})'", args))
         if len(session_ids) == 1:
             transcript = str(Path(transcript).with_name(next(iter(session_ids)) + '.jsonl'))
             ledger = read_tasks(transcript)
+    if parked_session and transcript and Path(transcript).stem != parked_session:
+        has_match = bool(ledger and ledger['known_turn']
+                         and any(commands[task['command']] for task in ledger['tasks']))
+        if not has_match:
+            alt = str(Path(transcript).with_name(parked_session + '.jsonl'))
+            alt_ledger = read_tasks(alt)
+            if alt_ledger and alt_ledger['known_turn'] and any(commands[t['command']] for t in alt_ledger['tasks']):
+                transcript, ledger = alt, alt_ledger
     tasks = []
     for task in ledger['tasks'] if ledger else []:
         if commands[task['command']]:

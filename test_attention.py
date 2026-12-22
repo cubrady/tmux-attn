@@ -2805,4 +2805,69 @@ class IntegrationTests(unittest.TestCase):
                 unrelated.wait(timeout=5)
                 kill_server(command)
 
+class StatusPhaseTests(unittest.TestCase):
+    def test_agent_status_phase_and_activity_phase_classification(self):
+        self.assertEqual(a.agent_status_phase({'state': 'WAIT', 'reason': 'Approval needed'}), 'approval')
+        self.assertEqual(a.agent_status_phase({'state': 'WAIT', 'reason': 'Answer needed'}), 'decision')
+        self.assertEqual(
+            a.agent_status_phase({'state': 'WAIT', 'reason': 'Retry exhausted', 'retry': {'phase': 'exhausted'}}),
+            'exhausted',
+        )
+        self.assertEqual(
+            a.agent_status_phase({'state': 'RUNNING', 'reason': 'Working', 'retry': {'phase': 'quota_wait'}}),
+            'cooldown',
+        )
+        self.assertEqual(
+            a.agent_status_phase({'state': 'RUNNING', 'reason': 'Background work: waiting on 1 shell', 'background_wait': True}),
+            'background',
+        )
+        self.assertEqual(
+            a.agent_status_phase({
+                'state': 'RUNNING',
+                'reason': 'Background work: waiting on 1 shell; possibly stalled',
+                'background_wait': True,
+            }),
+            'stalled',
+        )
+        self.assertEqual(
+            a.agent_status_phase({'state': 'RUNNING', 'reason': 'Working'}, {'phase': 'thinking'}),
+            'thinking',
+        )
+        self.assertEqual(
+            a.agent_status_phase({'state': 'RUNNING', 'reason': 'Working'}, {'phase': 'tool'}),
+            'tool',
+        )
+        self.assertEqual(
+            a.agent_status_phase({'state': 'IDLE', 'needs_review': True, 'unread': True, 'revision': 2, 'acknowledged': 1, 'reason': 'Response ends with a question'}),
+            'question',
+        )
+        self.assertEqual(
+            a.agent_status_phase({'state': 'IDLE', 'needs_review': True, 'unread': True, 'revision': 2, 'acknowledged': 1, 'reason': 'Command error'}),
+            'error',
+        )
+        self.assertEqual(
+            a.agent_status_phase({'state': 'IDLE', 'needs_review': True, 'unread': False, 'revision': 2, 'acknowledged': 2, 'reason': 'Response finished'}),
+            'idle',
+        )
+
+    def test_parse_activity_lines_tracks_latest_phase_and_tag_host_sanitizes(self):
+        thinking_only = a._parse_activity_lines([
+            json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'thinking', 'thinking': '**Plan**\nChecking code'}]}}),
+        ], 'claude')
+        self.assertEqual(thinking_only['phase'], 'thinking')
+        after_tool = a._parse_activity_lines([
+            json.dumps({'type': 'assistant', 'message': {'content': [
+                {'type': 'thinking', 'thinking': '**Plan**\nChecking code'},
+                {'type': 'tool_use', 'name': 'Bash', 'input': {'command': 'pytest'}},
+            ]}}),
+        ], 'claude')
+        self.assertEqual(after_tool['phase'], 'tool')
+        tagged, _ = a.tag_host({'agents': [{
+            'pane': '%1', 'pid': '10', 'agent': 'claude', 'tracked': True,
+            'state': 'RUNNING', 'reason': 'Working', 'phase': 'bogus-phase',
+            'activity': after_tool,
+        }]}, 'peer-a')
+        self.assertEqual(tagged[0]['phase'], 'tool')
+
+
 if __name__=='__main__': unittest.main(verbosity=2)
