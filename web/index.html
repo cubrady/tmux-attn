@@ -758,14 +758,15 @@
       margin-top: 6px;
     }
     .filter-bar:empty { display: none; }
-    .project-filters {
+    .project-filters, .tag-filters {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 6px;
     }
+    .tag-filters { flex: 1 0 100%; }
     .project-filter-label { color: var(--muted); font-size: 0.68rem; line-height: 1.2; margin-right: 2px; }
-    .project-filter {
+    .project-filter, .tag-filter {
       appearance: none;
       font-family: var(--mono);
       font-size: 0.68rem;
@@ -778,15 +779,15 @@
       line-height: 1.2;
       cursor: pointer;
     }
-    .project-filter[aria-pressed="true"] {
+    .project-filter[aria-pressed="true"], .tag-filter[aria-pressed="true"] {
       color: var(--fg);
       background: var(--card);
       border-color: var(--accent);
       box-shadow: 0 0 0 1px var(--accent);
     }
-    .project-filter .count { margin-left: 5px; font-family: var(--mono); font-variant-numeric: tabular-nums; opacity: 0.75; }
-    .project-filter:active { background: color-mix(in srgb, var(--accent) 12%, var(--card)); }
-    .project-filter:focus-visible, .other-project-wait:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .project-filter .count, .tag-filter .count { margin-left: 5px; font-family: var(--mono); font-variant-numeric: tabular-nums; opacity: 0.75; }
+    .project-filter:active, .tag-filter:active { background: color-mix(in srgb, var(--accent) 12%, var(--card)); }
+    .project-filter:focus-visible, .tag-filter:focus-visible, .other-project-wait:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .other-project-wait {
       display: block;
       margin-top: 6px;
@@ -798,7 +799,7 @@
       text-align: left;
       cursor: pointer;
     }
-    .project-filters[hidden], .other-project-wait[hidden], .agent-usage[hidden], .usage-panel[hidden], .usage-ribbon[hidden] { display: none; }
+    .project-filters[hidden], .tag-filters[hidden], .other-project-wait[hidden], .agent-usage[hidden], .usage-panel[hidden], .usage-ribbon[hidden] { display: none; }
     .agent-usage:not([hidden]) {
       display: flex;
       flex-direction: column;
@@ -1627,6 +1628,60 @@
       color: var(--fg);
       font-weight: 600;
     }
+    .card-title.custom {
+      font-weight: 600;
+    }
+    .card-tags {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      margin-top: 4px;
+    }
+    .tag-pill {
+      --tag-hue: 215;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      max-width: 14rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid hsl(var(--tag-hue) 34% 48% / 0.28);
+      background: hsl(var(--tag-hue) 48% 50% / 0.11);
+      color: hsl(var(--tag-hue) 46% 32%);
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-weight: 500;
+      line-height: 1.45;
+    }
+    .tag-pill.tone-0 { --tag-hue: 215; }
+    .tag-pill.tone-1 { --tag-hue: 162; }
+    .tag-pill.tone-2 { --tag-hue: 28; }
+    .tag-pill.tone-3 { --tag-hue: 268; }
+    .tag-pill.tone-4 { --tag-hue: 344; }
+    .tag-pill.tone-5 { --tag-hue: 192; }
+    .tag-pill.tone-6 { --tag-hue: 84; }
+    .tag-pill.tone-7 { --tag-hue: 312; }
+    .tag-pill.more {
+      border-color: var(--hairline);
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+    @media (prefers-color-scheme: dark) {
+      .tag-pill {
+        border-color: hsl(var(--tag-hue) 46% 68% / 0.28);
+        background: hsl(var(--tag-hue) 52% 62% / 0.15);
+        color: hsl(var(--tag-hue) 68% 78%);
+      }
+      .tag-pill.more {
+        border-color: var(--hairline);
+        background: var(--surface-2);
+        color: var(--muted);
+      }
+    }
     .session-context {
       display: -webkit-box;
       -webkit-box-orient: vertical;
@@ -1894,6 +1949,157 @@
       white-space: nowrap;
     }
     .sheet-model-apply:disabled { opacity: 0.45; cursor: default; }
+    .sheet-tags {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      margin-top: 5px;
+    }
+    .sheet-tags[hidden] { display: none; }
+    .sheet-meta-trigger {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 8px;
+      border: 1px dashed var(--line);
+      border-radius: 999px;
+      background: transparent;
+      color: var(--muted);
+      font: 500 0.68rem/1.55 var(--font);
+      cursor: pointer;
+    }
+    .sheet-meta-trigger:hover, .sheet-meta-trigger[aria-expanded="true"] {
+      border-style: solid;
+      border-color: var(--accent);
+      color: var(--fg);
+      background: color-mix(in srgb, var(--accent) 8%, var(--card));
+    }
+    .sheet-meta-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .sheet-meta-editor {
+      flex: 0 0 auto;
+      order: -2;
+      margin: 0;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: var(--r-lg);
+      background: color-mix(in srgb, var(--bg) 72%, var(--card));
+      display: grid;
+      gap: 10px;
+    }
+    .sheet-meta-editor[hidden] { display: none; }
+    .sheet-meta-editor-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.8125rem;
+    }
+    .sheet-meta-editor-hint {
+      font-size: 0.68rem;
+      color: var(--muted);
+    }
+    .sheet-meta-field {
+      display: grid;
+      gap: 5px;
+    }
+    .sheet-meta-field label {
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .sheet-meta-title-row, .sheet-tag-input-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .sheet-meta-editor input {
+      flex: 1 1 12rem;
+      min-width: 0;
+      box-sizing: border-box;
+      border: 1px solid var(--line);
+      border-radius: var(--r-md);
+      padding: 7px 10px;
+      background: var(--bg);
+      color: var(--fg);
+      font: 0.84rem/1.35 var(--font);
+    }
+    .sheet-meta-editor input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .sheet-meta-inline-btn {
+      flex: 0 0 auto;
+      min-height: 32px;
+      padding: 4px 10px;
+      border: 1px solid var(--line);
+      border-radius: var(--r-md);
+      background: var(--bg);
+      color: var(--fg);
+      font: 500 0.75rem/1.2 var(--font);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .sheet-meta-inline-btn:hover:not(:disabled) { border-color: var(--accent); }
+    .sheet-meta-inline-btn:disabled { opacity: 0.45; cursor: default; }
+    .sheet-meta-inline-btn[hidden] { display: none; }
+    .sheet-tag-chips, .sheet-tag-suggestions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+    }
+    .sheet-tag-chips:empty, .sheet-tag-suggestions:empty, .sheet-tag-suggestions[hidden] { display: none; }
+    .sheet-tag-chip-rm {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: 700 0.75rem/1 var(--mono);
+      padding: 0 0 0 3px;
+      cursor: pointer;
+      opacity: 0.75;
+    }
+    .sheet-tag-chip-rm:hover { opacity: 1; }
+    .sheet-tag-suggest-label {
+      font-size: 0.68rem;
+      color: var(--muted);
+      margin-right: 2px;
+    }
+    .sheet-tag-suggest {
+      appearance: none;
+      padding: 2px 8px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--bg);
+      color: var(--muted);
+      font: 500 0.68rem/1.4 var(--mono);
+      cursor: pointer;
+    }
+    .sheet-tag-suggest:hover:not(:disabled) { border-color: var(--accent); color: var(--fg); }
+    .sheet-tag-suggest:disabled { opacity: 0.4; cursor: default; }
+    .sheet-meta-editor-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .sheet-meta-status {
+      flex: 1 1 140px;
+      font-size: 0.75rem;
+      color: var(--muted);
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    .sheet-meta-status[data-tone="error"] { color: var(--danger); }
+    .sheet-meta-status[data-tone="ok"] { color: var(--running); }
+    .sheet-meta-editor-btns {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sheet-title[data-editable="true"] { cursor: pointer; }
+    .sheet-title[data-editable="true"]:hover { color: var(--accent); }
     .path-toggle {
       padding: 1px 8px;
       border: 1px solid var(--line);
@@ -4000,6 +4206,7 @@
     .sheet-root.kb-open .sheet { max-height: 100%; border-radius: 12px 12px 0 0; padding-bottom: 8px; }
     .sheet-root.kb-open .sheet-handle,
     .sheet-root.kb-open .sheet-context,
+    .sheet-root.kb-open .sheet-tags,
     .sheet-root.kb-open .sheet-meta,
     .sheet-root.kb-open .sheet-path,
     .sheet-root.kb-open .sheet-tasks,
@@ -4891,13 +5098,13 @@
         scrollbar-width: none;
         overscroll-behavior-x: contain;
       }
-      .hosts::-webkit-scrollbar, .project-filters::-webkit-scrollbar { display: none; }
+      .hosts::-webkit-scrollbar, .project-filters::-webkit-scrollbar, .tag-filters::-webkit-scrollbar { display: none; }
       .host-pill { flex: 0 0 auto; padding: 6px 10px; font-size: 0.75rem; }
       .host-pill.empty:not(.active):not(.bad) { display: none; }
       .filter-bar { flex-wrap: wrap; gap: 6px 8px; margin-top: 4px; }
-      .project-filters { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding: 3px 2px; margin: -3px -2px; scrollbar-width: none; overscroll-behavior-x: contain; }
-      .project-filter-label, .project-filter { flex: 0 0 auto; white-space: nowrap; }
-      .project-filter { padding: 6px 10px; font-size: 0.75rem; }
+      .project-filters, .tag-filters { flex: 1 0 100%; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding: 3px 2px; margin: -3px -2px; scrollbar-width: none; overscroll-behavior-x: contain; }
+      .project-filter-label, .project-filter, .tag-filter { flex: 0 0 auto; white-space: nowrap; }
+      .project-filter, .tag-filter { padding: 6px 10px; font-size: 0.75rem; }
       .usage-toggle { padding: 5px 8px; }
       /* "usage unavailable / retry" is a notice, not a control: give it its own quiet row. */
       .usage-bar-head:has(> .usage-panel-title) { flex: 0 0 100%; justify-content: space-between; margin-left: 0; font-size: 0.75rem; }
@@ -5439,6 +5646,7 @@
           <div class="hosts" id="hosts"></div>
           <div class="filter-bar">
             <div class="project-filters" id="project-filters" role="group" aria-label="依專案篩選" hidden></div>
+            <div class="tag-filters" id="tag-filters" role="group" aria-label="依標籤篩選" hidden></div>
           </div>
         </div>
         <div aria-live="polite"><button type="button" class="other-project-wait" id="other-project-wait" hidden></button></div>
@@ -5486,6 +5694,7 @@
           </div>
         </div>
         <div class="sheet-context" id="sheet-context" hidden></div>
+        <div class="sheet-tags" id="sheet-tags" hidden></div>
         <div class="sheet-meta">
           <div class="sheet-host" id="sheet-host" hidden></div>
           <span class="sheet-reason" id="sheet-reason"></span>
@@ -5495,6 +5704,36 @@
       <div class="sheet-progress" id="sheet-progress" hidden></div>
       <div class="sheet-scroll" id="sheet-scroll">
         <div class="sheet-path" id="sheet-path" hidden></div>
+        <section class="sheet-meta-editor" id="sheet-meta-editor" aria-label="編輯卡片標題與標籤" hidden>
+          <div class="sheet-meta-editor-head">
+            <strong>標題與標籤</strong>
+            <span class="sheet-meta-editor-hint">resume 時自動恢復</span>
+          </div>
+          <div class="sheet-meta-field">
+            <label for="sheet-custom-title">獨立標題</label>
+            <div class="sheet-meta-title-row">
+              <input id="sheet-custom-title" maxlength="80" placeholder="輸入獨立標題（留空顯示專案名）" autocomplete="off">
+              <button type="button" class="sheet-meta-inline-btn" id="sheet-title-use-agent" hidden>帶入 Agent 標題</button>
+              <button type="button" class="sheet-meta-inline-btn" id="sheet-title-clear" hidden>清除</button>
+            </div>
+          </div>
+          <div class="sheet-meta-field">
+            <label for="sheet-tag-input">標籤（最多 5 個）</label>
+            <div class="sheet-tag-chips" id="sheet-tag-chips"></div>
+            <div class="sheet-tag-input-row">
+              <input id="sheet-tag-input" maxlength="24" placeholder="輸入標籤後按 Enter 或逗號" autocomplete="off" spellcheck="false">
+              <button type="button" class="sheet-meta-inline-btn" id="sheet-tag-add">加入</button>
+            </div>
+            <div class="sheet-tag-suggestions" id="sheet-tag-suggestions" hidden></div>
+          </div>
+          <div class="sheet-meta-editor-foot">
+            <span class="sheet-meta-status" id="sheet-meta-status" role="status" aria-live="polite"></span>
+            <div class="sheet-meta-editor-btns">
+              <button type="button" class="sheet-meta-inline-btn" id="sheet-meta-cancel">取消</button>
+              <button type="button" class="sheet-model-apply" id="sheet-meta-save">儲存</button>
+            </div>
+          </div>
+        </section>
         <section class="sheet-model" id="sheet-model" aria-label="切換模型與思考強度" hidden>
           <div class="sheet-model-head">
             <strong>切換模型與思考強度</strong>
@@ -6587,6 +6826,10 @@
     let hostFilters = new Set(); // empty = show all hosts
     const refreshPendingHosts = new Set();
     const PROJECT_FILTER_STORE = 'tmux-attn:project-filter';
+    const TAG_FILTER_STORE = 'tmux-attn:tag-filter';
+    const SESSION_META_TITLE_MAX = 80;
+    const SESSION_META_TAG_MAX = 24;
+    const SESSION_META_MAX_TAGS = 5;
     const AGENT_LABELS = { agent: 'Cursor', codex: 'Codex', claude: 'Claude', pi: 'Pi', cursor: 'Cursor', opencode: 'OpenCode', grok: 'Grok CLI', agy: 'Antigravity', antigravity: 'Antigravity' };
     const USAGE_PROVIDERS = ['codex', 'claude', 'cursor', 'antigravity'];
     const USAGE_POLL_MS = 60_000;
@@ -6649,8 +6892,11 @@
     let usagePollAttempts = 0;
     let usageReqSeq = 0;
     let projectFilter = readProjectFilter();
+    let tagFilter = readTagFilter();
     let filtersExpanded = false;
     let latestProjectCount = 0;
+    let latestTagCount = 0;
+    let latestKnownTags = [];
     const NOTIFY_STORE = 'tmux-attn:notify';
     const FAVICON_CALM_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="tmux Attention"><rect width="32" height="32" rx="8" fill="#0f766e"/><rect x="5" y="5" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="5" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="5" width="10" height="10" rx="2.2" fill="#2a9d8f"/></svg>';
     const FAVICON_BADGE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="tmux Attention — needs attention"><rect width="32" height="32" rx="8" fill="#0f766e"/><rect x="5" y="5" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="5" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="17" width="10" height="10" rx="2.2" fill="#2a9d8f"/><rect x="17" y="5" width="10" height="10" rx="2.2" fill="#f8fafc"/><circle cx="25" cy="7" r="5.5" fill="#0f766e"/><circle cx="25" cy="7" r="4.2" fill="#ef4444"/></svg>';
@@ -7215,14 +7461,83 @@
     }
     // Prefer the title the agent gave this session.
     function sessionLabel(a) {
-      return clipText(a.title, 80).trim();
+      return clipText(a?.title, 80).trim();
+    }
+    function customTitle(a) {
+      return clipText(a?.custom_title, SESSION_META_TITLE_MAX).trim();
+    }
+    function normalizeTag(value) {
+      if (typeof value !== 'string') return '';
+      return value.replace(/\s+/g, ' ').trim().replace(/^#+/, '').trim().slice(0, SESSION_META_TAG_MAX).trim();
+    }
+    function cardTagKey(tag) {
+      return normalizeTag(tag).normalize('NFC').toLowerCase();
+    }
+    function cardTags(a) {
+      if (!Array.isArray(a?.tags)) return [];
+      const out = [];
+      const seen = new Set();
+      for (const raw of a.tags) {
+        const tag = normalizeTag(raw);
+        if (!tag) continue;
+        const key = cardTagKey(tag);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(tag);
+        if (out.length >= SESSION_META_MAX_TAGS) break;
+      }
+      return out;
+    }
+    function agentHasTag(a, key) {
+      return Boolean(key) && cardTags(a).some(tag => cardTagKey(tag) === key);
+    }
+    function tagTone(tag) {
+      const text = cardTagKey(tag);
+      let hash = 0;
+      for (let i = 0; i < text.length; i++) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+      return Math.abs(hash) % 8;
+    }
+    function tagPillHtml(tag) {
+      return `<span class="tag-pill tone-${tagTone(tag)}" title="#${escapeHtml(tag)}">#${escapeHtml(tag)}</span>`;
+    }
+    function cardTagsHtml(a) {
+      const tags = cardTags(a);
+      if (!tags.length) return '';
+      const shown = tags.slice(0, 3).map(tagPillHtml).join('');
+      const more = tags.length > 3 ? `<span class="tag-pill more" title="${escapeHtml(tags.slice(3).map(t => '#' + t).join(' '))}">+${tags.length - 3}</span>` : '';
+      return `<div class="card-tags">${shown}${more}</div>`;
+    }
+    function mergeKnownTagLists(lists) {
+      const out = [];
+      const seen = new Set();
+      for (const list of lists) {
+        if (!Array.isArray(list)) continue;
+        for (const raw of list) {
+          const tag = normalizeTag(raw);
+          if (!tag) continue;
+          const key = cardTagKey(tag);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push(tag);
+          if (out.length >= 100) return out;
+        }
+      }
+      return out;
     }
     function sessionTitle(a) {
-      return [agentName(a), taskHint(a)].filter(Boolean).join(' · ');
+      return [customTitle(a) || agentName(a), taskHint(a)].filter(Boolean).join(' · ');
     }
-    // Same identity the card shows: project name, then the agent session title when present.
+    // Same identity the card shows: custom title leads when set; otherwise project name + agent title.
     function cardIdentity(a) {
-      return { name: projectName(a), context: sessionLabel(a) };
+      const custom = customTitle(a);
+      if (custom) {
+        return {
+          name: custom,
+          context: [projectName(a), sessionLabel(a)].filter(Boolean).join(' · '),
+          custom: true,
+        };
+      }
+      return { name: projectName(a), context: sessionLabel(a), custom: false };
     }
     function identityLine(a, sep = ' · ') {
       const { name, context } = cardIdentity(a);
@@ -7278,6 +7593,18 @@
         else sessionStorage.removeItem(PROJECT_FILTER_STORE);
       } catch (_) { /* Filtering still works when storage is unavailable. */ }
     }
+    function readTagFilter() {
+      try {
+        return sessionStorage.getItem(TAG_FILTER_STORE) || '';
+      } catch (_) { return ''; }
+    }
+    function setTagFilter(key) {
+      tagFilter = key;
+      try {
+        if (tagFilter) sessionStorage.setItem(TAG_FILTER_STORE, tagFilter);
+        else sessionStorage.removeItem(TAG_FILTER_STORE);
+      } catch (_) { /* Filtering still works when storage is unavailable. */ }
+    }
     function renderProjectFilters(agents) {
       const tracked = agents.filter(a => a.tracked && a.state !== 'SHELL');
       const projects = new Map();
@@ -7308,11 +7635,56 @@
           (row.querySelector(`[data-project-filter="${CSS.escape(focused)}"]`) || row.querySelector('[data-project-filter=""]'))?.focus();
         }
       }
-      const others = projectFilter ? tracked.filter(a => cardProjectKey(a) !== projectFilter && !a.later && category(a) === 'wait').length : 0;
+      return projects.get(projectFilter)?.label || projectFilter;
+    }
+    function renderTagFilters(agents) {
+      const tracked = agents.filter(a => a.tracked && a.state !== 'SHELL');
+      const tags = new Map();
+      for (const agent of tracked) {
+        for (const label of cardTags(agent)) {
+          const key = cardTagKey(label);
+          const existing = tags.get(key);
+          if (existing) existing.count++;
+          else tags.set(key, { label, count: 1 });
+        }
+      }
+      const pending = latestHosts.some(h => h.pending && (!hostFilters.size || hostFilters.has(h.name))) ||
+        [...refreshPendingHosts].some(name => !hostFilters.size || hostFilters.has(name));
+      if (tagFilter && !tags.has(tagFilter) && !pending) setTagFilter('');
+      const row = document.getElementById('tag-filters');
+      latestTagCount = tags.size;
+      row.hidden = !tags.size;
+      const button = (key, label, count) => `<button type="button" class="tag-filter" data-tag-filter="${escapeHtml(key)}" aria-pressed="${tagFilter === key}">${key ? '#' : ''}${escapeHtml(label)}<span class="count">${count}</span></button>`;
+      const markup = '<span class="project-filter-label" aria-hidden="true">標籤</span>' + button('', '全部', tracked.length) +
+        [...tags]
+          .sort(([nameA, a], [nameB, b]) => b.count - a.count || nameA.localeCompare(nameB, 'en'))
+          .map(([key, { label, count }]) => button(key, label, count)).join('');
+      if (row.innerHTML !== markup) {
+        const focused = document.activeElement?.closest?.('[data-tag-filter]')?.dataset.tagFilter;
+        row.innerHTML = markup;
+        if (focused !== undefined) {
+          (row.querySelector(`[data-tag-filter="${CSS.escape(focused)}"]`) || row.querySelector('[data-tag-filter=""]'))?.focus();
+        }
+      }
+      return tags.get(tagFilter)?.label || tagFilter;
+    }
+    function renderOtherFilterWait(agents) {
+      const tracked = agents.filter(a => a.tracked && a.state !== 'SHELL');
+      const others = (projectFilter || tagFilter)
+        ? tracked.filter(a => !a.later && category(a) === 'wait' && (
+          (projectFilter && cardProjectKey(a) !== projectFilter)
+          || (tagFilter && !agentHasTag(a, tagFilter))
+        )).length
+        : 0;
       const notice = document.getElementById('other-project-wait');
       notice.hidden = !others;
-      notice.textContent = others ? `其他專案有 ${others} 個等你 · 查看全部 →` : '';
-      return projects.get(projectFilter)?.label || projectFilter;
+      if (!others) {
+        notice.textContent = '';
+      } else if (projectFilter && !tagFilter) {
+        notice.textContent = `其他專案有 ${others} 個等你 · 查看全部 →`;
+      } else {
+        notice.textContent = `其他篩選條件外有 ${others} 個等你 · 查看全部 →`;
+      }
     }
     function usageToneForWindow(win) {
       const pct = Number(win?.usedPercent) || 0;
@@ -8532,9 +8904,11 @@
     }
     function envLineHtml(a) {
       const project = projectName(a);
+      const hasCustom = Boolean(customTitle(a));
       const repo = a.repo || '';
       const showRepo = repo && repo !== project && !repo.startsWith(project);
       const parts = [];
+      if (hasCustom && project) parts.push(`<span class="project" title="${escapeHtml(project)}">${escapeHtml(project)}</span>`);
       const agent = cardAgentHtml(a);
       if (agent) parts.push(agent);
       if (showRepo) parts.push(`<span class="repo" title="${escapeHtml(repo)}">${escapeHtml(repo)}</span>`);
@@ -8543,6 +8917,12 @@
       return parts.length ? `<div class="env">${parts.join('')}</div>` : '';
     }
     let sheetPathOpen = false;
+    let sheetMetaOpen = false;
+    let sheetMetaTitleDraft = '';
+    let sheetMetaTagsDraft = [];
+    let sheetMetaBusy = false;
+    let sheetMetaStatus = '';
+    let sheetMetaTone = '';
     let sheetModelOpen = false;
     let sheetModelDraft = '';
     let sheetEffortDraft = '';
@@ -8944,9 +9324,12 @@
       const sentPhaseNow = cat === 'running' ? '' : sentPhase(key);
       const sentTag = sentPhaseNow === 'sent' ? '<span class="sent-tag">已送出</span>'
         : sentPhaseNow === 'stalled' ? '<span class="sent-tag stalled">已送出 · 尚無回應</span>' : '';
+      const cTitle = customTitle(a);
       const label = sessionLabel(a);
-      const name = projectName(a);
-      const identity = label && label !== name ? `${name} · ${label}` : name;
+      const proj = projectName(a);
+      const name = cTitle || proj;
+      const identity = cTitle ? [cTitle, proj].filter(Boolean).join(' · ')
+        : (label && label !== name ? `${name} · ${label}` : name);
       const machine = showHostChips() ? agentHostName(a) : '';
       const openLabel = machine ? `開啟 ${identity}，${machine}` : `開啟 ${identity}`;
       const killClass = canKill(a) && killPhase(key) ? ' kill-armed' : '';
@@ -8969,12 +9352,13 @@
       const statusHtml = statusMark || sentTag || reasonHtml
         ? `<div class="card-status">${statusMark}${sentTag}${reasonHtml}${statusText}</div>` : '';
       const actions = (a.later || canMoveLater(a) ? laterButtonHtml(a) : '') + (canKill(a) ? killButtonHtml(key, identity) : '');
-      const context = label && label !== name ? `<div class="session-context">${escapeHtml(label)}</div>` : '';
+      const context = !cTitle && label && label !== name ? `<div class="session-context">${escapeHtml(label)}</div>` : '';
+      const tagsHtml = cardTagsHtml(a);
       return `<article class="card ${cat}${reviewClass}${newestClass}${errorClass}${selected}${killClass}${laterClass}${shellExpandable}" data-key="${escapeHtml(key)}"${tintStyle}>
         ${a.tracked ? `<button type="button" class="card-open" aria-label="${escapeHtml(openLabel)}"></button>` : ''}
         <div class="row1">
           <div class="title">
-            <div class="session-heading"><div class="title-line">${projectIconHtml(a)}<span class="card-title">${escapeHtml(name)}</span>${cardLocHtml(a)}${context}</div>${meta ? `<div class="card-meta">${meta}</div>` : ''}</div>
+            <div class="session-heading"><div class="title-line">${projectIconHtml(a)}<span class="card-title${cTitle ? ' custom' : ''}">${escapeHtml(name)}</span>${cardLocHtml(a)}${context}</div>${tagsHtml}${meta ? `<div class="card-meta">${meta}</div>` : ''}</div>
           </div>
           <div class="row1-side">
             <div class="age">${escapeHtml(a.age)}</div>
@@ -9194,6 +9578,11 @@
       resetSheetSwipe();
       resetComposerDrag();
       selectedKey = '';
+      sheetMetaOpen = false;
+      sheetMetaBusy = false;
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      document.getElementById('sheet-meta-editor').hidden = true;
       sheetModelOpen = false;
       sheetModelBusy = false;
       sheetModelStatus = '';
@@ -11554,12 +11943,217 @@
     function emptyPreviewHtml() {
       return '<div class="preview-line agent"><span class="who">—</span><span class="text">尚無對話預覽</span></div>';
     }
+    function renderSheetTags(agent) {
+      const box = document.getElementById('sheet-tags');
+      if (!agent || !agent.tracked) {
+        box.hidden = true;
+        box.innerHTML = '';
+        return;
+      }
+      const tags = cardTags(agent);
+      const hasMeta = Boolean(customTitle(agent) || tags.length);
+      box.hidden = false;
+      box.innerHTML = tags.map(tagPillHtml).join('') +
+        `<button type="button" class="sheet-meta-trigger" data-toggle-meta aria-expanded="${sheetMetaOpen ? 'true' : 'false'}">${hasMeta ? '編輯標題／標籤' : '+ 標題／標籤'}</button>`;
+    }
+    function tagSuggestionPool(agent) {
+      const fromLive = [];
+      for (const row of latestAgents) {
+        for (const tag of cardTags(row)) fromLive.push(tag);
+      }
+      const pool = mergeKnownTagLists([latestKnownTags, fromLive]);
+      const chosen = new Set(sheetMetaTagsDraft.map(cardTagKey));
+      const inputEl = document.getElementById('sheet-tag-input');
+      const query = cardTagKey(inputEl ? inputEl.value : '');
+      return pool.filter(tag => {
+        const k = cardTagKey(tag);
+        if (chosen.has(k)) return false;
+        return !query || k.includes(query);
+      }).slice(0, 12);
+    }
+    function renderSheetMetaEditor(agent) {
+      const current = agent || latestAgents.find(row => agentKey(row) === selectedKey);
+      const box = document.getElementById('sheet-meta-editor');
+      if (!sheetMetaOpen || !current || !current.tracked) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      const titleInput = document.getElementById('sheet-custom-title');
+      const useAgentBtn = document.getElementById('sheet-title-use-agent');
+      const clearTitleBtn = document.getElementById('sheet-title-clear');
+      const chipsBox = document.getElementById('sheet-tag-chips');
+      const tagInput = document.getElementById('sheet-tag-input');
+      const addTagBtn = document.getElementById('sheet-tag-add');
+      const suggestBox = document.getElementById('sheet-tag-suggestions');
+      const statusEl = document.getElementById('sheet-meta-status');
+      const cancelBtn = document.getElementById('sheet-meta-cancel');
+      const saveBtn = document.getElementById('sheet-meta-save');
+      if (titleInput.value !== sheetMetaTitleDraft) titleInput.value = sheetMetaTitleDraft;
+      const agentAutoTitle = sessionLabel(current);
+      useAgentBtn.hidden = !agentAutoTitle || sheetMetaTitleDraft.trim() === agentAutoTitle;
+      useAgentBtn.disabled = sheetMetaBusy;
+      clearTitleBtn.hidden = !sheetMetaTitleDraft;
+      clearTitleBtn.disabled = sheetMetaBusy;
+      chipsBox.innerHTML = sheetMetaTagsDraft.map((tag, idx) =>
+        `<span class="tag-pill tone-${tagTone(tag)}">#${escapeHtml(tag)}<button type="button" class="sheet-tag-chip-rm" data-remove-tag="${idx}" aria-label="移除標籤 ${escapeHtml(tag)}"${sheetMetaBusy ? ' disabled' : ''}>×</button></span>`
+      ).join('');
+      const full = sheetMetaTagsDraft.length >= SESSION_META_MAX_TAGS;
+      tagInput.disabled = sheetMetaBusy || full;
+      addTagBtn.disabled = sheetMetaBusy || full;
+      const suggestions = full ? [] : tagSuggestionPool(current);
+      suggestBox.hidden = !suggestions.length;
+      suggestBox.innerHTML = suggestions.length
+        ? '<span class="sheet-tag-suggest-label">常用</span>' + suggestions.map(tag =>
+          `<button type="button" class="sheet-tag-suggest" data-pick-tag="${escapeHtml(tag)}"${sheetMetaBusy ? ' disabled' : ''}>+${escapeHtml(tag)}</button>`
+        ).join('')
+        : '';
+      statusEl.textContent = sheetMetaStatus;
+      statusEl.dataset.tone = sheetMetaTone;
+      titleInput.disabled = sheetMetaBusy;
+      cancelBtn.disabled = sheetMetaBusy;
+      saveBtn.disabled = sheetMetaBusy;
+      saveBtn.textContent = sheetMetaBusy ? '儲存中…' : '儲存';
+    }
+    function openSheetMetaEditor(agent) {
+      const current = agent || latestAgents.find(row => agentKey(row) === selectedKey);
+      if (!current || !current.tracked) return;
+      sheetMetaOpen = true;
+      sheetMetaTitleDraft = customTitle(current);
+      sheetMetaTagsDraft = cardTags(current);
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      document.getElementById('sheet-custom-title').value = sheetMetaTitleDraft;
+      document.getElementById('sheet-tag-input').value = '';
+      renderSheetTags(current);
+      renderSheetMetaEditor(current);
+      document.getElementById('sheet-custom-title').focus();
+    }
+    function closeSheetMetaEditor(agent) {
+      const current = agent || latestAgents.find(row => agentKey(row) === selectedKey);
+      sheetMetaOpen = false;
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      document.getElementById('sheet-meta-editor').hidden = true;
+      if (current) renderSheetTags(current);
+    }
+    function addDraftTagsFromText(rawText) {
+      const parts = String(rawText || '').split(/[,，]/);
+      let added = false;
+      for (const part of parts) {
+        const tag = normalizeTag(part);
+        if (!tag) continue;
+        if (sheetMetaTagsDraft.length >= SESSION_META_MAX_TAGS) {
+          sheetMetaStatus = `最多只能新增 ${SESSION_META_MAX_TAGS} 個標籤`;
+          sheetMetaTone = 'error';
+          break;
+        }
+        const key = cardTagKey(tag);
+        if (sheetMetaTagsDraft.some(existing => cardTagKey(existing) === key)) continue;
+        sheetMetaTagsDraft = [...sheetMetaTagsDraft, tag];
+        added = true;
+      }
+      return added;
+    }
+    function applySavedSessionMetaLocally(agent, saved) {
+      const targetKey = agentKey(agent);
+      const patchRow = row => {
+        if (agentKey(row) !== targetKey) return row;
+        return {
+          ...row,
+          custom_title: saved.custom_title || '',
+          tags: Array.isArray(saved.tags) ? saved.tags : [],
+          ...(saved.session_key ? { session_key: saved.session_key } : {}),
+        };
+      };
+      latestAgents = latestAgents.map(patchRow);
+      if (latestPayload && Array.isArray(latestPayload.agents)) {
+        latestPayload = {
+          ...latestPayload,
+          agents: latestPayload.agents.map(patchRow),
+          known_tags: mergeKnownTagLists([saved.known_tags || [], latestKnownTags]),
+        };
+      }
+      const hostName = agentHostName(agent);
+      const slice = hostSliceByName.get(hostName);
+      if (slice && Array.isArray(slice.agents)) {
+        hostSliceByName.set(hostName, {
+          ...slice,
+          agents: slice.agents.map(patchRow),
+          known_tags: mergeKnownTagLists([saved.known_tags || [], slice.known_tags || []]),
+        });
+      }
+      latestKnownTags = mergeKnownTagLists([saved.known_tags || [], saved.tags || [], latestKnownTags]);
+    }
+    async function saveSheetMeta() {
+      const current = latestAgents.find(row => agentKey(row) === selectedKey);
+      if (!current || !current.tracked || sheetMetaBusy) return;
+      const titleInput = document.getElementById('sheet-custom-title');
+      const tagInput = document.getElementById('sheet-tag-input');
+      sheetMetaTitleDraft = titleInput.value;
+      if (tagInput.value.trim()) {
+        addDraftTagsFromText(tagInput.value);
+        tagInput.value = '';
+      }
+      const custom_title = sheetMetaTitleDraft.trim();
+      if (custom_title.length > SESSION_META_TITLE_MAX) {
+        sheetMetaStatus = `標題最多 ${SESSION_META_TITLE_MAX} 字`;
+        sheetMetaTone = 'error';
+        renderSheetMetaEditor(current);
+        return;
+      }
+      const tags = [...sheetMetaTagsDraft];
+      const key = agentKey(current);
+      sheetMetaBusy = true;
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      renderSheetMetaEditor(current);
+      try {
+        const res = await fetch('/api/session-meta', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            host: current.host || '',
+            pane: current.pane,
+            pid: current.pid,
+            custom_title,
+            tags,
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body.ok) {
+          sheetMetaStatus = body.error || `儲存失敗（HTTP ${res.status}）`;
+          sheetMetaTone = 'error';
+          return;
+        }
+        applySavedSessionMetaLocally(current, body);
+        if (sheetOpen && selectedKey === key) {
+          sheetMetaOpen = false;
+          sheetMetaStatus = '';
+          sheetMetaTone = '';
+          const updated = latestAgents.find(row => agentKey(row) === key) || current;
+          fillSheetMeta(updated);
+        }
+        if (latestPayload) render(latestPayload);
+      } catch (_) {
+        sheetMetaStatus = '連線失敗，請稍後重試';
+        sheetMetaTone = 'error';
+      } finally {
+        sheetMetaBusy = false;
+        if (sheetOpen && selectedKey === key) {
+          const updated = latestAgents.find(row => agentKey(row) === key) || current;
+          renderSheetMetaEditor(updated);
+        }
+      }
+    }
     function fillSheetMeta(agent) {
       const { mark, reason } = attentionDisplay(agent);
       const { name, context } = cardIdentity(agent);
       const sheetTitle = document.getElementById('sheet-title');
       sheetTitle.textContent = name;
       sheetTitle.dataset.state = mark;
+      sheetTitle.dataset.editable = agent.tracked ? 'true' : 'false';
+      sheetTitle.title = agent.tracked ? '點擊編輯獨立標題與標籤' : '';
       const hostEl = document.getElementById('sheet-host');
       const hostChip = hostChipHtml(agent);
       hostEl.innerHTML = hostChip;
@@ -11580,6 +12174,8 @@
       path.hidden = !sheetPathOpen || !path.textContent;
       document.getElementById('sheet-reason').textContent = reason || '';
       const current = latestAgents.find(row => agentKey(row) === agentKey(agent)) || agent;
+      renderSheetTags(current);
+      renderSheetMetaEditor(current);
       renderSheetRetry(current);
       renderSheetModel(current);
       renderSheetTasks(current);
@@ -11804,6 +12400,11 @@
       sheetPreviewRevision = 0;
       setRefreshLabel(false);
       sheetPathOpen = false;
+      sheetMetaOpen = false;
+      sheetMetaBusy = false;
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      document.getElementById('sheet-meta-editor').hidden = true;
       sheetModelOpen = false;
       sheetModelBusy = false;
       sheetModelStatus = '';
@@ -11859,6 +12460,14 @@
       renderSheetTasks(agent);
       renderSheetActivity(agent);
       renderSheetRetry(agent);
+      if (!sheetMetaOpen) {
+        const { name, context } = cardIdentity(agent);
+        document.getElementById('sheet-title').textContent = name;
+        const ctx = document.getElementById('sheet-context');
+        ctx.textContent = context;
+        ctx.hidden = !context;
+        renderSheetTags(agent);
+      }
       if (readerOpen) fillReaderMeta(agent);
       // Polling updates the list, but does not replace content the user is reading.
       const newer = sheetPreviewFull && (sheetPreviewRevision
@@ -12088,6 +12697,9 @@
         }
       }
       latestAgents = mergedAgents;
+      if (Array.isArray(data.known_tags)) {
+        latestKnownTags = mergeKnownTagLists([data.known_tags, latestKnownTags]);
+      }
       const liveKeys = new Set(mergedAgents.map(agentKey));
       for (const key of retryReplies.keys()) {
         if (!liveKeys.has(key)) retryReplies.delete(key);
@@ -12108,11 +12720,14 @@
       }
       const hostAgents = hostVisibleAgents();
       const selectedProject = renderProjectFilters(hostAgents);
+      const selectedTag = renderTagFilters(hostAgents);
+      renderOtherFilterWait(hostAgents);
       const filtered = hostFilters.size > 0;
       const sessionCounts = hostSessionCounts(latestAgents);
       const okHosts = hosts.filter(h => h.ok).length;
       const filterNote = (filtered ? `，篩選 ${[...hostFilters].join('、')}` : '') +
-        (selectedProject ? `，專案 ${selectedProject}` : '');
+        (selectedProject ? `，專案 ${selectedProject}` : '') +
+        (selectedTag ? `，標籤 #${selectedTag}` : '');
       const metaText =
         `追蹤 ${s.tracked || 0}，其他 ${s.untracked || 0}` +
         (hosts.length ? `，主機 ${okHosts}/${hosts.length}` : '') +
@@ -12147,27 +12762,36 @@
         );
       }
       document.getElementById('hosts').innerHTML = hostButtons.join('');
-      renderFilterToolbar(hosts, selectedProject);
+      renderFilterToolbar(hosts, selectedProject, selectedTag);
       renderUpdateHint(hosts, data.version || '');
       const list = document.getElementById('list');
       const empty = document.getElementById('empty');
       const err = document.getElementById('error');
       err.hidden = true;
-      const shown = projectFilter ? hostAgents.filter(a => cardProjectKey(a) === projectFilter) : hostAgents;
+      const shown = hostAgents.filter(a =>
+        (!projectFilter || cardProjectKey(a) === projectFilter)
+        && (!tagFilter || agentHasTag(a, tagFilter))
+      );
       renderSummary(visibleSummaryCounts(shown));
       if (!latestAgents.length) {
         list.innerHTML = '';
         empty.hidden = false;
-        empty.textContent = selectedProject ? `尚無 ${selectedProject} session，主機載入中。` : hosts.some(h => !h.ok)
-          ? '尚無資料。檢查 peers 是否在線，或本機 tmux／hooks。'
-          : '沒有 live pane。確認工作機上的 tmux 有在跑。';
+        empty.textContent = selectedProject ? `尚無 ${selectedProject} session，主機載入中。`
+          : selectedTag ? `尚無 #${selectedTag} session，主機載入中。`
+          : hosts.some(h => !h.ok)
+            ? '尚無資料。檢查 peers 是否在線，或本機 tmux／hooks。'
+            : '沒有 live pane。確認工作機上的 tmux 有在跑。';
         if (sheetOpen) closeSheet();
         return;
       }
       if (!shown.length) {
         list.innerHTML = '';
         empty.hidden = false;
-        empty.textContent = selectedProject ? `尚無 ${selectedProject} session，其他主機載入中。` : '沒有所選主機的 pane。點「全部」或其它主機。';
+        empty.textContent = (selectedProject && selectedTag)
+          ? `找不到同時符合專案 ${selectedProject} 與標籤 #${selectedTag} 的 session。`
+          : selectedTag ? `尚無 #${selectedTag} session，其他主機載入中。`
+          : selectedProject ? `尚無 ${selectedProject} session，其他主機載入中。`
+          : '沒有所選主機的 pane。點「全部」或其它主機。';
         if (sheetOpen) closeSheet();
         return;
       }
@@ -12262,7 +12886,7 @@
       if (!btn || btn.disabled) return;
       jumpToGroup(btn.dataset.group);
     });
-    function renderFilterToolbar(hosts, selectedProject) {
+    function renderFilterToolbar(hosts, selectedProject, selectedTag) {
       const row = document.getElementById('filter-bar-row');
       const toggle = document.getElementById('filter-toggle');
       const summary = document.getElementById('filter-toggle-summary');
@@ -12271,7 +12895,7 @@
       const alertsBox = document.getElementById('filter-alerts');
       const drawer = document.getElementById('filter-drawer');
       const badHosts = (hosts || []).filter(h => !h.pending && !h.ok);
-      const hasControls = (hosts || []).length > 1 || latestProjectCount > 0 || badHosts.length > 0 || hostFilters.size > 0 || !!projectFilter;
+      const hasControls = (hosts || []).length > 1 || latestProjectCount > 0 || latestTagCount > 0 || badHosts.length > 0 || hostFilters.size > 0 || !!projectFilter || !!tagFilter;
       row.hidden = !hasControls;
       if (!hasControls) {
         drawer.hidden = true;
@@ -12283,7 +12907,8 @@
       const parts = [];
       if (hosts.length > 1) parts.push(`${hosts.length} 主機`);
       if (latestProjectCount > 0) parts.push(`${latestProjectCount} 專案`);
-      summary.textContent = !hostFilters.size && !projectFilter ? parts.join(' · ') : '';
+      if (latestTagCount > 0) parts.push(`${latestTagCount} 標籤`);
+      summary.textContent = !hostFilters.size && !projectFilter && !tagFilter ? parts.join(' · ') : '';
       const chips = [];
       for (const name of hostFilters) {
         chips.push(`<button type="button" class="filter-chip" data-clear-host="${escapeHtml(name)}" aria-label="移除主機篩選 ${escapeHtml(name)}">${escapeHtml(name)} ×</button>`);
@@ -12291,6 +12916,10 @@
       if (projectFilter) {
         const projLabel = selectedProject || projectFilter;
         chips.push(`<button type="button" class="filter-chip" data-clear-project="1" aria-label="移除專案篩選 ${escapeHtml(projLabel)}">專案：${escapeHtml(projLabel)} ×</button>`);
+      }
+      if (tagFilter) {
+        const tagLabel = selectedTag || tagFilter;
+        chips.push(`<button type="button" class="filter-chip" data-clear-tag="1" aria-label="移除標籤篩選 ${escapeHtml(tagLabel)}">標籤：#${escapeHtml(tagLabel)} ×</button>`);
       }
       if (chips.length > 1) {
         chips.push(`<button type="button" class="filter-clear-all" data-clear-filters="1">全部清除</button>`);
@@ -12324,9 +12953,15 @@
         if (latestPayload) render(latestPayload);
         return;
       }
+      if (event.target.closest('[data-clear-tag]')) {
+        setTagFilter('');
+        if (latestPayload) render(latestPayload);
+        return;
+      }
       if (event.target.closest('[data-clear-filters]')) {
         hostFilters.clear();
         setProjectFilter('');
+        setTagFilter('');
         if (latestPayload) render(latestPayload);
       }
     });
@@ -12352,6 +12987,12 @@
       const button = event.target.closest('[data-project-filter]');
       if (!button) return;
       setProjectFilter(button.dataset.projectFilter);
+      if (latestPayload) render(latestPayload);
+    });
+    document.getElementById('tag-filters').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-tag-filter]');
+      if (!button) return;
+      setTagFilter(button.dataset.tagFilter);
       if (latestPayload) render(latestPayload);
     });
     document.getElementById('settings-usage').addEventListener('change', (event) => {
@@ -12392,6 +13033,7 @@
     });
     document.getElementById('other-project-wait').addEventListener('click', () => {
       setProjectFilter('');
+      setTagFilter('');
       if (latestPayload) render(latestPayload);
       document.querySelector('#project-filters [data-project-filter=""]')?.focus();
       jumpToGroup('wait');
@@ -12543,6 +13185,7 @@
       else if (tableViewerOpen) closeTableViewer();
       else if (readerOpen && readerComposeExpanded) setReaderComposeExpanded(false);
       else if (readerOpen) closeReader();
+      else if (sheetOpen && sheetMetaOpen) closeSheetMetaEditor();
       else if (sheetOpen) closeSheet();
     });
     window.addEventListener('popstate', () => {
@@ -12632,6 +13275,103 @@
       } finally { btn.disabled = sheetModelBusy; btn.textContent = '重新偵測'; }
     });
     document.getElementById('sheet-model-apply').addEventListener('click', () => applySheetModelSwitch());
+    document.getElementById('sheet-title').addEventListener('click', () => {
+      const current = latestAgents.find(row => agentKey(row) === selectedKey);
+      if (!current || !current.tracked) return;
+      if (sheetMetaOpen) closeSheetMetaEditor(current);
+      else openSheetMetaEditor(current);
+    });
+    document.getElementById('sheet-tags').addEventListener('click', (event) => {
+      if (!event.target.closest('[data-toggle-meta]') && !event.target.closest('.tag-pill')) return;
+      const current = latestAgents.find(row => agentKey(row) === selectedKey);
+      if (!current || !current.tracked) return;
+      if (sheetMetaOpen) closeSheetMetaEditor(current);
+      else openSheetMetaEditor(current);
+    });
+    document.getElementById('sheet-custom-title').addEventListener('input', () => {
+      sheetMetaTitleDraft = document.getElementById('sheet-custom-title').value;
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      renderSheetMetaEditor();
+    });
+    document.getElementById('sheet-custom-title').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        saveSheetMeta();
+      }
+    });
+    document.getElementById('sheet-title-use-agent').addEventListener('click', () => {
+      const current = latestAgents.find(row => agentKey(row) === selectedKey);
+      const autoTitle = sessionLabel(current);
+      if (!autoTitle) return;
+      sheetMetaTitleDraft = autoTitle;
+      document.getElementById('sheet-custom-title').value = sheetMetaTitleDraft;
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      renderSheetMetaEditor(current);
+    });
+    document.getElementById('sheet-title-clear').addEventListener('click', () => {
+      sheetMetaTitleDraft = '';
+      document.getElementById('sheet-custom-title').value = '';
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      renderSheetMetaEditor();
+    });
+    document.getElementById('sheet-tag-input').addEventListener('input', () => {
+      const input = document.getElementById('sheet-tag-input');
+      if (/[,，]/.test(input.value)) {
+        addDraftTagsFromText(input.value);
+        input.value = '';
+      }
+      renderSheetMetaEditor();
+    });
+    document.getElementById('sheet-tag-input').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+        event.preventDefault();
+        const input = document.getElementById('sheet-tag-input');
+        if (input.value.trim()) {
+          sheetMetaStatus = '';
+          sheetMetaTone = '';
+          addDraftTagsFromText(input.value);
+          input.value = '';
+          renderSheetMetaEditor();
+        } else if (event.key === 'Enter') {
+          saveSheetMeta();
+        }
+      }
+    });
+    document.getElementById('sheet-tag-add').addEventListener('click', () => {
+      const input = document.getElementById('sheet-tag-input');
+      if (!input.value.trim()) return;
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      addDraftTagsFromText(input.value);
+      input.value = '';
+      renderSheetMetaEditor();
+    });
+    document.getElementById('sheet-tag-chips').addEventListener('click', (event) => {
+      if (sheetMetaBusy) return;
+      const btn = event.target.closest('[data-remove-tag]');
+      if (!btn) return;
+      const idx = Number(btn.dataset.removeTag);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= sheetMetaTagsDraft.length) return;
+      sheetMetaTagsDraft = sheetMetaTagsDraft.filter((_, i) => i !== idx);
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      renderSheetMetaEditor();
+    });
+    document.getElementById('sheet-tag-suggestions').addEventListener('click', (event) => {
+      if (sheetMetaBusy) return;
+      const btn = event.target.closest('[data-pick-tag]');
+      if (!btn) return;
+      sheetMetaStatus = '';
+      sheetMetaTone = '';
+      addDraftTagsFromText(btn.dataset.pickTag);
+      document.getElementById('sheet-tag-input').value = '';
+      renderSheetMetaEditor();
+    });
+    document.getElementById('sheet-meta-cancel').addEventListener('click', () => closeSheetMetaEditor());
+    document.getElementById('sheet-meta-save').addEventListener('click', () => saveSheetMeta());
     let drag = null;
     function resetDrag() {
       drag = null;
@@ -13845,11 +14585,13 @@
       const hosts = [];
       const agents = [];
       const summaries = [];
+      const knownTagLists = [];
       for (const slice of hostSliceByName.values()) {
         const host = slice.hosts && slice.hosts[0];
         if (host) hosts.push(host);
         if (slice.agents) agents.push(...slice.agents);
         if (slice.summary) summaries.push(slice.summary);
+        if (Array.isArray(slice.known_tags)) knownTagLists.push(slice.known_tags);
       }
       hosts.sort((a, b) => {
         const ap = a.pending ? 1 : 0, bp = b.pending ? 1 : 0;
@@ -13863,7 +14605,11 @@
       for (const part of summaries) {
         for (const key of Object.keys(summary)) summary[key] += Number(part[key] || 0);
       }
-      return { ok: true, hosts, agents, summary, version: version || (latestPayload && latestPayload.version) || '' };
+      return {
+        ok: true, hosts, agents, summary,
+        known_tags: mergeKnownTagLists(knownTagLists),
+        version: version || (latestPayload && latestPayload.version) || '',
+      };
     }
 
     function applyHostSlice(slice, version) {
@@ -13874,6 +14620,7 @@
         hosts: [host],
         agents: slice.agents || [],
         summary: slice.summary || {},
+        known_tags: Array.isArray(slice.known_tags) ? slice.known_tags : [],
       });
       render(assembleFleet(version || slice.version));
       markSuccess();

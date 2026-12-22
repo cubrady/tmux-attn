@@ -241,7 +241,7 @@ def enable_wal(con, timeout=3):
 # Bump when migrate_schema() gains a step. Every step is idempotent, so a connection that
 # races the first migration (hooks are separate processes) is harmless, and an older
 # release that ignores user_version simply re-runs its own steps.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def migrate_schema(con):
@@ -285,6 +285,7 @@ def migrate_schema(con):
         ('hint_model', "TEXT DEFAULT ''"),
         ('hint_effort', "TEXT DEFAULT ''"),
         ('hint_model_at', 'REAL DEFAULT 0'),
+        ('session_id', "TEXT DEFAULT ''"),
     ]:
         if column not in {r[1] for r in con.execute('PRAGMA table_info(panes)')}:
             try:
@@ -304,6 +305,21 @@ def migrate_schema(con):
             socket TEXT, pane TEXT, pid TEXT, data TEXT NOT NULL,
             revision INTEGER NOT NULL DEFAULT 1, seen REAL NOT NULL,
             PRIMARY KEY(socket,pane,pid))''')
+    con.execute('''CREATE TABLE IF NOT EXISTS session_meta (
+        session_key TEXT PRIMARY KEY,
+        agent TEXT NOT NULL DEFAULT '',
+        custom_title TEXT NOT NULL DEFAULT '',
+        tags TEXT NOT NULL DEFAULT '[]',
+        updated_at REAL NOT NULL DEFAULT 0,
+        last_seen_at REAL NOT NULL DEFAULT 0)''')
+    con.execute('''CREATE TABLE IF NOT EXISTS session_meta_panes (
+        socket TEXT NOT NULL,
+        pane TEXT NOT NULL,
+        pid TEXT NOT NULL,
+        custom_title TEXT NOT NULL DEFAULT '',
+        tags TEXT NOT NULL DEFAULT '[]',
+        updated_at REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY(socket,pane,pid))''')
 
 
 def db():
@@ -2114,9 +2130,11 @@ def record(con, sock, pane, pid, agent, state, reason, needs_review=False, event
             # Source-bound previews, transcripts and hints describe one CLI session;
             # a pane reused by another agent or OpenCode session must not inherit them.
             con.execute("""UPDATE panes SET hint_title='',hint_model='',hint_effort='',hint_model_at=0,
-                transcript_path='',reset_path='',preview_users='[]',preview_agent='',preview_revision=0,
+                session_id='',transcript_path='',reset_path='',preview_users='[]',preview_agent='',preview_revision=0,
                 preview_mtime=0,handoff_response='',handoff_revision=0
                 WHERE socket=? AND pane=? AND pid=?""",
+                        (sock, pane, pid))
+            con.execute('DELETE FROM session_meta_panes WHERE socket=? AND pane=? AND pid=?',
                         (sock, pane, pid))
         notify = became_wait
         revision = con.execute('SELECT revision FROM panes WHERE socket=? AND pane=? AND pid=?',
@@ -2878,11 +2896,340 @@ def reset_pane_conversation(sock, pane, pid):
         with con:
             if row['agent'] == 'codex':
                 con.execute('DELETE FROM codex_sessions WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid))
+            con.execute('DELETE FROM session_meta_panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid))
             return bool(con.execute(
                 """UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,preview_revision=0,
-                   handoff_response='',handoff_revision=0,reset_path=?
+                   handoff_response='',handoff_revision=0,session_id='',reset_path=?
                    WHERE socket=? AND pane=? AND pid=? AND revision=?""",
                 (ended or row['reset_path'] or '', sock, pane, pid, revision)).rowcount)
+
+
+SESSION_META_TITLE_CHARS = 80
+SESSION_META_MAX_TAGS = 5
+SESSION_META_TAG_CHARS = 24
+SESSION_META_TTL_S = 90 * 86400
+SESSION_META_MAX_ROWS = 2000
+SESSION_META_KNOWN_TAGS_LIMIT = 100
+SESSION_META_TOUCH_INTERVAL_S = 3600
+SESSION_META_FRESH_WAIT_S = 1.5
+SESSION_KEY_RE = re.compile(r'^[a-z0-9_-]{1,24}:[0-9a-f]{24}\Z')
+_UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z', re.I)
+_TRAILING_UUID_RE = re.compile(r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\Z', re.I)
+
+
+def sanitize_session_key(value):
+    return value if isinstance(value, str) and SESSION_KEY_RE.match(value) else ''
+
+
+def sanitize_custom_title(value):
+    if not isinstance(value, str):
+        return ''
+    return clean(value, SESSION_META_TITLE_CHARS).strip()
+
+
+def _normalize_one_tag(value):
+    if not isinstance(value, str):
+        return ''
+    text = re.sub(r'\s+', ' ', clean(value, SESSION_META_TAG_CHARS * 2)).strip()
+    text = text.lstrip('#').strip()
+    return text[:SESSION_META_TAG_CHARS].strip()
+
+
+def sanitize_session_tags(value, limit=SESSION_META_MAX_TAGS):
+    if not isinstance(value, list):
+        return []
+    result, seen = [], set()
+    for raw in value:
+        tag = _normalize_one_tag(raw)
+        if not tag:
+            continue
+        key = tag.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(tag)
+        if len(result) >= limit:
+            break
+    return result
+
+
+def sanitize_known_tags(value, limit=SESSION_META_KNOWN_TAGS_LIMIT):
+    return sanitize_session_tags(value, limit=limit)
+
+
+def merge_known_tags(tag_lists, limit=SESSION_META_KNOWN_TAGS_LIMIT):
+    merged, seen = [], set()
+    for items_list in tag_lists:
+        if not isinstance(items_list, list):
+            continue
+        for raw in items_list:
+            tag = _normalize_one_tag(raw)
+            if not tag:
+                continue
+            key = tag.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(tag)
+            if len(merged) >= limit:
+                return merged
+    return merged
+
+
+def validate_session_meta_input(payload):
+    """Strictly validate user-submitted custom_title and tags for /api/session-meta."""
+    raw_title = payload.get('custom_title', '')
+    if raw_title is None:
+        raw_title = ''
+    if not isinstance(raw_title, str):
+        return '', [], 'custom_title must be a string'
+    title_clean = ''.join(c for c in raw_title if c.isprintable()).strip()
+    if len(title_clean) > SESSION_META_TITLE_CHARS:
+        return '', [], f'custom_title must be at most {SESSION_META_TITLE_CHARS} characters'
+    raw_tags = payload.get('tags', [])
+    if raw_tags is None:
+        raw_tags = []
+    if not isinstance(raw_tags, list):
+        return '', [], 'tags must be a list of strings'
+    tags, seen = [], set()
+    for entry in raw_tags:
+        if not isinstance(entry, str):
+            return '', [], 'each tag must be a string'
+        text = re.sub(r'\s+', ' ', ''.join(c for c in entry if c.isprintable())).strip().lstrip('#').strip()
+        if not text:
+            continue
+        if len(text) > SESSION_META_TAG_CHARS:
+            return '', [], f'each tag must be at most {SESSION_META_TAG_CHARS} characters'
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        tags.append(text)
+        if len(tags) > SESSION_META_MAX_TAGS:
+            return '', [], f'at most {SESSION_META_MAX_TAGS} tags are allowed'
+    return title_clean, tags, ''
+
+
+def _decode_stored_tags(raw):
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return []
+    return sanitize_session_tags(parsed)
+
+
+def _uuid_stem_from_path(path):
+    if not path:
+        return ''
+    stem = Path(path).stem
+    return stem.lower() if _UUID_RE.match(stem) else ''
+
+
+def _agy_conversation_id_from_path(path):
+    if not path:
+        return ''
+    parts = Path(path).parts
+    if (len(parts) >= 4 and parts[-3:-1] == ('.system_generated', 'logs')
+            and parts[-1] in ('transcript.jsonl', 'transcript_full.jsonl')):
+        return parts[-4].strip()
+    return ''
+
+
+def _codex_thread_id_from_path(path):
+    if not path:
+        return ''
+    match = _TRAILING_UUID_RE.search(Path(path).stem)
+    return match.group(1).lower() if match else ''
+
+
+def canonical_session_key(con, row):
+    """Derive a stable, privacy-safe key for a bound conversation so metadata survives resume."""
+    agent = clean(row.get('agent') or '', 24).lower()
+    if not agent:
+        return ''
+    reset_path = row.get('reset_path') or ''
+    raw_tpath = row.get('transcript_path') or ''
+    tpath = '' if (raw_tpath and raw_tpath == reset_path) else raw_tpath
+    sid = clean(row.get('session_id') or '', 200).strip()
+    event_key = clean(row.get('event_key') or '', 240).strip()
+    raw_id = ''
+    if agent == 'codex':
+        mapping = con.execute(
+            'SELECT thread_id FROM codex_sessions WHERE socket=? AND pane=? AND pid=?',
+            (row.get('socket') or '', row.get('pane') or '', row.get('pid') or ''),
+        ).fetchone() if con is not None else None
+        if mapping and mapping['thread_id']:
+            raw_id = str(mapping['thread_id']).strip().lower()
+        elif sid:
+            raw_id = sid.lower() if _UUID_RE.match(sid) else sid
+        elif tpath:
+            raw_id = _codex_thread_id_from_path(tpath) or os.path.normpath(tpath)
+    elif agent == 'agy':
+        t_id = _agy_conversation_id_from_path(tpath) if tpath else ''
+        if t_id:
+            raw_id = t_id
+        elif sid:
+            raw_id = sid
+        elif event_key:
+            conv = event_key.partition(':')[0].strip()
+            if conv:
+                raw_id = conv
+        elif tpath:
+            raw_id = os.path.normpath(tpath)
+    elif agent == 'opencode':
+        raw_id = sid or event_key
+    elif agent == 'grok':
+        raw_id = sid or event_key.partition('/')[0].strip()
+    elif agent == 'claude':
+        t_id = _uuid_stem_from_path(tpath) if tpath else ''
+        if t_id:
+            raw_id = t_id
+        elif sid:
+            raw_id = sid.lower() if _UUID_RE.match(sid) else sid
+        elif tpath:
+            raw_id = os.path.normpath(tpath)
+    elif agent == 'cursor':
+        t_id = _uuid_stem_from_path(tpath) if tpath else ''
+        if t_id:
+            raw_id = t_id
+        elif sid:
+            raw_id = sid.lower() if _UUID_RE.match(sid) else sid
+        elif tpath:
+            raw_id = os.path.normpath(tpath)
+    elif agent == 'pi':
+        if tpath:
+            raw_id = os.path.normpath(tpath)
+        elif sid:
+            raw_id = sid
+    else:
+        raw_id = sid or (os.path.normpath(tpath) if tpath else '')
+    if not raw_id:
+        return ''
+    digest = hashlib.sha256(raw_id.encode('utf-8')).hexdigest()[:24]
+    return f'{agent}:{digest}'
+
+
+def attach_session_meta(con, sock, rows, now=None):
+    """Attach saved custom_title/tags to live rows, promoting unbound pane metadata once a conversation binds."""
+    if not rows:
+        return rows
+    if con is None:
+        for row in rows:
+            row.setdefault('session_key', '')
+            row.setdefault('custom_title', '')
+            row.setdefault('tags', [])
+        return rows
+    now = time.time() if now is None else float(now)
+    pending_rows = {
+        (r['pane'], r['pid']): (
+            sanitize_custom_title(r['custom_title']),
+            _decode_stored_tags(r['tags']),
+            float(r['updated_at'] or 0),
+        )
+        for r in con.execute(
+            'SELECT pane, pid, custom_title, tags, updated_at FROM session_meta_panes WHERE socket=?',
+            (sock,),
+        ).fetchall()
+    }
+    row_keys = []
+    promotions = []
+    for row in rows:
+        skey = canonical_session_key(con, row)
+        row_keys.append(skey)
+        pending = pending_rows.get((row['pane'], row['pid']))
+        if skey and pending:
+            promotions.append((skey, row.get('agent') or '', row['pane'], row['pid'], pending))
+    if promotions:
+        with (nullcontext() if con.in_transaction else con):
+            for skey, agent_name, pane, pid, pending in promotions:
+                p_title, p_tags, p_updated = pending
+                existing = con.execute(
+                    'SELECT updated_at FROM session_meta WHERE session_key=?', (skey,)
+                ).fetchone()
+                if not existing or p_updated >= float(existing['updated_at'] or 0):
+                    if p_title or p_tags:
+                        con.execute(
+                            '''INSERT INTO session_meta(session_key,agent,custom_title,tags,updated_at,last_seen_at)
+                               VALUES(?,?,?,?,?,?) ON CONFLICT(session_key) DO UPDATE SET
+                               agent=excluded.agent,custom_title=excluded.custom_title,
+                               tags=excluded.tags,updated_at=excluded.updated_at,last_seen_at=excluded.last_seen_at''',
+                            (skey, clean(agent_name, 24), p_title,
+                             json.dumps(p_tags, ensure_ascii=False), p_updated, now),
+                        )
+                con.execute('DELETE FROM session_meta_panes WHERE socket=? AND pane=? AND pid=?',
+                            (sock, pane, pid))
+                pending_rows.pop((pane, pid), None)
+    wanted = sorted({k for k in row_keys if k})
+    saved = {}
+    if wanted:
+        placeholders = ','.join('?' for _ in wanted)
+        for r in con.execute(
+            f'SELECT session_key, custom_title, tags, last_seen_at FROM session_meta WHERE session_key IN ({placeholders})',
+            wanted,
+        ).fetchall():
+            saved[r['session_key']] = (
+                sanitize_custom_title(r['custom_title']),
+                _decode_stored_tags(r['tags']),
+                float(r['last_seen_at'] or 0),
+            )
+    to_touch = []
+    for row, skey in zip(rows, row_keys):
+        row['session_key'] = skey
+        meta = saved.get(skey) if skey else None
+        if meta is not None:
+            m_title, m_tags, m_last_seen = meta
+            row['custom_title'] = m_title
+            row['tags'] = list(m_tags)
+            if now - m_last_seen >= SESSION_META_TOUCH_INTERVAL_S:
+                to_touch.append(skey)
+        else:
+            pending = pending_rows.get((row['pane'], row['pid']))
+            if pending is not None:
+                p_title, p_tags, _ = pending
+                row['custom_title'] = p_title
+                row['tags'] = list(p_tags)
+            else:
+                row['custom_title'] = ''
+                row['tags'] = []
+    if to_touch:
+        unique_touch = sorted(set(to_touch))
+        placeholders = ','.join('?' for _ in unique_touch)
+        with (nullcontext() if con.in_transaction else con):
+            con.execute(
+                f'UPDATE session_meta SET last_seen_at=? WHERE session_key IN ({placeholders})',
+                [now, *unique_touch],
+            )
+    return rows
+
+
+def known_session_tags(con, limit=SESSION_META_KNOWN_TAGS_LIMIT):
+    """Recently used tags across persisted conversations and pending panes for autocomplete."""
+    if con is None:
+        return []
+    rows = con.execute(
+        '''SELECT tags, updated_at FROM session_meta WHERE tags<>'[]'
+           UNION ALL
+           SELECT tags, updated_at FROM session_meta_panes WHERE tags<>'[]'
+           ORDER BY updated_at DESC LIMIT 400'''
+    ).fetchall()
+    return merge_known_tags([_decode_stored_tags(r['tags']) for r in rows], limit=limit)
+
+
+def prune_session_meta(now=None):
+    """Retain session titles/tags for 90 days (capped at 2,000 rows) so resumed sessions recover them."""
+    now = time.time() if now is None else float(now)
+    cutoff = now - SESSION_META_TTL_S
+    with closing(db()) as con, con:
+        con.execute('DELETE FROM session_meta WHERE MAX(updated_at, last_seen_at) < ?', (cutoff,))
+        con.execute(
+            '''DELETE FROM session_meta WHERE session_key NOT IN (
+                   SELECT session_key FROM session_meta
+                   ORDER BY MAX(updated_at, last_seen_at) DESC LIMIT ?
+               )''',
+            (SESSION_META_MAX_ROWS,),
+        )
 
 
 RETRY_AGENTS = {'agy', 'claude', 'codex'}
@@ -3850,8 +4197,12 @@ def remember_hints(con, sock, pane, pid, hints, session_key='', agent='opencode'
                event_key=session_key, replace_identity=True, clear_source=True)
     elif session_key and not existing['event_key']:
         with con:
-            con.execute('UPDATE panes SET event_key=? WHERE socket=? AND pane=? AND pid=?',
-                        (session_key, sock, pane, pid))
+            con.execute('UPDATE panes SET event_key=?, session_id=? WHERE socket=? AND pane=? AND pid=?',
+                        (session_key, session_key, sock, pane, pid))
+    elif session_key and agent == 'opencode':
+        with con:
+            con.execute("UPDATE panes SET session_id=? WHERE socket=? AND pane=? AND pid=? AND session_id<>?",
+                        (session_key, sock, pane, pid, session_key))
     assignments = ','.join(f'{column}=?' for column in hints)
     with con:
         con.execute(f'UPDATE panes SET {assignments} WHERE socket=? AND pane=? AND pid=?',
@@ -3916,6 +4267,9 @@ def grok_event(event, data):
             prompt_id = old_prompt
         revision = record(con, *target, 'grok', *state, event_key=session_id + '/' + prompt_id,
                           replace_identity=changed, clear_source=changed)
+        if session_id:
+            con.execute('UPDATE panes SET session_id=? WHERE socket=? AND pane=? AND pid=?',
+                        (session_id, *target))
         if event == 'UserPromptSubmit':
             remember_preview(con, *target, user=hook_user_text(data), expected_revision=revision)
         elif event in ('Stop', 'StopCancelled', 'StopFailure') and data['last_assistant_message']:
@@ -3953,6 +4307,14 @@ def event_command(agent, event):
             return
         hints = event_hints(agent, data)
         session_key = clean(data.get('session_id'), 200) if agent == 'opencode' else ''
+        incoming_session_id = ''
+        if isinstance(data, dict):
+            if agent == 'agy':
+                incoming_session_id = clean(data.get('conversationId') or data.get('session_id') or '', 200)
+            elif agent == 'cursor':
+                incoming_session_id = clean(data.get('conversation_id') or data.get('session_id') or '', 200)
+            else:
+                incoming_session_id = clean(data.get('session_id') or '', 200)
         agy_turn_key = ''
         if agent == 'agy' and isinstance(data, dict):
             conv_id = clean(data.get('conversationId') or '', 120)
@@ -4023,9 +4385,12 @@ def event_command(agent, event):
                         # record() leaves the revision alone when the state did not change, so bump it here:
                         # a poll that read the row before the reset must not be able to write the old cache back.
                         con.execute('''UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,
-                            preview_revision=0,handoff_response='',handoff_revision=0,reset_path='',transcript_path=?,revision=revision+1
+                            preview_revision=0,handoff_response='',handoff_revision=0,reset_path='',
+                            transcript_path=?,session_id=?,revision=revision+1
                             WHERE socket=? AND pane=? AND pid=? AND revision=?''',
-                            (clean(transcript, 500), sock, pane, pid, recorded_revision))
+                            (clean(transcript, 500), incoming_session_id, sock, pane, pid, recorded_revision))
+                        con.execute('DELETE FROM session_meta_panes WHERE socket=? AND pane=? AND pid=?',
+                                    (sock, pane, pid))
                 elif user_text or agent_text or (transcript and not (is_start_event and existing_unread and (existing['transcript_path'] or ''))):
                     if not con.execute('SELECT 1 FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid)).fetchone():
                         record(con, sock, pane, pid, agent, 'IDLE', 'Registered; no new work yet')
@@ -4037,6 +4402,18 @@ def event_command(agent, event):
                         expected_revision=recorded_revision,
                     )
                 remember_hints(con, sock, pane, pid, hints, session_key, agent=agent)
+                keep_unread_identity = bool(
+                    is_start_event and existing_unread
+                    and ((existing['transcript_path'] or '') or (existing['session_id'] or ''))
+                )
+                if incoming_session_id and not (reset_session and recorded_revision is not None) and not keep_unread_identity:
+                    if not con.execute('SELECT 1 FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid)).fetchone():
+                        record(con, sock, pane, pid, agent, 'IDLE', 'Registered; no new work yet')
+                    with con:
+                        con.execute(
+                            'UPDATE panes SET session_id=? WHERE socket=? AND pane=? AND pid=? AND session_id<>?',
+                            (incoming_session_id, sock, pane, pid, incoming_session_id),
+                        )
     except Exception as exc:
         STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
         append_capped_log(STATE / 'hook-errors.log', f'{time.time():.0f} {agent}/{event}: {type(exc).__name__}: {exc}\n')
@@ -4152,6 +4529,7 @@ def items(con, sock, live, all_states=False, now=None):
         item['pending'] = pending and not snoozed and stable
         if item['pending'] or all_states:
             result.append(item)
+    attach_session_meta(con, sock, result, now=now)
     result.sort(key=lambda x: (0 if x['pending'] and x['state'] == 'WAIT' else 1 if x['pending'] else 2, -x['updated'], x['pane']))
     return result, running
 
@@ -4736,6 +5114,18 @@ def tag_host(payload, host):
         item.pop('activity', None)
         if safe_activity is not None:
             item['activity'] = safe_activity
+        safe_session_key = sanitize_session_key(item.get('session_key'))
+        item.pop('session_key', None)
+        if safe_session_key:
+            item['session_key'] = safe_session_key
+        safe_custom_title = sanitize_custom_title(item.get('custom_title'))
+        item.pop('custom_title', None)
+        if safe_custom_title:
+            item['custom_title'] = safe_custom_title
+        safe_tags = sanitize_session_tags(item.get('tags'))
+        item.pop('tags', None)
+        if safe_tags:
+            item['tags'] = safe_tags
         agents.append(item)
     # Reclassify older peers too; their summary may still count viewed results as review.
     return agents, attention_summary(agents)
@@ -4967,6 +5357,7 @@ class FeedSnapshots:
             row['error'] = metadata['last_error']
         agents, summary = tag_host(payload, name)
         return {'ok': True, 'agents': agents, 'summary': summary, 'hosts': [row],
+                'known_tags': sanitize_known_tags(payload.get('known_tags')),
                 'version': install_version(), 'snapshot': metadata}
 
     def host(self, name):
@@ -4980,6 +5371,7 @@ class FeedSnapshots:
         return web_later_fleet({'ok': True, 'version': install_version(),
                                'agents': sorted([row for part in parts for row in part['agents']], key=agent_sort_key),
                                'hosts': [host for part in parts for host in part['hosts']],
+                               'known_tags': merge_known_tags([part.get('known_tags', []) for part in parts]),
                                'summary': merge_summaries(part['summary'] for part in parts)})
 
     def invalidate(self, host=''):
@@ -7939,6 +8331,9 @@ def agents_payload(con, sock=None, live=None, now=None):
             **({'retry': row['retry']} if 'retry' in row else {}),
             'project': labels.get(row['path'], Path(row['path']).name if row.get('path') else ''),
             'title': title,
+            'session_key': row.get('session_key') or '',
+            'custom_title': row.get('custom_title') or '',
+            'tags': list(row.get('tags') or []),
             'path': row.get('path', ''),
             'repo': env['repo'],
             'project_technology': project_technology(row.get('path', '')),
@@ -7967,6 +8362,15 @@ def agents_payload(con, sock=None, live=None, now=None):
         if activity is not None:
             agent_row['activity'] = activity
         agents.append(agent_row)
+    pending_meta = {
+        (r['pane'], r['pid']): {
+            'custom_title': sanitize_custom_title(r['custom_title']),
+            'tags': _decode_stored_tags(r['tags']),
+        }
+        for r in (con.execute(
+            'SELECT pane, pid, custom_title, tags FROM session_meta_panes WHERE socket=?', (sock,)
+        ).fetchall() if con is not None else ())
+    }
     for key, meta in live.items():
         if key in tracked_keys:
             continue
@@ -7999,11 +8403,15 @@ def agents_payload(con, sock=None, live=None, now=None):
         }
         if agent_name:
             # Known agent CLI is interactive even before the first hook event lands.
+            pmeta = pending_meta.get((meta['pane'], meta['pid'])) or {}
             row = base | {
                 'agent': agent_name,
                 'cli': cli_label(agent_name),
                 'tracked': True,
                 'title': pane_session_title(meta.get('pane_title'), meta.get('path', ''), command),
+                'session_key': '',
+                'custom_title': pmeta.get('custom_title') or '',
+                'tags': list(pmeta.get('tags') or []),
                 'state': 'IDLE',
                 'needs_review': False,
                 'unread': False,
@@ -8036,6 +8444,7 @@ def agents_payload(con, sock=None, live=None, now=None):
         'ok': True,
         'summary': attention_summary(agents),
         'agents': agents,
+        'known_tags': known_session_tags(con),
     }
 
 
@@ -8080,8 +8489,13 @@ def inbox_lines(rows):
             if reviewed:
                 label += ' · 已查看'
             reason = display_reason(item, reviewed)
-            lines.extend([(identity, f'{label} · {item["agent"]} · {age(item["updated"])}'),
-                          (identity, f'{Path(item["path"]).name} / {item["window"]}'),
+            tags = sanitize_session_tags(item.get('tags'))
+            tag_suffix = (' · ' + ' '.join('#' + tag for tag in tags[:3])) if tags else ''
+            location = f'{Path(item["path"]).name} / {item["window"]}'
+            custom_title = sanitize_custom_title(item.get('custom_title'))
+            heading = f'{custom_title} · {location}' if custom_title else location
+            lines.extend([(identity, f'{label} · {item["agent"]} · {age(item["updated"])}{tag_suffix}'),
+                          (identity, heading),
                           (identity, reason)])
     return lines
 
@@ -8161,7 +8575,8 @@ def sidebar(win, popup=False, client=None):
                 message = '尚無回覆可查看'
             else:
                 acknowledge(con, item, 300 if key == ord('1') else 0)
-                message = ('暫緩 5 分鐘' if key == ord('1') else '已查看') + ' · ' + Path(item['path']).name
+                target_label = sanitize_custom_title(item.get('custom_title')) or Path(item['path']).name
+                message = ('暫緩 5 分鐘' if key == ord('1') else '已查看') + ' · ' + target_label
             message_until = time.monotonic() + 4
         elif key in (10,13,curses.KEY_ENTER) and rows:
             try:
@@ -8200,7 +8615,7 @@ def prune_stale_panes(con, sock, live):
     live_keys = set(live)
     removed = 0
     with con:
-        for table in ('panes', 'codex_sessions', 'agent_retries', 'agent_retry_hooks'):
+        for table in ('panes', 'codex_sessions', 'agent_retries', 'agent_retry_hooks', 'session_meta_panes'):
             for row in con.execute(f'SELECT pane, pid FROM {table} WHERE socket=?', (sock,)).fetchall():
                 if (row['pane'], row['pid']) in live_keys:
                     continue
@@ -9425,6 +9840,99 @@ def dispatch_ack(payload):
             return 200, {'ok': True, 'pane': pane, 'pid': pid, 'host': local,
                          'revision': row['revision'], 'acknowledged': saved,
                          'unread': saved < row['revision'], 'reviewed': saved >= row['revision']}
+    except Exception as exc:
+        return 500, {'ok': False, 'error': type(exc).__name__}
+
+
+def dispatch_session_meta(payload):
+    """Save or clear a session's independent custom_title and tags on its owning host."""
+    if not isinstance(payload, dict):
+        return 400, {'ok': False, 'error': 'invalid json'}
+    pane = clean(payload.get('pane') or '')
+    pid = clean(str(payload.get('pid') or ''))
+    host = clean(payload.get('host') or '')
+    if not pane or not pid:
+        return 400, {'ok': False, 'error': 'pane and pid are required'}
+    custom_title, tags, err = validate_session_meta_input(payload)
+    if err:
+        return 400, {'ok': False, 'error': err}
+    local = local_host_name()
+    if host and host != local and not payload.get('_local_only'):
+        peer = next((row for row in load_peers() if row['name'] == host), None)
+        if not peer:
+            return 404, {'ok': False, 'error': f'unknown host {host}'}
+        try:
+            request = Request(
+                peer['url'].rstrip('/') + '/api/session-meta',
+                data=json.dumps({
+                    'pane': pane, 'pid': pid, 'custom_title': custom_title, 'tags': tags,
+                    '_local_only': True,
+                }).encode(),
+                headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
+                method='POST',
+            )
+            with peer_urlopen(request, timeout=3 + SESSION_META_FRESH_WAIT_S) as response:
+                data = json.loads(response.read().decode())
+            return (200 if data.get('ok') else 502), data
+        except HTTPError as exc:
+            if exc.code == 404:
+                return 404, {'ok': False, 'error': '來源主機尚未更新，請更新後再編輯標題與標籤'}
+            try:
+                return exc.code, json.loads(exc.read().decode())
+            except (ValueError, UnicodeError):
+                return 502, {'ok': False, 'error': f'peer session metadata update failed: HTTP {exc.code}'}
+        except Exception as exc:
+            return 502, {'ok': False, 'error': f'peer session metadata update failed: {type(exc).__name__}'}
+    try:
+        sock = resolve_socket()
+        live = live_panes(sock)
+        meta = live.get((pane, pid))
+        if not meta:
+            return 409, {'ok': False, 'error': 'pane is not live'}
+        now = time.time()
+        with closing(db()) as con, con:
+            con.execute('BEGIN IMMEDIATE')
+            row = con.execute('SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?',
+                              (sock, pane, pid)).fetchone()
+            if row:
+                row_dict = dict(row)
+                skey = canonical_session_key(con, row_dict)
+                agent_name = row_dict.get('agent') or ''
+            else:
+                agent_name = known_agent_from_command(meta.get('command') or '')
+                if not agent_name:
+                    return 409, {'ok': False, 'error': 'pane is not a tracked coding agent'}
+                skey = ''
+            if skey:
+                con.execute('DELETE FROM session_meta_panes WHERE socket=? AND pane=? AND pid=?',
+                            (sock, pane, pid))
+                if custom_title or tags:
+                    con.execute(
+                        '''INSERT INTO session_meta(session_key,agent,custom_title,tags,updated_at,last_seen_at)
+                           VALUES(?,?,?,?,?,?) ON CONFLICT(session_key) DO UPDATE SET
+                           agent=excluded.agent,custom_title=excluded.custom_title,
+                           tags=excluded.tags,updated_at=excluded.updated_at,last_seen_at=excluded.last_seen_at''',
+                        (skey, clean(agent_name, 24), custom_title,
+                         json.dumps(tags, ensure_ascii=False), now, now),
+                    )
+                else:
+                    con.execute('DELETE FROM session_meta WHERE session_key=?', (skey,))
+            else:
+                if custom_title or tags:
+                    con.execute(
+                        '''INSERT INTO session_meta_panes(socket,pane,pid,custom_title,tags,updated_at)
+                           VALUES(?,?,?,?,?,?) ON CONFLICT(socket,pane,pid) DO UPDATE SET
+                           custom_title=excluded.custom_title,tags=excluded.tags,updated_at=excluded.updated_at''',
+                        (sock, pane, pid, custom_title, json.dumps(tags, ensure_ascii=False), now),
+                    )
+                else:
+                    con.execute('DELETE FROM session_meta_panes WHERE socket=? AND pane=? AND pid=?',
+                                (sock, pane, pid))
+            return 200, {
+                'ok': True, 'host': local, 'pane': pane, 'pid': pid,
+                'session_key': skey, 'custom_title': custom_title, 'tags': tags,
+                'known_tags': known_session_tags(con),
+            }
     except Exception as exc:
         return 500, {'ok': False, 'error': type(exc).__name__}
 
@@ -11409,6 +11917,7 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
         '/api/upload/probe': dispatch_upload_probe,
         '/api/retry': dispatch_retry,
         '/api/switch-model': dispatch_switch_model,
+        '/api/session-meta': dispatch_session_meta,
         '/api/preview': dispatch_preview, '/api/message': dispatch_message, '/api/ack': dispatch_ack,
         '/api/answer': dispatch_answer,
         '/api/work/start': dispatch_work_start, '/api/work/pin': dispatch_work_pin,
@@ -11779,10 +12288,12 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                                'application/json; charset=utf-8')
                     return
                 code, body = action(payload)
-                if body.get('ok') and path in ('/api/send', '/api/kill', '/api/ack', '/api/answer', '/api/work/start', '/api/retry'):
+                if body.get('ok') and path in ('/api/send', '/api/kill', '/api/ack', '/api/answer', '/api/work/start', '/api/retry', '/api/session-meta'):
                     snapshots.invalidate(payload.get('host', ''))
                     if path == '/api/kill':
                         snapshots.wait_fresh(payload.get('host', ''), KILL_FRESH_WAIT_S)
+                    elif path == '/api/session-meta':
+                        snapshots.wait_fresh(payload.get('host', ''), SESSION_META_FRESH_WAIT_S)
                 if body.get('ok') and path == '/api/send':
                     clear_web_draft(clean(str(payload.get('host') or '')),
                                    clean(payload.get('pane') or ''),
@@ -11923,6 +12434,7 @@ def run_storage_maintenance(now=None):
         lambda: prune_uploads(now),
         prune_extracted,
         lambda: prune_sent_attachments(now),
+        lambda: prune_session_meta(now),
         prune_work_db,
         cap_remote_update_log,
         compact_databases,

@@ -1161,19 +1161,23 @@ def observe_agy(con, sock, live, table):
                         con.execute(
                             """UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,
                                preview_revision=0,handoff_response='',handoff_revision=0,
-                               reset_path='',transcript_path=?
+                               session_id='',reset_path='',transcript_path=?
                                WHERE socket=? AND pane=? AND pid=? AND revision=?""",
                             (transcript, sock, pane, pid, rev),
                         )
+                        con.execute('DELETE FROM session_meta_panes WHERE socket=? AND pane=? AND pid=?',
+                                    (sock, pane, pid))
                 else:
                     with con:
                         con.execute(
                             """UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,
                                preview_revision=0,handoff_response='',handoff_revision=0,
-                               reset_path='',transcript_path=?,revision=revision+1
+                               session_id='',reset_path='',transcript_path=?,revision=revision+1
                                WHERE socket=? AND pane=? AND pid=?""",
                             (transcript, sock, pane, pid),
                         )
+                        con.execute('DELETE FROM session_meta_panes WHERE socket=? AND pane=? AND pid=?',
+                                    (sock, pane, pid))
                 current = con.execute(
                     'SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid)
                 ).fetchone()
@@ -1184,10 +1188,12 @@ def observe_agy(con, sock, live, table):
                 with con:
                     con.execute(
                         """UPDATE panes SET preview_users='[]',preview_agent='',preview_mtime=0,
-                           preview_revision=0,handoff_response='',handoff_revision=0,reset_path=?
+                           preview_revision=0,handoff_response='',handoff_revision=0,session_id='',reset_path=?
                            WHERE socket=? AND pane=? AND pid=? AND revision=?""",
                         (ended, sock, pane, pid, rev),
                     )
+                    con.execute('DELETE FROM session_meta_panes WHERE socket=? AND pane=? AND pid=?',
+                                (sock, pane, pid))
                 current = con.execute(
                     'SELECT * FROM panes WHERE socket=? AND pane=? AND pid=?', (sock, pane, pid)
                 ).fetchone()
@@ -1790,9 +1796,11 @@ def discover(con, sock, live, table, attempted):
                     # identity, even though the terminal PID stayed the same.
                     con.execute("""UPDATE panes SET transcript_path=?,preview_users='[]',
                         preview_agent='',preview_mtime=0,preview_revision=0,
-                        handoff_response='',handoff_revision=0,reset_path=''
+                        handoff_response='',handoff_revision=0,session_id='',reset_path=''
                         WHERE socket=? AND pane=? AND pid=? AND agent='codex'""",
                         (path,sock,pane,pane_pid))
+                    con.execute('DELETE FROM session_meta_panes WHERE socket=? AND pane=? AND pid=?',
+                                (sock, pane, pane_pid))
                 if latest:
                     current = con.execute('SELECT agent FROM panes WHERE socket=? AND pane=? AND pid=?',(sock,pane,pane_pid)).fetchone()
                     if current and current['agent'] == 'codex':

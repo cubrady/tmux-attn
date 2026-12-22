@@ -45,7 +45,7 @@ class DbSchemaTests(unittest.TestCase):
             self.assertIn('hint_model_at', self.columns(con))
             tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({'panes', 'codex_sessions', 'cycle_cursors', 'agent_retries',
-                             'agent_retry_hooks'} <= tables)
+                             'agent_retry_hooks', 'session_meta', 'session_meta_panes'} <= tables)
 
     def test_v1_database_without_hint_model_at_upgrades_and_supports_agent_switch(self):
         # Databases stamped at user_version=1 before hint_model_at existed must migrate
@@ -82,17 +82,18 @@ class DbSchemaTests(unittest.TestCase):
 
     def test_schema_manifest_requires_bumping_schema_version_on_new_columns(self):
         # Guard against adding columns/tables to migrate_schema() without bumping SCHEMA_VERSION.
-        expected_version = 2
+        expected_version = 3
         expected_panes_columns = {
             'socket', 'pane', 'pid', 'agent', 'state', 'reason', 'updated', 'revision',
             'acknowledged', 'snoozed_revision', 'snoozed_until', 'needs_review',
             'event_key', 'last_event_time', 'source', 'transcript_path',
             'preview_agent', 'preview_users', 'preview_mtime', 'preview_revision',
             'handoff_response', 'handoff_revision', 'reset_path',
-            'hint_title', 'hint_model', 'hint_effort', 'hint_model_at',
+            'hint_title', 'hint_model', 'hint_effort', 'hint_model_at', 'session_id',
         }
         expected_tables = {
             'panes', 'codex_sessions', 'cycle_cursors', 'agent_retries', 'agent_retry_hooks',
+            'session_meta', 'session_meta_panes',
         }
         with closing(a.db()) as con:
             self.assertEqual(

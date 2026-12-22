@@ -8352,3 +8352,161 @@ test('card meta line shows the agent product icon, not a colour dot', () => {
   assert.match(list, /<span class="agent-id"><span class="cli sm claude" title="claude"><img src="\/icons\/claude\.svg"/);
   assert.match(list, /<span class="model">opus 5\.5<\/span>/);
 });
+
+test('custom title leads the card while moving project to meta, and tags cap at 3 with +N overflow', () => {
+  const ui = dashboard();
+  const customCard = {
+    ...agent('mini', 'WAIT'),
+    pane: '%1', pid: '101', cli: 'claude', model_label: 'opus 5.5',
+    project: 'cory', title: 'Agent Auto Title',
+    custom_title: '登入 401 <緊急修復>',
+    tags: ['hotfix', 'PR#412', 'auth', 'p0'],
+  };
+  const plainCard = {
+    ...agent('mini', 'RUNNING'),
+    pane: '%2', pid: '102', cli: 'codex', model_label: 'gpt-6',
+    project: 'fx', title: 'Normal Agent Title',
+    custom_title: '', tags: ['research'],
+  };
+  ui.render({ hosts: [{ name: 'mini', ok: true }], agents: [customCard, plainCard] });
+  const list = ui.elements.get('list').innerHTML;
+  assert.match(list, /<span class="card-title custom">登入 401 &lt;緊急修復&gt;<\/span>/);
+  assert.match(list, /<div class="card-meta"><div class="env"><span class="project" title="cory">cory<\/span><span class="agent-id">/);
+  assert.doesNotMatch(list, /Agent Auto Title/);
+  assert.match(list, /<div class="card-tags">[\s\S]*?#hotfix[\s\S]*?#PR#412[\s\S]*?#auth[\s\S]*?\+1<\/span><\/div>/);
+  assert.doesNotMatch(list, />#p0</);
+  // Plain card keeps project as primary title and agent auto-title in session-context, plus its tag.
+  assert.match(list, /<span class="card-title">fx<\/span>[\s\S]*?<div class="session-context">Normal Agent Title<\/div>/);
+  assert.match(list, /#research<\/span>/);
+});
+
+test('sheet inline editor saves custom title and tags, commits pending tag input, and updates known suggestions', async () => {
+  const requests = [];
+  const ui = dashboard(async (url, options) => {
+    requests.push({ url, body: options?.body ? JSON.parse(options.body) : null });
+    if (url === '/api/session-meta') {
+      const sent = JSON.parse(options.body);
+      return response({
+        ok: true, host: sent.host, pane: sent.pane, pid: sent.pid,
+        session_key: 'claude:' + 'a'.repeat(24),
+        custom_title: sent.custom_title, tags: sent.tags,
+        known_tags: [...sent.tags, 'backend'],
+      });
+    }
+    return response({ ok: true, preview: { users: [], agent: '' } });
+  });
+  const card = {
+    ...agent('mini', 'IDLE'),
+    pane: '%3', pid: '303', cli: 'claude', project: 'cory',
+    title: 'Fix OAuth callback', custom_title: '', tags: [],
+  };
+  ui.render({
+    hosts: [{ name: 'mini', ok: true }],
+    agents: [card],
+    known_tags: ['hotfix', 'backend'],
+  });
+  ui.open(card);
+  assert.equal(ui.elements.get('sheet-title').textContent, 'cory');
+  assert.equal(ui.elements.get('sheet-context').textContent, 'Fix OAuth callback');
+  assert.match(ui.elements.get('sheet-tags').innerHTML, /\+ 標題／標籤/);
+
+  // Open inline editor from sheet-tags trigger.
+  ui.elements.get('sheet-tags').listeners.click({ target: { closest: sel => sel === '[data-toggle-meta]' ? {} : null } });
+  assert.equal(ui.elements.get('sheet-meta-editor').hidden, false);
+  assert.match(ui.elements.get('sheet-tag-suggestions').innerHTML, /\+hotfix/);
+  assert.match(ui.elements.get('sheet-tag-suggestions').innerHTML, /\+backend/);
+
+  // Use agent title helper, pick a suggestion, and type one more unsubmitted tag before saving.
+  ui.elements.get('sheet-title-use-agent').listeners.click();
+  assert.equal(ui.elements.get('sheet-custom-title').value, 'Fix OAuth callback');
+  ui.elements.get('sheet-custom-title').value = 'OAuth 401 修復';
+  ui.elements.get('sheet-custom-title').listeners.input();
+  ui.elements.get('sheet-tag-suggestions').listeners.click({
+    target: { closest: () => ({ dataset: { pickTag: 'hotfix' } }) },
+  });
+  ui.elements.get('sheet-tag-input').value = '#PR#412';
+  await ui.elements.get('sheet-meta-save').listeners.click();
+  await settle();
+
+  const metaReq = requests.find(r => r.url === '/api/session-meta');
+  assert.ok(metaReq, 'POST /api/session-meta sent');
+  assert.deepEqual(metaReq.body, {
+    host: 'mini', pane: '%3', pid: '303',
+    custom_title: 'OAuth 401 修復', tags: ['hotfix', 'PR#412'],
+  });
+  assert.equal(ui.elements.get('sheet-meta-editor').hidden, true);
+  assert.equal(ui.elements.get('sheet-title').textContent, 'OAuth 401 修復');
+  assert.equal(ui.elements.get('sheet-context').textContent, 'cory · Fix OAuth callback');
+  assert.match(ui.elements.get('sheet-tags').innerHTML, /#hotfix[\s\S]*?#PR#412[\s\S]*?編輯標題／標籤/);
+  assert.match(ui.elements.get('list').innerHTML, /<span class="card-title custom">OAuth 401 修復<\/span>/);
+
+  // Escape closes only the inline editor without closing the sheet.
+  ui.elements.get('sheet-title').listeners.click();
+  assert.equal(ui.elements.get('sheet-meta-editor').hidden, false);
+  ui.document.listeners.keydown({ key: 'Escape' });
+  assert.equal(ui.elements.get('sheet-meta-editor').hidden, true);
+  assert.equal(ui.elements.get('sheet-root').hidden, false);
+});
+
+test('single-select tag filter scopes cards, combines with project filter, persists in sessionStorage, and exposes wait notice', () => {
+  const store = {};
+  const storage = {
+    getItem: k => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: k => { delete store[k]; },
+  };
+  const ui = dashboard({ globals: { sessionStorage: storage } });
+  const a1 = filterSession('claude', 'alpha', 'RUNNING', { project: 'Cory', custom_title: 'T1', tags: ['hotfix', 'PR#1'] });
+  const a2 = filterSession('codex', 'alpha', 'WAIT', { project: 'Cory', custom_title: 'T2', tags: ['research'] });
+  const a3 = filterSession('agy', 'beta', 'RUNNING', { project: 'Fx', custom_title: 'T3', tags: ['Hotfix'] });
+  ui.render({ hosts: [{ name: 'alpha', ok: true }, { name: 'beta', ok: true }], agents: [a1, a2, a3] });
+
+  const tagRow = ui.elements.get('tag-filters');
+  assert.equal(tagRow.hidden, false);
+  assert.deepEqual([...tagRow.innerHTML.matchAll(/data-tag-filter="([^"]*)"/g)].map(m => m[1]),
+    ['', 'hotfix', 'pr#1', 'research']);
+  assert.match(tagRow.innerHTML, /#hotfix<span class="count">2<\/span>/);
+
+  // Select #hotfix (single-select): keeps T1 (Cory) and T3 (Fx), hides T2 (WAIT -> wait notice appears).
+  tagRow.listeners.click({ target: { closest: () => ({ dataset: { tagFilter: 'hotfix' } }) } });
+  assert.equal(store['tmux-attn:tag-filter'], 'hotfix');
+  assert.match(ui.elements.get('list').innerHTML, /T1[\s\S]*?T3|T3[\s\S]*?T1/);
+  assert.doesNotMatch(ui.elements.get('list').innerHTML, />T2</);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'running'), 2);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'wait'), 0);
+  assert.match(ui.elements.get('filter-active-chips').innerHTML, /標籤：#hotfix ×/);
+  assert.match(ui.elements.get('meta').textContent, /標籤 #hotfix/);
+  assert.equal(ui.elements.get('other-project-wait').hidden, false);
+  assert.match(ui.elements.get('other-project-wait').textContent, /1 個等你/);
+
+  // Combine with project filter Cory -> only T1 remains.
+  pickProject(ui, 'cory');
+  assert.match(ui.elements.get('list').innerHTML, />T1</);
+  assert.doesNotMatch(ui.elements.get('list').innerHTML, />T3</);
+  assert.match(ui.elements.get('filter-active-chips').innerHTML, /全部清除/);
+
+  // Clear tag chip keeps project filter.
+  ui.elements.get('filter-active-chips').listeners.click({
+    target: { closest: sel => sel === '[data-clear-tag]' ? {} : null },
+  });
+  assert.equal(store['tmux-attn:tag-filter'], undefined);
+  assert.match(ui.elements.get('list').innerHTML, />T2</);
+  assert.doesNotMatch(ui.elements.get('list').innerHTML, />T3</);
+
+  // Selecting tag then clicking wait notice clears filters and jumps to wait.
+  const waitSection = { style: {}, scrollIntoView() { this.scrolled = true; } };
+  const origGetById = ui.document.getElementById;
+  ui.document.getElementById = id => (id === 'group-wait' ? waitSection : origGetById(id));
+  tagRow.listeners.click({ target: { closest: () => ({ dataset: { tagFilter: 'hotfix' } }) } });
+  ui.elements.get('other-project-wait').listeners.click();
+  assert.equal(store['tmux-attn:tag-filter'], undefined);
+  assert.equal(waitSection.scrolled, true);
+  assert.equal(statCount(ui.elements.get('summary').innerHTML, 'wait'), 1);
+
+  // When no live cards have tags, tag filter row hides and stale stored filter clears.
+  store['tmux-attn:tag-filter'] = 'gone';
+  const reloaded = dashboard({ globals: { sessionStorage: storage } });
+  reloaded.render({ hosts: [{ name: 'alpha', ok: true }], agents: [filterSession('claude', 'alpha', 'RUNNING', { project: 'Cory' })] });
+  assert.equal(reloaded.elements.get('tag-filters').hidden, true);
+  assert.equal(store['tmux-attn:tag-filter'], undefined);
+});
