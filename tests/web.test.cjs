@@ -8371,7 +8371,7 @@ test('custom title leads the card while moving project to meta, and tags cap at 
   ui.render({ hosts: [{ name: 'mini', ok: true }], agents: [customCard, plainCard] });
   const list = ui.elements.get('list').innerHTML;
   assert.match(list, /<span class="card-title custom">登入 401 &lt;緊急修復&gt;<\/span>/);
-  assert.match(list, /<div class="card-meta"><div class="env"><span class="project" title="cory">cory<\/span><span class="agent-id">/);
+  assert.match(list, /<div class="card-meta"><div class="env"><span class="agent-id"><span class="cli sm claude"[\s\S]*?<span class="cli-name">Claude<\/span><span class="model">opus 5\.5<\/span><\/span><span class="project" title="cory">cory<\/span>/);
   assert.doesNotMatch(list, /Agent Auto Title/);
   assert.match(list, /<div class="card-tags">[\s\S]*?#hotfix[\s\S]*?#PR#412[\s\S]*?#auth[\s\S]*?\+1<\/span><\/div>/);
   assert.doesNotMatch(list, />#p0</);
@@ -8586,4 +8586,406 @@ test('dynamic state phases, arrival transition highlight, and cooldown progress 
   ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [finishedReview, runningBg, runningCooldown] });
   const list2 = ui.elements.get('list').innerHTML;
   assert.match(list2, /data-key="Brian-MBP\|%1\|101" data-phase="done" data-arrived="1"/);
+});
+
+test('desktop docked sheet stays consistent with its card after send across running, streaming preview, wait, and completion', async () => {
+  const desktopWin = { matchMedia: query => ({ matches: query === '(min-width: 1200px)' }) };
+  let previewPayload = {
+    ok: true,
+    revision: 10,
+    viewable: true,
+    preview: { users: ['old prompt'], agent: '兩件都完成了：新原則已推上 PR #78' },
+    questions: [],
+  };
+  let previewCalls = 0;
+  const ackRevisions = [];
+  const ui = dashboard({
+    window: desktopWin,
+    fetchRequest: async (url, options) => {
+      if (url === '/api/preview') {
+        previewCalls += 1;
+        return response(previewPayload);
+      }
+      if (url === '/api/ack') {
+        const body = JSON.parse(options.body);
+        ackRevisions.push(body.revision);
+        return response({ ok: true, acknowledged: body.revision });
+      }
+      if (url === '/api/send') return response({ ok: true });
+      return response({ ok: true });
+    },
+  });
+
+  const base = {
+    host: 'Brian-MBP', pane: '%8', pid: '808', agent: 'claude', cli: 'claude', tracked: true,
+    session: '0', window_index: 8, pane_index: 0, project: 'qiu', custom_title: '優化 QIU 2.0 - Opus',
+    branch: 'feat/v2.0', dirty: true, model: 'claude-opus-5-6', model_label: 'opus 5.6',
+  };
+  const idleRev10 = {
+    ...base, state: 'IDLE', category: 'idle', needs_review: true, reviewed: true, unread: false,
+    revision: 10, acknowledged: 10, updated: 1000, age: '6m', reason: '已完成，已查看',
+    preview: { users: ['old prompt'], agent: '兩件都完成了' },
+  };
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [idleRev10] });
+  await ui.open(idleRev10);
+  await settle();
+  assert.equal(previewCalls, 1);
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'idle');
+  assert.equal(ui.elements.get('sheet-reason').textContent, '已完成，已查看');
+  assert.match(ui.elements.get('sheet-env').innerHTML, /6m/);
+  assert.equal(ui.elements.get('sheet-later').hidden, false);
+
+  // User sends a follow-up message from the docked right workspace.
+  ui.elements.get('sheet-text').value = '其實這 13 題，請先讀原始課程內容';
+  await ui.elements.get('sheet-form').listeners.submit({ preventDefault() {} });
+  await settle();
+  assert.equal(ui.elements.get('sheet-root').hidden, false, 'desktop docked panel stays open after send');
+  assert.equal(ui.elements.get('sheet-status').textContent, '已貼上');
+
+  // Stale poll before hook fires keeps 已貼上 and avoids redundant preview fetches.
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [idleRev10] });
+  await settle();
+  assert.equal(ui.elements.get('sheet-status').textContent, '已貼上');
+  assert.equal(previewCalls, 1);
+
+  // Hook transitions pane to RUNNING (rev 11): right panel updates status, age, later button, clears 已貼上, and reloads preview.
+  previewPayload = {
+    ok: true,
+    revision: 11,
+    viewable: false,
+    preview: { users: ['其實這 13 題，請先讀原始課程內容'], agent: '兩件都完成了：新原則已推上 PR #78' },
+    questions: [],
+  };
+  const runningRev11Start = {
+    ...base, state: 'RUNNING', category: 'running', needs_review: false, reviewed: false, unread: false,
+    revision: 11, acknowledged: 10, updated: 1100, age: '0s', reason: '',
+    preview: { users: ['其實這 13 題，請先讀原始課程內容'], agent: '兩件都完成了' },
+  };
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [runningRev11Start] });
+  await settle();
+  assert.equal(previewCalls, 2);
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'running');
+  assert.equal(ui.elements.get('sheet-reason').textContent, '');
+  assert.match(ui.elements.get('sheet-env').innerHTML, /0s/);
+  assert.doesNotMatch(ui.elements.get('sheet-env').innerHTML, /6m/);
+  assert.equal(ui.elements.get('sheet-later').hidden, true);
+  assert.equal(ui.elements.get('sheet-status').textContent, '');
+  assert.equal(ui.elements.get('sheet-refresh-label').textContent, '重新整理內容');
+  assert.match(ui.elements.get('sheet-preview').innerHTML, /其實這 13 題/);
+
+  // While still RUNNING at the SAME revision 11 and SAME updated timestamp, transcript streams an intermediate assistant reply.
+  previewPayload = {
+    ok: true,
+    revision: 11,
+    viewable: false,
+    preview: { users: ['其實這 13 題，請先讀原始課程內容'], agent: '可以，我來試。我會先讀課程原始內容。' },
+    questions: [],
+  };
+  const runningRev11Streaming = {
+    ...runningRev11Start,
+    age: '1m',
+    preview: { users: ['其實這 13 題，請先讀原始課程內容'], agent: '可以，我來試。我會先讀課程原始內容。' },
+  };
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [runningRev11Streaming] });
+  await settle();
+  assert.equal(previewCalls, 3);
+  assert.match(ui.elements.get('sheet-env').innerHTML, /1m/);
+  assert.match(ui.elements.get('sheet-preview').innerHTML, /可以，我來試/);
+  assert.equal(ui.elements.get('sheet-refresh-label').textContent, '重新整理內容');
+
+  // Re-rendering the exact same snapshot does not trigger duplicate /api/preview requests.
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [runningRev11Streaming] });
+  await settle();
+  assert.equal(previewCalls, 3);
+
+  // Agent pauses to ask a question (WAIT, rev 12): header and interactive questions update live.
+  previewPayload = {
+    ok: true,
+    revision: 12,
+    viewable: false,
+    preview: { users: ['其實這 13 題，請先讀原始課程內容'], agent: '要不要一併檢查安全案例？' },
+    questions: [{ id: 'q1', group: 'g1', header: '範圍', title: '要包含安全案例嗎？', options: [{ label: '要' }, { label: '先不用' }], multi: false, free_text: false }],
+  };
+  const waitRev12 = {
+    ...base, state: 'WAIT', category: 'wait', needs_review: false, reviewed: false, unread: true,
+    revision: 12, acknowledged: 10, updated: 1200, age: '0s', reason: 'Answer or decision needed',
+    preview: { users: ['其實這 13 題，請先讀原始課程內容'], agent: '要不要一併檢查安全案例？' },
+  };
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [waitRev12] });
+  await settle();
+  assert.equal(previewCalls, 4);
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'wait');
+  assert.equal(ui.elements.get('sheet-reason').textContent, 'Answer or decision needed');
+  assert.equal(ui.elements.get('sheet-ask').hidden, false);
+  assert.match(ui.elements.get('sheet-ask').innerHTML, /要包含安全案例嗎/);
+
+  // Turn completes (IDLE, needs_review, rev 13): live-follow loads the final reply and acknowledges it visibly.
+  previewPayload = {
+    ok: true,
+    revision: 13,
+    viewable: true,
+    preview: { users: ['其實這 13 題，請先讀原始課程內容'], agent: '13 題依據全部整理完成。' },
+    questions: [],
+  };
+  const reviewRev13 = {
+    ...base, state: 'IDLE', category: 'review', needs_review: true, reviewed: false, unread: true,
+    revision: 13, acknowledged: 10, updated: 1300, age: '0s', reason: '已完成，尚未查看',
+    preview: { users: ['其實這 13 題，請先讀原始課程內容'], agent: '13 題依據全部整理完成。' },
+  };
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [reviewRev13] });
+  await settle();
+  assert.equal(previewCalls, 5);
+  assert.deepEqual(ackRevisions, [13]);
+  assert.equal(ui.elements.get('sheet-ask').hidden, true);
+  assert.match(ui.elements.get('sheet-preview').innerHTML, /13 題依據全部整理完成/);
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'idle');
+  assert.equal(ui.elements.get('sheet-reason').textContent, '已完成，已查看');
+  assert.equal(ui.elements.get('sheet-later').hidden, false);
+
+  // Once the followed turn settles, a later unrelated background review (rev 14) preserves reading stability.
+  previewPayload = {
+    ok: true,
+    revision: 14,
+    viewable: true,
+    preview: { users: ['external'], agent: 'unrelated newer result' },
+    questions: [],
+  };
+  const reviewRev14 = {
+    ...reviewRev13, revision: 14, acknowledged: 13, updated: 1400, reason: '背景新回合已完成',
+    preview: { users: ['external'], agent: 'unrelated newer result' },
+  };
+  ui.render({ hosts: [{ name: 'Brian-MBP', ok: true }], agents: [reviewRev14] });
+  await settle();
+  assert.equal(previewCalls, 5, 'unrelated background review does not replace viewed result');
+  assert.deepEqual(ackRevisions, [13], 'unrelated background review is not auto-acknowledged');
+  assert.match(ui.elements.get('sheet-preview').innerHTML, /13 題依據全部整理完成/);
+  assert.equal(ui.elements.get('sheet-refresh-label').textContent, '有新訊息');
+});
+
+test('open sheet keeps env metadata and model drawer locks in sync on polls and external tmux runs', async () => {
+  let previewCalls = 0;
+  let previewPayload = { ok: true, revision: 5, viewable: true, preview: { users: ['hi'], agent: 'done 5' }, questions: [] };
+  const ui = dashboard(async url => {
+    if (url === '/api/preview') { previewCalls += 1; return response(previewPayload); }
+    if (url === '/api/ack') return response({ ok: true, acknowledged: 5 });
+    if (url === '/api/models') return response({ ok: true, models: [{ id: 'sonnet', label: 'Sonnet', efforts: ['high'] }] });
+    return response({ ok: true });
+  });
+  const idleRev5 = {
+    host: 'lab', pane: '%5', pid: '505', agent: 'claude', cli: 'claude', tracked: true,
+    state: 'IDLE', category: 'idle', needs_review: true, reviewed: true, unread: false,
+    revision: 5, acknowledged: 5, updated: 500, age: '6m', branch: 'main', dirty: false,
+    model: 'sonnet', model_label: 'sonnet', reason: '已完成，已查看',
+    preview: { users: ['hi'], agent: 'done 5' },
+  };
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [idleRev5] });
+  await ui.open(idleRev5);
+  await settle();
+  // Open model drawer while IDLE (unlocked).
+  const toggleBtn = { setAttribute() {} };
+  ui.elements.get('sheet-env').listeners.click({ target: { closest: s => (s === '[data-toggle-model]' ? toggleBtn : null) } });
+  await settle();
+  assert.equal(ui.elements.get('sheet-model').hidden, false);
+  assert.equal(ui.elements.get('sheet-model-input').disabled, false);
+
+  // Same revision poll with updated age/branch/dirty refreshes env without re-fetching preview.
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [{ ...idleRev5, age: '8m', branch: 'feat/sync', dirty: true }] });
+  await settle();
+  assert.equal(previewCalls, 1);
+  assert.match(ui.elements.get('sheet-env').innerHTML, /8m/);
+  assert.match(ui.elements.get('sheet-env').innerHTML, /feat\/sync/);
+  assert.match(ui.elements.get('sheet-env').innerHTML, /dirty/);
+
+  // External tmux run transitions IDLE -> RUNNING: right panel syncs state, locks model drawer, hides later, and reloads preview.
+  previewPayload = { ok: true, revision: 6, viewable: false, preview: { users: ['tmux prompt'], agent: 'working now' }, questions: [] };
+  ui.render({
+    hosts: [{ name: 'lab', ok: true }],
+    agents: [{
+      ...idleRev5, state: 'RUNNING', category: 'running', needs_review: false, reviewed: false,
+      revision: 6, updated: 600, age: '0s', reason: '', preview: { users: ['tmux prompt'], agent: 'working now' },
+    }],
+  });
+  await settle();
+  assert.equal(previewCalls, 2);
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'running');
+  assert.equal(ui.elements.get('sheet-reason').textContent, '');
+  assert.equal(ui.elements.get('sheet-later').hidden, true);
+  assert.equal(ui.elements.get('sheet-model-input').disabled, true);
+  assert.match(ui.elements.get('sheet-preview').innerHTML, /working now/);
+});
+
+test('followed completion while tab is hidden defers preview acknowledgement until the tab becomes visible', async () => {
+  const desktopWin = { matchMedia: query => ({ matches: query === '(min-width: 1200px)' }) };
+  let previewPayload = { ok: true, revision: 10, viewable: true, preview: { users: ['a'], agent: 'old' }, questions: [] };
+  const acks = [];
+  const ui = dashboard({
+    window: desktopWin,
+    fetchRequest: async (url, options) => {
+      if (url === '/api/preview') return response(previewPayload);
+      if (url === '/api/ack') {
+        const body = JSON.parse(options.body);
+        acks.push(body.revision);
+        return response({ ok: true, acknowledged: body.revision });
+      }
+      return response({ ok: true });
+    },
+  });
+  const idle10 = {
+    host: 'lab', pane: '%9', pid: '909', agent: 'claude', cli: 'claude', tracked: true,
+    state: 'IDLE', category: 'idle', needs_review: true, reviewed: true, unread: false,
+    revision: 10, acknowledged: 10, updated: 100, age: '2m', reason: '已完成，已查看',
+    preview: { users: ['a'], agent: 'old' },
+  };
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [idle10] });
+  await ui.open(idle10);
+  await settle();
+
+  // Send message, then hide the tab before the agent finishes.
+  ui.elements.get('sheet-text').value = 'finish this';
+  await ui.elements.get('sheet-form').listeners.submit({ preventDefault() {} });
+  await settle();
+  ui.visibility('hidden');
+
+  previewPayload = { ok: true, revision: 11, viewable: true, preview: { users: ['finish this'], agent: 'final hidden result' }, questions: [] };
+  const review11 = {
+    ...idle10, state: 'IDLE', category: 'review', needs_review: true, reviewed: false, unread: true,
+    revision: 11, acknowledged: 10, updated: 200, age: '0s', reason: '已完成，尚未查看',
+    preview: { users: ['finish this'], agent: 'final hidden result' },
+  };
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [review11] });
+  await settle();
+  assert.deepEqual(acks, [], 'must not acknowledge while hidden');
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'review');
+  assert.equal(ui.elements.get('sheet-reason').textContent, '已完成，尚未查看');
+  assert.equal(ui.elements.get('sheet-refresh-label').textContent, '有新訊息');
+
+  // Returning to the tab loads the followed result visibly and acknowledges it.
+  ui.visibility('visible');
+  ui.document.listeners.visibilitychange();
+  await settle();
+  assert.deepEqual(acks, [11]);
+  assert.match(ui.elements.get('sheet-preview').innerHTML, /final hidden result/);
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'idle');
+  assert.equal(ui.elements.get('sheet-reason').textContent, '已完成，已查看');
+});
+
+test('desktop quick reply and answer keep the docked sheet open and follow live updates', async () => {
+  const desktopWin = { matchMedia: query => ({ matches: query === '(min-width: 1200px)' }) };
+  let previewPayload = {
+    ok: true, revision: 1, viewable: false,
+    preview: { users: ['q'], agent: 'choose one' },
+    questions: [{ id: 'q1', group: 'g1', title: 'Pick?', options: [{ label: 'Yes' }], multi: false, free_text: false }],
+  };
+  const ui = dashboard({
+    window: desktopWin,
+    allowQuickRepliesFetch: true,
+    fetchRequest: async url => {
+      if (url === '/api/preview') return response(previewPayload);
+      if (url === '/api/quick-replies') {
+        return response({ ok: true, pinned: [{ id: 'qr-1', text: '繼續', label: '繼續', auto_send: true, agent: '' }], learned: [] });
+      }
+      return response({ ok: true });
+    },
+  });
+  const wait1 = {
+    host: 'lab', pane: '%3', pid: '303', agent: 'claude', cli: 'claude', tracked: true,
+    state: 'WAIT', category: 'wait', revision: 1, acknowledged: 0, updated: 100, age: '1m',
+    reason: 'Answer or decision needed', preview: { users: ['q'], agent: 'choose one' },
+  };
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [wait1] });
+  await ui.open(wait1);
+  await settle();
+
+  // Answer the last question on desktop: sheet stays open with status, then clears status & updates on RUNNING.
+  ui.elements.get('sheet-ask').listeners.click({
+    target: { closest: s => (s === '.ask-option' ? { dataset: { qid: 'q1', option: '0' } } : null) },
+  });
+  ui.elements.get('sheet-ask').listeners.click({
+    target: { closest: s => (s === '.ask-submit' ? { dataset: { group: 'g1' } } : null) },
+  });
+  await settle();
+  assert.equal(ui.elements.get('sheet-root').hidden, false);
+  assert.equal(ui.elements.get('sheet-status').textContent, '已送出回答');
+
+  previewPayload = { ok: true, revision: 2, viewable: false, preview: { users: ['Yes'], agent: 'running after answer' }, questions: [] };
+  const running2 = { ...wait1, state: 'RUNNING', category: 'running', revision: 2, updated: 200, age: '0s', reason: '', preview: { users: ['Yes'], agent: 'running after answer' } };
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [running2] });
+  await settle();
+  assert.equal(ui.elements.get('sheet-title').dataset.state, 'running');
+  assert.equal(ui.elements.get('sheet-status').textContent, '');
+  assert.match(ui.elements.get('sheet-preview').innerHTML, /running after answer/);
+
+  // Auto-send quick reply on desktop also keeps the docked sheet open and follows.
+  ui.elements.get('sheet-qr-strip').listeners.click({
+    target: { closest: s => (s === '[data-qr-pinned]' ? { dataset: { qrPinned: 'qr-1' } } : null) },
+  });
+  await settle();
+  assert.equal(ui.elements.get('sheet-root').hidden, false);
+  assert.equal(ui.elements.get('sheet-status').textContent, '已送出：繼續');
+
+  previewPayload = { ok: true, revision: 3, viewable: false, preview: { users: ['繼續'], agent: 'continuing now' }, questions: [] };
+  ui.render({ hosts: [{ name: 'lab', ok: true }], agents: [{ ...running2, revision: 3, updated: 300, preview: { users: ['繼續'], agent: 'continuing now' } }] });
+  await settle();
+  assert.equal(ui.elements.get('sheet-status').textContent, '');
+  assert.match(ui.elements.get('sheet-preview').innerHTML, /continuing now/);
+});
+
+test('card meta row always leads with a distinct agent badge before project, repo, and host', () => {
+  const ui = dashboard();
+  const hosts = [{ name: 'Brian-MBP', ok: true }, { name: 'cicd-1', ok: true }];
+  const customAgy = {
+    ...agent('Brian-MBP', 'IDLE'),
+    pane: '%5', pid: '501', cli: 'agy', model_label: 'Gemini 4 Neon',
+    project: 'qiu', repo: 'qiu', custom_title: '優化 QIU 2.0', window_index: 5, pane_index: 0,
+  };
+  const customWithRepo = {
+    ...agent('Brian-MBP', 'RUNNING'),
+    pane: '%7', pid: '502', cli: 'claude', model_label: 'opus 5.6',
+    project: 'wallet', repo: 'llm-wallet-gateway', custom_title: '效能調校', window_index: 7, pane_index: 0,
+  };
+  const plainCodex = {
+    ...agent('Brian-MBP', 'RUNNING'),
+    pane: '%0', pid: '503', cli: 'codex', model_label: 'gpt-6.2-sol',
+    project: 'minday', repo: 'web-app-minday', title: '優化排版並部署至 main', window_index: 0, pane_index: 0,
+  };
+  const plainClaude = {
+    ...agent('Brian-MBP', 'RUNNING'),
+    pane: '%6', pid: '504', cli: 'claude', model_label: '',
+    project: 'wallet', repo: 'llm-wallet-gateway', title: 'Rust 遷移效能與資源佔用', window_index: 6, pane_index: 0,
+  };
+  const repeatingModel = {
+    ...agent('Brian-MBP', 'RUNNING'),
+    pane: '%9', pid: '505', cli: 'grok', model_label: 'Grok 4',
+    project: 'demo', repo: 'demo', window_index: 9, pane_index: 0,
+  };
+  ui.render({ hosts, agents: [customAgy, customWithRepo, plainCodex, plainClaude, repeatingModel] });
+  const list = ui.elements.get('list').innerHTML;
+
+  // Every card's .env starts with .agent-id, followed by project (if custom), repo (if distinct), then host.
+  const envs = [...list.matchAll(/<div class="env">([\s\S]*?)<\/div>/g)].map(m => m[1]);
+  assert.equal(envs.length, 5);
+  for (const env of envs) {
+    assert.match(env, /^<span class="agent-id">/, 'every card leads .env with .agent-id');
+  }
+  assert.match(
+    list,
+    /<div class="env"><span class="agent-id"><span class="cli sm agy"[\s\S]*?<span class="cli-name">Antigravity<\/span><span class="model">Gemini 4 Neon<\/span><\/span><span class="project" title="qiu">qiu<\/span><span class="host-chip/,
+  );
+  assert.match(
+    list,
+    /<div class="env"><span class="agent-id"><span class="cli sm claude"[\s\S]*?<span class="cli-name">Claude<\/span><span class="model">opus 5\.6<\/span><\/span><span class="project" title="wallet">wallet<\/span><span class="repo" title="llm-wallet-gateway">llm-wallet-gateway<\/span><span class="host-chip/,
+  );
+  assert.match(
+    list,
+    /<div class="env"><span class="agent-id"><span class="cli sm codex"[\s\S]*?<span class="cli-name">Codex<\/span><span class="model">gpt-6\.2-sol<\/span><\/span><span class="repo" title="web-app-minday">web-app-minday<\/span><span class="host-chip/,
+  );
+  assert.match(
+    list,
+    /<div class="env"><span class="agent-id"><span class="cli sm claude"[\s\S]*?<span class="cli-name">Claude<\/span><\/span><span class="repo" title="llm-wallet-gateway">llm-wallet-gateway<\/span><span class="host-chip/,
+  );
+  // Model label starting with CLI label does not duplicate the name.
+  assert.match(
+    list,
+    /<span class="agent-id"><span class="cli sm grok"[\s\S]*?<\/span><span class="model">Grok 4<\/span><\/span>/,
+  );
 });

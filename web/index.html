@@ -1749,6 +1749,13 @@
       flex: 0 0 auto;
     }
     .cli img { width: 16px; height: 16px; display: block; }
+    .cli:not(.sm).claude { border-color: rgb(217 119 87 / 0.42); background: rgb(217 119 87 / 0.14); }
+    .cli:not(.sm).codex { border-color: rgb(99 102 241 / 0.42); background: rgb(99 102 241 / 0.14); }
+    .cli:not(.sm).agy { border-color: rgb(59 130 246 / 0.42); background: rgb(59 130 246 / 0.14); }
+    .cli:not(.sm).agent { border-color: rgb(20 184 166 / 0.4); background: rgb(20 184 166 / 0.13); }
+    .cli:not(.sm).opencode { border-color: rgb(168 85 247 / 0.42); background: rgb(168 85 247 / 0.14); }
+    .cli:not(.sm).pi { border-color: rgb(202 138 4 / 0.4); background: rgb(234 179 8 / 0.14); }
+    .cli:not(.sm).grok { border-color: rgb(161 161 170 / 0.38); background: rgb(161 161 170 / 0.12); }
     .cli.sm {
       width: 14px;
       height: 14px;
@@ -1757,6 +1764,7 @@
       background: transparent;
     }
     .cli.sm img { width: 14px; height: 14px; }
+    .env .cli.sm img { border-radius: 3px; }
     @media (prefers-color-scheme: dark) {
       .cli.agent img, .cli.grok img { filter: invert(1); }
     }
@@ -1791,7 +1799,7 @@
     .env {
       margin-top: 7px;
       display: flex;
-      flex-wrap: nowrap;
+      flex-wrap: wrap;
       align-items: center;
       column-gap: 0;
       row-gap: 4px;
@@ -1801,20 +1809,114 @@
       color: var(--muted);
       min-width: 0;
       line-height: 1.4;
-      overflow: hidden;
       white-space: nowrap;
     }
     .card-meta .env { margin-top: 0; }
     .env > .agent-id {
+      --agent-accent: var(--muted);
+      --agent-fg: color-mix(in srgb, var(--fg) 88%, var(--muted));
+      --agent-bg: color-mix(in srgb, var(--surface-2) 85%, transparent);
+      --agent-bd: var(--line);
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       flex: 0 0 auto;
+      margin-right: 8px;
+      padding: 1px 7px 1px 5px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--agent-bd);
+      background: var(--agent-bg);
+      color: var(--agent-fg);
+      font-size: 0.72rem;
+      line-height: 1.45;
       overflow: visible;
     }
-    /* On cards the agent shows its real product icon, 14px, ahead of the model name. */
+    .env > .agent-id:has(.cli.claude) {
+      --agent-accent: #d97757;
+      --agent-fg: #9a3e1f;
+      --agent-bg: rgb(217 119 87 / 0.12);
+      --agent-bd: rgb(217 119 87 / 0.34);
+    }
+    .env > .agent-id:has(.cli.codex) {
+      --agent-accent: #6366f1;
+      --agent-fg: #4338ca;
+      --agent-bg: rgb(99 102 241 / 0.11);
+      --agent-bd: rgb(99 102 241 / 0.32);
+    }
+    .env > .agent-id:has(.cli.agy) {
+      --agent-accent: #3b82f6;
+      --agent-fg: #1d4ed8;
+      --agent-bg: rgb(59 130 246 / 0.11);
+      --agent-bd: rgb(59 130 246 / 0.32);
+    }
+    .env > .agent-id:has(.cli.agent) {
+      --agent-accent: #14b8a6;
+      --agent-fg: #0f766e;
+      --agent-bg: rgb(20 184 166 / 0.11);
+      --agent-bd: rgb(20 184 166 / 0.32);
+    }
+    .env > .agent-id:has(.cli.opencode) {
+      --agent-accent: #a855f7;
+      --agent-fg: #7e22ce;
+      --agent-bg: rgb(168 85 247 / 0.11);
+      --agent-bd: rgb(168 85 247 / 0.32);
+    }
+    .env > .agent-id:has(.cli.pi) {
+      --agent-accent: #ca8a04;
+      --agent-fg: #854d0e;
+      --agent-bg: rgb(234 179 8 / 0.13);
+      --agent-bd: rgb(202 138 4 / 0.34);
+    }
+    .env > .agent-id:has(.cli.grok) {
+      --agent-accent: #52525b;
+      --agent-fg: #27272a;
+      --agent-bg: rgb(82 82 91 / 0.1);
+      --agent-bd: rgb(82 82 91 / 0.28);
+    }
+    @media (prefers-color-scheme: dark) {
+      .env > .agent-id:has(.cli.claude) {
+        --agent-fg: #f4a482;
+        --agent-bg: rgb(217 119 87 / 0.16);
+        --agent-bd: rgb(217 119 87 / 0.42);
+      }
+      .env > .agent-id:has(.cli.codex) {
+        --agent-fg: #b4beff;
+        --agent-bg: rgb(99 102 241 / 0.18);
+        --agent-bd: rgb(129 140 248 / 0.44);
+      }
+      .env > .agent-id:has(.cli.agy) {
+        --agent-fg: #8cc0ff;
+        --agent-bg: rgb(66 133 244 / 0.17);
+        --agent-bd: rgb(96 165 250 / 0.44);
+      }
+      .env > .agent-id:has(.cli.agent) {
+        --agent-fg: #5eead4;
+        --agent-bg: rgb(20 184 166 / 0.16);
+        --agent-bd: rgb(45 212 191 / 0.4);
+      }
+      .env > .agent-id:has(.cli.opencode) {
+        --agent-fg: #d8b4fe;
+        --agent-bg: rgb(168 85 247 / 0.17);
+        --agent-bd: rgb(192 132 252 / 0.42);
+      }
+      .env > .agent-id:has(.cli.pi) {
+        --agent-fg: #fde047;
+        --agent-bg: rgb(234 179 8 / 0.15);
+        --agent-bd: rgb(250 204 21 / 0.38);
+      }
+      .env > .agent-id:has(.cli.grok) {
+        --agent-fg: #e4e4e7;
+        --agent-bg: rgb(228 228 231 / 0.1);
+        --agent-bd: rgb(228 228 231 / 0.28);
+      }
+    }
+    .card.running .env > .agent-id {
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--agent-accent) 18%, transparent);
+    }
+    /* On cards the agent shows its real product icon, 14px, ahead of its name and model inside a tinted pill. */
     .env .cli.sm { flex: 0 0 14px; }
-    .env .cli-name { color: var(--muted); }
+    .env .cli-name { color: var(--agent-fg); font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; }
+    .env .cli-name + .model::before { content: "·"; margin-right: 5px; opacity: 0.5; font-weight: 400; }
     .env > span { display: inline; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
     .env > span + span::before {
       content: "·";
@@ -1822,11 +1924,16 @@
       opacity: 0.45;
       font-weight: 400;
     }
+    .env > .agent-id:last-child { margin-right: 0; }
+    .env > .agent-id + span::before { content: none; }
+    .env > .project:has(+ .host-chip),
+    .env > .repo:has(+ .host-chip) { margin-right: 8px; }
     .env .repo {
+      min-width: 0;
       color: color-mix(in srgb, var(--fg) 62%, var(--muted));
       font-weight: 400;
     }
-    .env .project { color: color-mix(in srgb, var(--fg) 84%, var(--muted)); font-weight: 500; }
+    .env .project { min-width: 0; color: color-mix(in srgb, var(--fg) 84%, var(--muted)); font-weight: 500; }
     /* The agent icon leads the row like a bullet; a "·" pseudo inside its 14px flex box would squeeze the img. */
     .env > .cli { margin-right: 0.5em; }
     .env > .cli::before, .env > .cli + span::before { content: none; }
@@ -1864,7 +1971,7 @@
       color: var(--muted);
       background: none;
     }
-    .env > .host-chip::before { order: -2; }
+    .env > .host-chip::before { content: none; }
     .env > .host-chip::after {
       content: "";
       order: -1;
@@ -1877,7 +1984,7 @@
     }
     .sheet-host { margin-bottom: 0; flex: 0 0 auto; display: inline-flex; align-items: center; }
     .sheet-host[hidden] { display: none; }
-    .env .model { flex: 0 0 auto; color: var(--muted); white-space: nowrap; }
+    .env .model { flex: 0 0 auto; color: color-mix(in srgb, var(--fg) 76%, var(--agent-fg, var(--muted))); font-weight: 500; white-space: nowrap; }
     .env .branch { color: var(--muted); }
     .env .dirty {
       color: var(--wait);
@@ -7073,6 +7180,14 @@
     let sheetPreviewFull = false;
     let sheetPreviewUpdated = 0;
     let sheetPreviewRevision = 0;
+    let sheetPreviewCardSig = '';
+    let sheetPreviewRequestedSig = '';
+    let sheetFollowLive = false;
+    let sheetFollowAfterRevision = 0;
+    let sheetFollowAfterUpdated = 0;
+    let sheetSentStatusText = '';
+    let sheetSentBaselineSig = '';
+    let sheetPreviewErrorText = '';
     let sheetPreviewToken = 0;
     const acknowledgedVersions = new Map();
     const acknowledgementsInFlight = new Map();
@@ -8295,7 +8410,7 @@
       button.className = `sheet-later${phase ? ' ' + phase : ''}`;
       button.setAttribute('aria-label', aria);
       button.title = tip;
-      button.innerHTML = content;
+      if (button.innerHTML !== content) button.innerHTML = content;
       // Keep keyboard focus while the label changes, as with the close control.
       button.setAttribute('aria-disabled', phase === 'busy' ? 'true' : 'false');
     }
@@ -8786,10 +8901,11 @@
         if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
         questions.forEach(q => askState.delete(targetKey + '|' + q.id));
         sentAt.set(targetKey, Date.now());
+        startSheetFollow(targetKey, '已送出回答', agent);
         refreshAfterAction(targetKey);
         if (!sheetOpen || selectedKey !== targetKey) return;
         sheetQuestions = sheetQuestions.filter(q => q.group !== group);
-        if (!sheetQuestions.length) {
+        if (!sheetQuestions.length && !desktopSheet()) {
           closeSheet();
           return;
         }
@@ -9106,8 +9222,8 @@
       const label = labels[tech];
       return `<img class="project-icon" data-project-type="${tech}" src="/icons/project-${tech}.svg" alt="${label}" title="${label}" width="19" height="19" onerror="this.remove()">`;
     }
-    // The card's meta line reads agent · model · repo · host in one quiet row. The agent shows as its
-    // product icon; its name appears only when there is no model label to say it already.
+    // The card's meta line always leads with the agent badge (icon + agent name + model),
+    // followed by project, repo, and host so every card aligns on the same columns.
     const CLI_LABELS = {
       claude: 'Claude', codex: 'Codex', agent: 'Cursor', cursor: 'Cursor', pi: 'Pi', opencode: 'OpenCode',
       grok: 'Grok', agy: 'Antigravity', antigravity: 'Antigravity',
@@ -9115,10 +9231,12 @@
     function cardAgentHtml(a) {
       const cli = String(a.cli || a.agent || '').toLowerCase();
       const badge = cli ? cliBadge(cli, true) : '';
-      const text = a.model_label
-        ? `<span class="model">${escapeHtml(a.model_label)}</span>`
-        : (Object.hasOwn(CLI_LABELS, cli) ? `<span class="cli-name">${CLI_LABELS[cli]}</span>` : '');
-      return badge || text ? `<span class="agent-id">${badge}${text}</span>` : '';
+      const label = Object.hasOwn(CLI_LABELS, cli) ? CLI_LABELS[cli] : '';
+      const model = typeof a.model_label === 'string' ? a.model_label.trim() : '';
+      const modelRepeatsLabel = Boolean(label && model && model.toLowerCase().startsWith(label.toLowerCase()));
+      const nameHtml = label && !modelRepeatsLabel ? `<span class="cli-name">${escapeHtml(label)}</span>` : '';
+      const modelHtml = model ? `<span class="model">${escapeHtml(model)}</span>` : '';
+      return badge || nameHtml || modelHtml ? `<span class="agent-id">${badge}${nameHtml}${modelHtml}</span>` : '';
     }
     // The window number sits on the title line, next to the name it belongs to.
     function cardLocHtml(a) {
@@ -9131,9 +9249,9 @@
       const repo = a.repo || '';
       const showRepo = repo && repo !== project && !repo.startsWith(project);
       const parts = [];
-      if (hasCustom && project) parts.push(`<span class="project" title="${escapeHtml(project)}">${escapeHtml(project)}</span>`);
       const agent = cardAgentHtml(a);
       if (agent) parts.push(agent);
+      if (hasCustom && project) parts.push(`<span class="project" title="${escapeHtml(project)}">${escapeHtml(project)}</span>`);
       if (showRepo) parts.push(`<span class="repo" title="${escapeHtml(repo)}">${escapeHtml(repo)}</span>`);
       const hostChip = hostChipHtml(a);
       if (hostChip) parts.push(hostChip);
@@ -9669,7 +9787,7 @@
     const actionWatch = new Map();
     function agentProgressSignature(key) {
       const a = latestAgents.find(row => agentKey(row) === key);
-      return a ? [category(a), a.revision || 0, a.updated || 0].join('|') : '';
+      return a ? [category(a), a.revision || 0, a.updated || 0, previewSnapshotSignature(a.preview)].join('|') : '';
     }
     async function refreshAfterAction(key) {
       const token = (actionWatch.get(key) || 0) + 1;
@@ -9687,6 +9805,7 @@
         if (!now) break;
         if (now !== baseline) {
           sentAt.delete(key); // the agent reacted: the "已送出" tag has done its job and must not turn into a stall warning
+          if (sheetOpen && selectedKey === key) clearTransientSendStatus();
           break;
         }
       }
@@ -9766,7 +9885,8 @@
       button.className = `sheet-kill${phase ? ' ' + phase : ''}`;
       button.setAttribute('aria-label', aria);
       button.title = tip;
-      button.innerHTML = TRASH_SVG + (label ? `<span class="later-label">${label}</span>` : '');
+      const killHtml = TRASH_SVG + (label ? `<span class="later-label">${label}</span>` : '');
+      if (button.innerHTML !== killHtml) button.innerHTML = killHtml;
       button.setAttribute('aria-disabled', phase === 'busy' ? 'true' : 'false');
     }
     async function recheckAfterKill(busy) {
@@ -9867,6 +9987,14 @@
       sheetPreviewFull = false;
       sheetPreviewUpdated = 0;
       sheetPreviewRevision = 0;
+      sheetPreviewCardSig = '';
+      sheetPreviewRequestedSig = '';
+      sheetFollowLive = false;
+      sheetFollowAfterRevision = 0;
+      sheetFollowAfterUpdated = 0;
+      sheetSentStatusText = '';
+      sheetSentBaselineSig = '';
+      sheetPreviewErrorText = '';
       sheetPreviewData = { users: [], agent: '' };
       sheetPreviewToken += 1;
       readerMessages.clear();
@@ -12422,36 +12550,75 @@
         }
       }
     }
-    function fillSheetMeta(agent) {
+    const PREVIEW_NOT_READY_NOTICE = '最新內容尚未就緒，請稍後重新整理。';
+    function previewSnapshotSignature(preview) {
+      if (!preview || typeof preview !== 'object') return '';
+      const users = Array.isArray(preview.users) ? preview.users.filter(Boolean) : [];
+      return JSON.stringify([users, typeof preview.agent === 'string' ? preview.agent : '']);
+    }
+    function agentPreviewVersionKey(agent) {
+      return JSON.stringify([
+        agentKey(agent),
+        Number(agent?.revision) || 0,
+        Number(agent?.updated) || 0,
+        agent?.state || '',
+        previewSnapshotSignature(agent?.preview),
+      ]);
+    }
+    function isActiveSheetAgent(agent) {
+      return Boolean(agent && (agent.state === 'RUNNING' || agent.state === 'WAIT'));
+    }
+    function startSheetFollow(key, statusText = '', agent = null) {
+      if (!sheetOpen || selectedKey !== key) return;
+      sheetFollowLive = true;
+      sheetFollowAfterRevision = sheetPreviewRevision || Number(agent?.revision) || 0;
+      sheetFollowAfterUpdated = sheetPreviewUpdated || Number(agent?.updated) || 0;
+      sheetSentStatusText = statusText;
+      sheetSentBaselineSig = agentProgressSignature(key);
+    }
+    function clearTransientSendStatus() {
+      if (!sheetSentStatusText) return;
+      const status = document.getElementById('sheet-status');
+      if (status && status.textContent === sheetSentStatusText) setSheetStatus('');
+      sheetSentStatusText = '';
+      sheetSentBaselineSig = '';
+    }
+    function fillSheetMeta(agent, { preserveEditors = false } = {}) {
       const { mark, reason } = attentionDisplay(agent);
       const { name, context } = cardIdentity(agent);
       const sheetTitle = document.getElementById('sheet-title');
-      sheetTitle.textContent = name;
+      if (!preserveEditors || !sheetMetaOpen) {
+        setText(sheetTitle, name);
+        const ctx = document.getElementById('sheet-context');
+        setText(ctx, context);
+        ctx.hidden = !context;
+      }
       sheetTitle.dataset.state = mark;
       sheetTitle.dataset.editable = agent.tracked ? 'true' : 'false';
       sheetTitle.title = agent.tracked ? '點擊編輯獨立標題與標籤' : '';
       const hostEl = document.getElementById('sheet-host');
       const hostChip = hostChipHtml(agent);
-      hostEl.innerHTML = hostChip;
+      if (hostEl.innerHTML !== hostChip) hostEl.innerHTML = hostChip;
       hostEl.hidden = !hostChip;
-      const ctx = document.getElementById('sheet-context');
-      ctx.textContent = context;
-      ctx.hidden = !context;
       const panel = document.getElementById('sheet-panel');
       if (context) panel.setAttribute('aria-describedby', 'sheet-context');
       else panel.removeAttribute('aria-describedby');
       const env = document.getElementById('sheet-env');
       const envHtml = sheetEnvHtml(agent);
       env.hidden = !envHtml;
-      env.innerHTML = envHtml;
-      document.getElementById('sheet-cli').innerHTML = cliBadge(agent.cli || agent.agent);
+      if (env.innerHTML !== envHtml) env.innerHTML = envHtml;
+      const cliEl = document.getElementById('sheet-cli');
+      const cliHtml = cliBadge(agent.cli || agent.agent);
+      if (cliEl.innerHTML !== cliHtml) cliEl.innerHTML = cliHtml;
       const path = document.getElementById('sheet-path');
-      path.textContent = agent.path || agent.repo || '';
+      setText(path, agent.path || agent.repo || '');
       path.hidden = !sheetPathOpen || !path.textContent;
-      document.getElementById('sheet-reason').textContent = reason || '';
+      setText(document.getElementById('sheet-reason'), reason || '');
       const current = latestAgents.find(row => agentKey(row) === agentKey(agent)) || agent;
-      renderSheetTags(current);
-      renderSheetMetaEditor(current);
+      if (!preserveEditors || !sheetMetaOpen) {
+        renderSheetTags(current);
+        renderSheetMetaEditor(current);
+      }
       renderSheetRetry(current);
       renderSheetModel(current);
       renderSheetTasks(current);
@@ -12539,12 +12706,15 @@
     async function loadSheetPreview(agent) {
       readerMessages.clear();
       const key = agentKey(agent);
+      const cardPreviewSig = previewSnapshotSignature(agent.preview);
+      sheetPreviewRequestedSig = agentPreviewVersionKey(agent);
       if (sheetPreviewKey !== key || !sheetPreviewFull) {
         renderSheetPreview(agent.preview, false);
         sheetPreviewData = { users: [], agent: '' };
         sheetPreviewKey = key;
         sheetPreviewFull = false;
         sheetPreviewUpdated = 0;
+        sheetPreviewCardSig = '';
       }
       const token = ++sheetPreviewToken;
       setSheetLoading(true);
@@ -12557,10 +12727,13 @@
         const data = await res.json();
         if (!sheetOpen || token !== sheetPreviewToken || selectedKey !== key) return;
         if (!res.ok || !data.ok) {
+          if (res.status === 409) sheetPreviewRequestedSig = '';
           const status = document.getElementById('sheet-status');
           if (status && !status.textContent) {
+            const msg = (data && data.error) ? ('預覽：' + data.error) : ('預覽載入失敗 HTTP ' + res.status);
             status.className = 'sheet-feedback bad';
-            status.textContent = (data && data.error) ? ('預覽：' + data.error) : ('預覽載入失敗 HTTP ' + res.status);
+            status.textContent = msg;
+            sheetPreviewErrorText = msg;
           }
           return;
         }
@@ -12573,15 +12746,42 @@
         sheetPreviewKey = key;
         sheetPreviewUpdated = agent.updated || 0;
         sheetPreviewRevision = data.revision || 0;
+        sheetPreviewCardSig = cardPreviewSig;
         readerMessages.clear();
         setRefreshLabel(false);
         prefetchReaderReply(agent);
+        const status = document.getElementById('sheet-status');
+        if (sheetPreviewErrorText && status && status.textContent === sheetPreviewErrorText) {
+          setSheetStatus('');
+          sheetPreviewErrorText = '';
+        }
+        const latest = latestAgents.find(row => agentKey(row) === key && row.tracked) || agent;
+        const caughtUp = sheetPreviewRevision
+          ? sheetPreviewRevision >= (latest.revision || 0)
+          : sheetPreviewUpdated >= (latest.updated || 0);
+        const advancedBeyondSend = sheetFollowAfterRevision
+          ? sheetPreviewRevision > sheetFollowAfterRevision
+          : (sheetPreviewUpdated > sheetFollowAfterUpdated || sheetPreviewRevision > 0);
+        const awaitingFlushedReview = latest.state === 'IDLE' && latest.needs_review && data.viewable === false;
+        const deferringHiddenAck = Boolean(data.viewable && document.visibilityState === 'hidden');
+        if (deferringHiddenAck) sheetPreviewRequestedSig = '';
+        if (sheetFollowLive && caughtUp && !isActiveSheetAgent(latest) && advancedBeyondSend
+            && !awaitingFlushedReview && !deferringHiddenAck) {
+          sheetFollowLive = false;
+          sheetFollowAfterRevision = 0;
+          sheetFollowAfterUpdated = 0;
+        }
         if (data.viewable === false && category(agent) === 'review' && isUnread(agent)) {
-          const status = document.getElementById('sheet-status');
-          if (!status.textContent) {
+          if (status && !status.textContent) {
             status.className = 'sheet-feedback';
-            status.textContent = '最新內容尚未就緒，請稍後重新整理。';
+            status.textContent = PREVIEW_NOT_READY_NOTICE;
           }
+        } else if (status && status.textContent === PREVIEW_NOT_READY_NOTICE) {
+          setSheetStatus('');
+        }
+        if ((isActiveSheetAgent(latest) || sheetFollowLive) && agentPreviewVersionKey(latest) !== sheetPreviewRequestedSig) {
+          syncSheetFromData();
+          return;
         }
         if (data.viewable && Number.isInteger(data.revision) && data.revision > 0) {
           // Let the rendered content reach the screen before acknowledging its exact version.
@@ -12595,6 +12795,7 @@
         if (status && !status.textContent) {
           status.className = 'sheet-feedback bad';
           status.textContent = '預覽載入失敗';
+          sheetPreviewErrorText = '預覽載入失敗';
         }
       } finally {
         if (token === sheetPreviewToken) setSheetLoading(false);
@@ -12675,6 +12876,14 @@
       sheetPreviewFull = false;
       sheetPreviewUpdated = 0;
       sheetPreviewRevision = 0;
+      sheetPreviewCardSig = '';
+      sheetPreviewRequestedSig = '';
+      sheetFollowLive = isActiveSheetAgent(agent);
+      sheetFollowAfterRevision = 0;
+      sheetFollowAfterUpdated = 0;
+      sheetSentStatusText = '';
+      sheetSentBaselineSig = '';
+      sheetPreviewErrorText = '';
       setRefreshLabel(false);
       sheetPathOpen = false;
       sheetMetaOpen = false;
@@ -12734,25 +12943,61 @@
         closeSheet();
         return;
       }
-      renderSheetTasks(agent);
-      renderSheetActivity(agent);
-      renderSheetRetry(agent);
-      syncSheetSuggestion(agent);
-      if (!sheetMetaOpen) {
-        const { name, context } = cardIdentity(agent);
-        document.getElementById('sheet-title').textContent = name;
-        const ctx = document.getElementById('sheet-context');
-        ctx.textContent = context;
-        ctx.hidden = !context;
-        renderSheetTags(agent);
-      }
-      if (readerOpen) fillReaderMeta(agent);
-      // Polling updates the list, but does not replace content the user is reading.
-      const newer = sheetPreviewFull && (sheetPreviewRevision
+      const isActive = isActiveSheetAgent(agent);
+      if (isActive) sheetFollowLive = true;
+      const hasNewerRevision = sheetPreviewFull && (sheetPreviewRevision
         ? (agent.revision || 0) > sheetPreviewRevision
         : (agent.updated || 0) > sheetPreviewUpdated);
-      if (newer) readerMessages.clear();
-      setRefreshLabel(newer);
+      const previewChanged = sheetPreviewFull
+        && Boolean(agent.preview)
+        && previewSnapshotSignature(agent.preview) !== sheetPreviewCardSig;
+      const holdingOlderReview = hasNewerRevision && !sheetFollowLive && !isActive;
+
+      if (holdingOlderReview) {
+        // Polling updates the list, but does not replace a finished result the user is reading.
+        renderSheetTasks(agent);
+        renderSheetActivity(agent);
+        renderSheetRetry(agent);
+        syncSheetSuggestion(agent);
+        if (!sheetMetaOpen) {
+          const { name, context } = cardIdentity(agent);
+          setText(document.getElementById('sheet-title'), name);
+          const ctx = document.getElementById('sheet-context');
+          setText(ctx, context);
+          ctx.hidden = !context;
+          renderSheetTags(agent);
+        }
+        if (readerOpen) fillReaderMeta(agent);
+        readerMessages.clear();
+        setRefreshLabel(true);
+        return;
+      }
+
+      if (sheetSentStatusText && agentProgressSignature(selectedKey) !== sheetSentBaselineSig) {
+        clearTransientSendStatus();
+      }
+      fillSheetMeta(agent, { preserveEditors: true });
+      syncSheetSuggestion(agent);
+      if (readerOpen) fillReaderMeta(agent);
+
+      const needsVisibleAck = sheetPreviewFull && sheetFollowLive && document.visibilityState !== 'hidden'
+        && category(agent) === 'review' && isUnread(agent);
+      const shouldReloadPreview = sheetPreviewFull
+        && (hasNewerRevision || needsVisibleAck || (previewChanged && (isActive || sheetFollowLive)));
+      if (shouldReloadPreview) {
+        readerMessages.clear();
+        // Do not auto-load an unread completed review while the tab is hidden; wait until visible so ack matches viewing.
+        const deferHiddenReview = document.visibilityState === 'hidden'
+          && category(agent) === 'review' && isUnread(agent);
+        if (deferHiddenReview) {
+          setRefreshLabel(true);
+        } else if (agentPreviewVersionKey(agent) !== sheetPreviewRequestedSig) {
+          setRefreshLabel(false);
+          loadSheetPreview(agent);
+        }
+        return;
+      }
+      setRefreshLabel(false);
     }
     function renderSummary(counts) {
       const stats = [
@@ -13360,6 +13605,7 @@
         if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
         sentAt.set(key, Date.now());
         if (fromSheet && sheetOpen && selectedKey === key && sheetDraftToken === draftToken) {
+          startSheetFollow(key, '', agent);
           setRetryMessage('已送出 continue');
         }
         refreshAfterAction(key);
@@ -13459,6 +13705,13 @@
       const agent = latestAgents.find(a => agentKey(a) === selectedKey && a.tracked);
       if (!sheetOpen || !agent) return;
       document.getElementById('sheet-status').textContent = '';
+      sheetSentStatusText = '';
+      sheetSentBaselineSig = '';
+      sheetPreviewErrorText = '';
+      sheetPreviewRequestedSig = '';
+      sheetFollowLive = isActiveSheetAgent(agent);
+      sheetFollowAfterRevision = 0;
+      sheetFollowAfterUpdated = 0;
       fillSheet(agent);
     });
     document.addEventListener('keydown', (event) => {
@@ -14400,16 +14653,18 @@
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
         sentAt.set(targetKey, Date.now());
+        const sentLabel = `已送出：${item.label || item.text}`;
+        startSheetFollow(targetKey, sentLabel, agent);
         fetchQuickReplies({ force: true });
         refreshAfterAction(targetKey);
         if (/^\s*\/(?:new|clear|reset)\s*$/i.test(item.text)) setTimeout(refresh, 4000);
         if (!sheetOpen || selectedKey !== targetKey) return;
         const typed = document.getElementById('sheet-text').value || '';
         const hasDraft = attachments.length > 0 || (Boolean(typed.trim()) && typed !== suggestionFills.get(targetKey));
-        if (!hasDraft) {
+        if (!hasDraft && !desktopSheet()) {
           closeSheet();
         } else {
-          setSheetStatus(`已送出：${item.label || item.text}`, 'ok');
+          setSheetStatus(sentLabel, 'ok');
         }
       } catch (e) {
         if (sheetOpen && selectedKey === targetKey) {
@@ -14759,6 +15014,7 @@
         if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
         if (draftEqual(readReplyDraft(targetKey), submittedDraft)) saveReplyDraft(targetKey, emptyDraft());
         sentAt.set(targetKey, Date.now());
+        startSheetFollow(targetKey, '已貼上', agent);
         fetchQuickReplies({ force: true });
         refreshAfterAction(targetKey);
         // /new, /clear and /reset replace the whole conversation; the host's snapshot can lag a few seconds.
@@ -15242,7 +15498,10 @@
     const VISIBLE_REFRESH_MIN_MS = 5000;
     document.addEventListener('visibilitychange', () => {
       document.body.classList.toggle('page-hidden', document.visibilityState === 'hidden');
-      if (document.visibilityState === 'visible' && Date.now() - lastSuccessAt > VISIBLE_REFRESH_MIN_MS) refresh();
+      if (document.visibilityState === 'visible') {
+        if (sheetOpen) syncSheetFromData();
+        if (Date.now() - lastSuccessAt > VISIBLE_REFRESH_MIN_MS) refresh();
+      }
     });
     setInterval(() => {
       const state = document.getElementById('clock')?.dataset.state;
