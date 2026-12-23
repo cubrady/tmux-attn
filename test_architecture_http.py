@@ -246,6 +246,61 @@ class ArchitectureHttpTests(unittest.TestCase):
             self.assertFalse(updated['agents'][0]['unread'])
             self.assertEqual(updated['snapshot']['revision'], 2)
 
+    def test_successful_work_start_waits_for_the_fresh_snapshot_that_lists_the_pane(self):
+        def start(_payload):
+            self.source['agents'].append({
+                'pane': '%9', 'pid': '9', 'agent': 'grok', 'tracked': True,
+                'session': 'work', 'window': 'agent', 'path': '/project',
+                'state': 'IDLE', 'needs_review': False, 'unread': False, 'reviewed': False,
+                'revision': 1, 'acknowledged': 0, 'updated': 2,
+                'preview': {'users': [], 'agent': ''},
+            })
+            return 200, {'ok': True, 'host': 'local', 'pane': '%9', 'pid': '9'}
+
+        with patch.object(a, 'dispatch_work_start', side_effect=start):
+            self.start()
+            self.wait_local()
+            self.assertEqual([row['pane'] for row in self.request('/api/agents')[1]['agents']], ['%1'])
+            self.local_loader = lambda: (time.sleep(.15), deepcopy(self.source))[1]
+            status, body, _, _ = self.request('/api/work/start', body={
+                'host': 'local', 'path': '/project', 'agent': 'grok', 'request_id': 'request_123456', 'session': '$1',
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(body['pane'], '%9')
+            # No polling: the start response itself already waited for the rebuilt snapshot.
+            self.assertEqual([row['pane'] for row in self.request('/api/agents')[1]['agents']], ['%1', '%9'])
+
+    def test_work_start_keeps_refreshing_until_the_pane_is_tracked(self):
+        def start(_payload):
+            def appear():
+                time.sleep(.35)
+                self.source['agents'].append({
+                    'pane': '%9', 'pid': '9', 'agent': 'grok', 'tracked': True,
+                    'session': 'work', 'window': 'agent', 'path': '/project',
+                    'state': 'IDLE', 'needs_review': False, 'unread': False, 'reviewed': False,
+                    'revision': 1, 'acknowledged': 0, 'updated': 2,
+                    'preview': {'users': [], 'agent': ''},
+                })
+            threading.Thread(target=appear, daemon=True).start()
+            return 200, {'ok': True, 'host': 'local', 'pane': '%9', 'pid': '9'}
+
+        with patch.object(a, 'dispatch_work_start', side_effect=start):
+            self.start()
+            self.wait_local()
+            status, _, _, _ = self.request('/api/work/start', body={
+                'host': 'local', 'path': '/project', 'agent': 'grok', 'request_id': 'request_654321', 'session': '$1',
+            })
+            self.assertEqual(status, 200)
+            began = time.monotonic()
+            panes = []
+            while time.monotonic() - began < 1.0:
+                panes = [row['pane'] for row in self.request('/api/agents')[1]['agents']]
+                if '%9' in panes:
+                    break
+                time.sleep(.02)
+            self.assertIn('%9', panes, 'tracked pane must enter the feed within one second of becoming ready')
+            self.assertLess(time.monotonic() - began, 1.0)
+
     def test_successful_kill_waits_for_the_fresh_snapshot_so_the_next_read_omits_the_pane(self):
         def kill(_payload):
             self.source['agents'].clear()

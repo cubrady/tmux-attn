@@ -39,6 +39,9 @@ class InlineTestFeeds:
     def wait_fresh(self, _host='', _timeout=0.0):
         pass
 
+    def pane_tracked(self, _host, _pane, _pid):
+        return True
+
 
 def domain_web_handler(app=a, **kwargs):
     return app.make_web_handler(**kwargs, security=DomainTestSecurity(),

@@ -5450,6 +5450,11 @@ PEER_FETCH_TIMEOUT = 3.5
 # for the peer's wait on top of the usual socket timeout, so it does not report a pane that is
 # already gone as a failed close.
 KILL_FRESH_WAIT_S = 2.0
+# work/start returns only after the rebuilt snapshot can list the new pane, then keeps
+# recollecting until that pane is tracked. The dashboard must not wait out the snapshot TTL.
+WORK_FRESH_WAIT_S = 1.5
+WORK_READY_WATCH_S = 90.0
+WORK_READY_POLL_S = 0.15
 _FLEET_HOST_CACHE = {}
 _FLEET_STALE_TTL = 35.0
 
@@ -5834,6 +5839,17 @@ class FeedSnapshots:
             if host == peer['name']:
                 self.peers.wait_fresh(self._peer_key(peer), deadline - time.monotonic())
 
+    def pane_tracked(self, host, pane, pid):
+        """True when the latest snapshot already tracks this pane."""
+        try:
+            payload = self.host(host) if host else self.agents()
+        except Exception:
+            return False
+        for row in payload.get('agents') or ():
+            if row.get('pane') == pane and str(row.get('pid')) == str(pid) and row.get('tracked'):
+                return True
+        return False
+
     def status(self):
         return {'local': self.local.status(), 'peers': self.peers.status()}
 
@@ -5842,6 +5858,21 @@ class FeedSnapshots:
         self.peers.stop()
         if isinstance(self.local_loader, LocalSnapshotCollector):
             self.local_loader.close()
+
+
+def watch_started_work(snapshots, host, pane, pid):
+    """Keep the launch host snapshot fresh until the new pane is tracked."""
+    deadline = time.monotonic() + WORK_READY_WATCH_S
+    pane, pid = str(pane), str(pid)
+    while time.monotonic() < deadline:
+        if snapshots.pane_tracked(host, pane, pid):
+            return
+        snapshots.invalidate(host)
+        remaining = deadline - time.monotonic()
+        snapshots.wait_fresh(host, min(1.0, max(0.0, remaining)))
+        if snapshots.pane_tracked(host, pane, pid):
+            return
+        time.sleep(WORK_READY_POLL_S)
 
 
 def _fleet_local_slice(now, stale_ttl):
@@ -12778,6 +12809,14 @@ def make_web_handler(fleet_only=False, bind='127.0.0.1', port=7788, *, security=
                         snapshots.wait_fresh(payload.get('host', ''), KILL_FRESH_WAIT_S)
                     elif path == '/api/session-meta':
                         snapshots.wait_fresh(payload.get('host', ''), SESSION_META_FRESH_WAIT_S)
+                    elif path == '/api/work/start':
+                        snapshots.wait_fresh(payload.get('host', ''), WORK_FRESH_WAIT_S)
+                        if body.get('pane') and body.get('pid'):
+                            threading.Thread(
+                                target=watch_started_work,
+                                args=(snapshots, payload.get('host', ''), body.get('pane'), body.get('pid')),
+                                daemon=True,
+                            ).start()
                 if body.get('ok') and path == '/api/send':
                     clear_web_draft(clean(str(payload.get('host') or '')),
                                    clean(payload.get('pane') or ''),

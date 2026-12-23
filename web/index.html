@@ -6408,6 +6408,8 @@
     let workSucceeded = false;
     let workStage = '';
     let workWaitTimer = null;
+    let workWatchToken = 0;
+    const WORK_READY_POLL_MS = 150;
     let workUsagePollTimer = null;
     const WORK_USAGE_CACHE_STORE = 'tmux-attn:work-usage-cache';
     const workUsageCache = new Map();
@@ -6793,6 +6795,7 @@
     function resetWorkProgress() {
       clearTimeout(workWaitTimer); workWaitTimer = null;
       clearTimeout(workUsagePollTimer);
+      workWatchToken++;
       workLaunchTarget = null; workPendingProject = null; workBusy = false;
       for (const id of ['work-host', 'work-session', 'work-path', 'work-model', 'work-model-refresh', 'work-launch', 'work-close']) document.getElementById(id).disabled = false;
       setWorkStage('');
@@ -6851,6 +6854,26 @@
       if (!a?.tracked) return false;
       resetWorkProgress(); closeWork(); openSheet(a); return true;
     }
+    async function watchStartedWork() {
+      const token = ++workWatchToken;
+      const host = workLaunchTarget?.host || '';
+      while (token === workWatchToken && workOpen && workLaunchTarget) {
+        if (focusStartedWork()) return;
+        try {
+          if (host) {
+            const slice = await fetchHostSlice(host);
+            if (token !== workWatchToken) return;
+            applyHostSlice(slice, slice.version);
+          } else {
+            while (refreshInFlight) await new Promise(resolve => setTimeout(resolve, 50));
+            if (token !== workWatchToken) return;
+            await refresh();
+          }
+        } catch (_) {}
+        if (token !== workWatchToken || focusStartedWork()) return;
+        await new Promise(resolve => setTimeout(resolve, WORK_READY_POLL_MS));
+      }
+    }
     async function startWork(event) {
       event?.preventDefault?.();
       if (workBusy || document.getElementById('work-submit').disabled) return;
@@ -6903,6 +6926,7 @@
         workLaunchTarget = data; workSucceeded = true;
         setWorkStage('waiting');
         if (data.pane && focusStartedWork()) return;
+        watchStartedWork();
         workWaitTimer = setTimeout(() => {
           if (workOpen && workStage === 'waiting') setWorkStage('slow');
         }, 30000);

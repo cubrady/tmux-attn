@@ -5583,6 +5583,47 @@ test('new work locks the dialog until registered agent arrives and shows slow wa
   assert.equal(ui.elements.get('work-host').disabled,false);
 });
 
+test('new work re-reads the launch host until the started agent is tracked', async () => {
+  let ready = false;
+  const reads = [];
+  const ui = dashboard({
+    allowFleetFetch: true,
+    globals: { setTimeout: (fn, ms) => { if ((ms || 0) < 15000) setTimeout(fn, Math.min(ms || 0, 20)); return 1; } },
+    fetchRequest: async url => {
+      reads.push(url);
+      if (url === '/api/work/start') return response({ ok: true, host: 'peer', pane: '%9', pid: '9' });
+      if (url === '/api/fleet/plan') return response({ ok: true, hosts: [{ name: 'peer' }], version: 'v' });
+      if (String(url).startsWith('/api/fleet/host')) {
+        return response({
+          ok: true, version: 'v',
+          hosts: [{ name: 'peer', ok: true }],
+          agents: ready ? [{ host: 'peer', pane: '%9', pid: '9', tracked: true, state: 'IDLE' }] : [],
+          summary: {},
+        });
+      }
+      return response({ ok: true, accounts: [] });
+    },
+  });
+  vm.runInContext("workOpen=true;workAgent='codex';workOptions={sessions:[{id:'$1',name:'main'}],projects:[],agents:[{id:'codex',available:true}]};document.getElementById('work-session').value='$1';document.getElementById('work-host').value='peer';document.getElementById('work-path').value='/project';renderWorkAgents();openSheet=function(a){globalThis.openedAgent=a}", ui.context);
+  while (vm.runInContext('refreshInFlight', ui.context)) await new Promise(resolve => setImmediate(resolve));
+  const readsBeforeStart = reads.length;
+  await ui.context.startWork({ preventDefault() {} });
+  assert.equal(ui.elements.get('work-progress').dataset.stage, 'waiting');
+  assert.equal(vm.runInContext('workOpen', ui.context), true);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(vm.runInContext('workOpen', ui.context), true, 'dialog stays open while the started pane is absent');
+  ready = true;
+  const started = Date.now();
+  const deadline = Date.now() + 800;
+  while (vm.runInContext('workOpen', ui.context) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(vm.runInContext('workOpen', ui.context), false, 'started agent must open without waiting for the 20s poll');
+  assert.ok(Date.now() - started < 1000, 'detection stayed under one second after the agent was ready');
+  assert.equal(vm.runInContext('openedAgent.pane', ui.context), '%9');
+  assert.ok(reads.slice(readsBeforeStart).some(url => String(url).startsWith('/api/fleet/host?name=peer')), 'launch host was re-read after start');
+});
+
 test('returning to list cancels pending automatic navigation and restores form', async () => {
   const ui=dashboard(async()=>({ok:true,json:async()=>({ok:true,host:'peer',session:'work-test',pane:'%9',pid:'9'})}));
   vm.runInContext("workOpen=true;workAgent='codex';workOptions={sessions:[{id:'$1',name:'main'}],projects:[],agents:[{id:'codex',available:true}]};document.getElementById('work-session').value='$1';document.getElementById('work-path').value='/project';renderWorkAgents()",ui.context);
