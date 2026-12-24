@@ -4625,8 +4625,282 @@ def grok_event(event, data):
             remember_preview(con, *target, agent=data['last_assistant_message'], expected_revision=revision)
 
 
+# Claude Code asks before any command it cannot parse reliably, in every permission mode, because
+# it cannot rule out a removal there. That prompt is approved only for a command this small shell
+# subset can prove read-only; anything it does not recognise stays with the user.
+UNREADABLE_WARNING = 'readthiscommandthewaytheshellwill'  # compared with all whitespace removed
+AUTO_APPROVED_REASON = 'Auto-approved read-only command'
+DIALOG_WAIT_SECONDS = 1.0
+DIALOG_POLL_SECONDS = 0.1
+READ_ONLY_MAX_CHARS = 20000
+READ_ONLY_MAX_DEPTH = 8
+# No option of these writes a file or runs a program, so their arguments may be anything.
+# `grep` is ugrep inside Claude Code; its wrapper hands --filter/--pager/--view/--save-config
+# to the system grep, which rejects them.
+ANY_ARG_COMMANDS = frozenset({'basename', 'cat', 'cd', 'cut', 'dirname', 'echo', 'egrep', 'fgrep',
+                              'grep', 'head', 'ls', 'nl', 'pwd', 'tail', 'tr', 'true', 'wc'})
+# Scalar names no shell treats specially (unlike PATH, path, IFS, ...).
+SAFE_VARIABLES = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ') | {
+    'DIR', 'FILE', 'FILES', 'KEY', 'KEYS', 'ROOT', 'SRC', 'dir', 'file', 'files', 'key', 'keys',
+    'name', 'root', 'src'}
+FIND_VALUE_PRIMARIES = frozenset({'-iname', '-ipath', '-maxdepth', '-mindepth', '-mmin', '-mtime',
+                                  '-name', '-newer', '-path', '-size', '-type'})
+FIND_PRIMARIES = frozenset({'-a', '-empty', '-not', '-o', '-print', '-prune', '!'})
+SED_PRINT_RE = re.compile(r'(?:\d+|\$)(?:,(?:\d+|\$))?p(?:;(?:\d+|\$)(?:,(?:\d+|\$))?p)*')
+SHELL_REDIRECT_RE = re.compile(r'(?:[12]?>[ \t]*/dev/null|2>&1|1?>&2)(?=$|[ \t\n;|&)])')
+SHELL_PLAIN_RE = re.compile(r'[A-Za-z0-9_./:=,@%+\-!^~*?]')
+SHELL_NAME_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+SHELL_BRACED_RE = re.compile(r'\{(?:\(f\))?[A-Za-z_][A-Za-z0-9_]*\}')
+# A bare `$name` or `$?` must visibly end there. zsh reads on otherwise: a non-ASCII letter joins
+# the name, `[` subscripts it and `:F:expr:` is a modifier, and each of those can run commands.
+SHELL_EXPANSION_END = frozenset({'', ' ', '\t', '\n', '"', "'", '/', ';', '|', '&', ')'})
+SHELL_EXPANSION_END_PAIRS = frozenset({': ', ':"', '\\"'})
+
+
+class _ShellWord:
+    def __init__(self):
+        self.text = ''        # literal characters; expansions contribute nothing
+        self.plain = ''       # the leading unquoted characters
+        self.quoted = False
+        self.expands = False
+        self.glob = False
+
+    @property
+    def literal(self):
+        return not (self.expands or self.glob)
+
+
+def _shell_expansion(command, i, word, quoted, depth):
+    """Consume the `$...` at `i`; return the index after it."""
+    following = command[i + 1:i + 2]
+    if following == '(':
+        if command[i + 2:i + 3] == '(':
+            raise ValueError('arithmetic')
+        word.expands = True
+        return _shell_list(command, i + 2, ')', depth + 1)
+    match = SHELL_BRACED_RE.match(command, i + 1) or SHELL_NAME_RE.match(command, i + 1)
+    end = match.end() if match else i + 2 if following == '?' else None
+    if end is None:
+        literal = ('', '"', '|', ')', ' ', "'") if quoted else ('', ' ', '\n', ';', '|', ')')
+        if following not in literal:
+            raise ValueError('unsupported expansion')
+        word.text += '$'
+        return i + 1
+    if command[i + 1:i + 2] == '{':  # `}` ends the name, so only `[` could still subscript it
+        ended = command[end:end + 1] != '['
+    else:
+        ended = command[end:end + 1] in SHELL_EXPANSION_END or command[end:end + 2] in SHELL_EXPANSION_END_PAIRS
+    if not ended:
+        raise ValueError('the shell may read more into this expansion')
+    word.expands = True
+    return end
+
+
+def _shell_double_quoted(command, i, word, depth):
+    while i < len(command):
+        char = command[i]
+        if char == '"':
+            return i + 1
+        if char == '`':
+            raise ValueError('backticks')
+        if char == '\\' and command[i + 1:i + 2] in ('$', '`', '"', '\\'):
+            word.text += command[i + 1]
+            i += 2
+        elif char == '$':
+            i = _shell_expansion(command, i, word, True, depth)
+        else:
+            word.text += char
+            i += 1
+    raise ValueError('unterminated quote')
+
+
+def _shell_word(command, i, depth):
+    word = _ShellWord()
+    while i < len(command) and command[i] not in ' \t\n;|&)<>':
+        char = command[i]
+        if char == "'":
+            end = command.index("'", i + 1)
+            word.text += command[i + 1:end]
+            word.quoted = True
+            i = end + 1
+        elif char == '"':
+            word.quoted = True
+            i = _shell_double_quoted(command, i + 1, word, depth)
+        elif char == '$':
+            i = _shell_expansion(command, i, word, False, depth)
+        elif SHELL_PLAIN_RE.match(char):
+            word.text += char
+            if not (word.quoted or word.expands):
+                word.plain += char
+            word.glob = word.glob or char in '*?^'
+            i += 1
+        else:
+            raise ValueError('unsupported character')
+    return word, i
+
+
+def _shell_token(command, i, depth):
+    """(kind, value, index after): kind is 'word', 'op', 'redirect' or 'end'."""
+    while i < len(command) and command[i] in ' \t':
+        i += 1
+    if i >= len(command):
+        return 'end', '', i
+    redirect = SHELL_REDIRECT_RE.match(command, i)
+    if redirect:
+        return 'redirect', redirect[0], redirect.end()
+    for operator in ('&&', '||', ';', '\n', '|', ')'):
+        if command.startswith(operator, i):
+            return 'op', operator, i + len(operator)
+    if command[i] in '&<>':
+        raise ValueError('background job or file redirection')
+    word, end = _shell_word(command, i, depth)
+    return 'word', word, end
+
+
+def _require_read_only(words):
+    """Raise unless this simple command cannot change anything."""
+    first, args = words[0], words[1:]
+    assignment = re.match(r'([A-Za-z_][A-Za-z0-9_]*)=', first.plain)
+    if assignment:
+        # Its value may be computed: substitutions inside it were already checked.
+        if args or assignment[1] not in SAFE_VARIABLES:
+            raise ValueError('assignment')
+        return
+    if first.quoted or not first.literal:
+        raise ValueError('command name is not literal')
+    name = first.text
+    if name in ANY_ARG_COMMANDS:
+        return
+    # Below, one option can write or execute, so nothing may be decided at run time.
+    if not all(arg.literal for arg in args):
+        raise ValueError('argument is not literal')
+    texts = [arg.text for arg in args]
+    if name == 'sort':
+        ok = all(not t.startswith('-') or re.fullmatch(r'-(?:[bdfghinrsuVM]+|k[0-9.,bnr]*|t.?)', t)
+                 for t in texts)
+    elif name == 'uniq':
+        ok = all(re.fullmatch(r'-[cdiu]+', t) for t in texts)
+    elif name == 'sed':
+        ok = (len(texts) >= 2 and texts[0] == '-n' and bool(SED_PRINT_RE.fullmatch(texts[1]))
+              and not any(t.startswith('-') for t in texts[2:]))
+    elif name == 'rg':
+        ok = not any(t.startswith(('--pre', '--hostname-bin', '--search-zip'))
+                     or re.match(r'-[^-]*z', t) for t in texts)
+    elif name == 'find':
+        ok, rest = True, iter(texts)
+        for text in rest:
+            if text in FIND_VALUE_PRIMARIES:
+                next(rest, None)
+            elif text.startswith('-') and text not in FIND_PRIMARIES:
+                ok = False
+    else:
+        ok = False
+    if not ok:
+        raise ValueError('command or option not known to be read-only')
+
+
+def _shell_list(command, i, closer, depth):
+    """Check commands up to `closer` (None, ')' or 'done'); return the index after it."""
+    if depth > READ_ONLY_MAX_DEPTH:
+        raise ValueError('nested too deeply')
+    words, finished = [], False  # `finished`: a loop just ended, only an operator may follow
+    while True:
+        kind, value, i = _shell_token(command, i, depth)
+        if kind == 'word':
+            if finished:
+                raise ValueError('text after done')
+            if not words and value.plain == value.text == 'for' and value.literal:
+                i, finished = _shell_for(command, i, depth), True
+            elif not words and closer == 'done' and value.plain == value.text == 'done':
+                return i
+            else:
+                words.append(value)
+            continue
+        if kind == 'redirect':
+            continue
+        if words:
+            _require_read_only(words)
+            words = []
+        finished = False
+        if kind == 'end':
+            if closer is None:
+                return i
+            raise ValueError('unterminated block')
+        if value == ')':
+            if closer != ')':
+                raise ValueError('unexpected parenthesis')
+            return i
+
+
+def _shell_for(command, i, depth):
+    """`for NAME in WORD...; do LIST done`, entered after `for`."""
+    header = []
+    while True:
+        kind, value, i = _shell_token(command, i, depth)
+        if kind != 'word':
+            break
+        header.append(value)
+    if (len(header) < 2 or header[0].text not in SAFE_VARIABLES or not header[0].literal
+            or header[1].text != 'in' or value not in (';', '\n')):
+        raise ValueError('unsupported loop')
+    kind, value, i = _shell_token(command, i, depth)
+    while kind == 'op' and value == '\n':
+        kind, value, i = _shell_token(command, i, depth)
+    if kind != 'word' or value.quoted or value.expands or value.text != 'do':
+        raise ValueError('loop without do')
+    return _shell_list(command, i, 'done', depth + 1)
+
+
+def is_read_only_command(command):
+    """True only when every part of the command is known not to write, delete or run anything else."""
+    if not isinstance(command, str) or not command.strip() or len(command) > READ_ONLY_MAX_CHARS:
+        return False
+    # A line continuation can join `$` to `(`, or a name to `[`, behind this parser's back.
+    if has_control_chars(command, '\n\t') or '\\\n' in command:
+        return False
+    try:
+        _shell_list(command, 0, None, 0)
+    except ValueError:
+        return False
+    return True
+
+
+def unreadable_command_dialog(screen, command):
+    """True when the pane is asking about this command because Claude Code could not parse it.
+
+    The dialog reads command, warning, question in that order. Requiring it keeps the same wording
+    quoted earlier in the conversation from matching an ordinary prompt.
+    """
+    shown, wanted = (re.sub(r'[\s│]', '', text) for text in (screen, command))
+    if UNREADABLE_WARNING in wanted:
+        return False
+    asked = max(shown.rfind(wanted[:40]), shown.rfind(wanted[-40:]))
+    warning = shown.rfind(UNREADABLE_WARNING)
+    return 0 <= asked < warning < shown.rfind('Doyouwanttoproceed?')
+
+
+def approve_unreadable_read_only(agent, event, data, target):
+    """Whether this hook call may answer "Yes" to Claude Code's could-not-parse prompt."""
+    if agent != 'claude' or event != 'PermissionRequest' or data.get('tool_name') != 'Bash' or not target:
+        return False
+    command = (data.get('tool_input') or {}).get('command')
+    if not is_read_only_command(command):
+        return False
+    sock, pane, _ = target
+    deadline = time.monotonic() + DIALOG_WAIT_SECONDS
+    while True:
+        screen = str(tmux('capture-pane', '-p', '-t', pane, check=False, sock=sock) or '')
+        if unreadable_command_dialog(screen, command):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(DIALOG_POLL_SECONDS)
+
+
 def event_command(agent, event):
-    # Hooks must never approve, block or fail the agent's own work.
+    # Hooks must never block or fail the agent's own work. The one thing they approve is
+    # approve_unreadable_read_only().
+    approved = False
     try:
         data = json.load(sys.stdin)
         # Grok also imports Claude and Cursor hooks. Only its native hooks own this session.
@@ -4701,6 +4975,12 @@ def event_command(agent, event):
         if state and not target and role != 'job' and os.environ.get('TMUX'):
             STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
             append_capped_log(STATE / 'hook-errors.log', f'{time.time():.0f} {agent}/{event}: no tmux pane in hook process ancestry; ignored stale environment\n')
+        approved = approve_unreadable_read_only(agent, event, data, target)
+        if approved and target:
+            state = ('RUNNING', AUTO_APPROVED_REASON)
+            STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+            append_capped_log(STATE / 'auto-approve.log',
+                              f"{time.time():.0f} {target[1]} {json.dumps(data['tool_input']['command'], ensure_ascii=False)[:2000]}\n")
         if target:
             sock,pane,pid = target
             with closing(db()) as con:
@@ -4799,6 +5079,9 @@ def event_command(agent, event):
         print(json.dumps({'decision': 'allow'}))
     elif agent == 'agy' and event == 'Stop':
         print(json.dumps({'decision': 'stop'}))
+    elif approved:
+        print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PermissionRequest',
+                                                 'decision': {'behavior': 'allow'}}}))
     else:
         print('{}')
 

@@ -240,6 +240,12 @@ Claude Code 訂閱配額的續跑由其原生功能處理。
 pane 所在主機處理。進階預設可於該主機的 `~/.config/tmux-attn/retry.json` 設定
 `max_attempts`（1–20）與 `window_seconds`（60–14400），套用到新觀測的對話。
 
+**唯讀指令自動核准**：Claude Code 讀不準指令時會跳出「can't rule out a dangerous removal」，任何權限模式都會停下來問。
+`PermissionRequest` hook 只在畫面上正是這個提示、且完整指令能確認全部唯讀時回覆 Yes（卡片顯示 `Auto-approved read-only command`，放行過的指令記在 `~/.local/state/tmux-attn/auto-approve.log`）。
+放行範圍：`cd`、`grep`、`echo`、`cat`、`ls`、`head`、`tail`、`wc`、`cut`、`tr` 等，限定寫法的 `sort`、`uniq`、`sed -n …p`、`find`、`rg`，
+以及管線、`;`、`&&`、`||`、`for` 迴圈、`$(…)`、`/dev/null` 重導向。其他指令（任何刪除、寫檔、腳本直譯器、`git` 等）或看不懂的語法一律留給你決定。
+判定是白名單解析，不是沙箱；其他授權提示不受影響。多主機時每台 client 都要更新。
+
 **網頁附件**：圖片在手機端先縮到長邊 2048px 並重新編碼（同時去除 EXIF），上傳到該 pane
 所在主機的 `~/.local/state/tmux-attn/uploads/`（保留 7 天、最多 200 個／256MB），送出時以絕對路徑
 各自貼上一次。Claude Code、Codex 會變成附件（`[Image #n]`）；Pi 沒有附件功能，只收到文字路徑。
